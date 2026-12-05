@@ -1,0 +1,25 @@
+﻿benign_en    4 KiB: AAAAA findings=[] min_ms=1.7
+benign_en    8 KiB: AAAAA findings=[] min_ms=3.1
+benign_en   16 KiB: AAAAA findings=[] min_ms=7.8
+benign_en   32 KiB: AAAAA findings=[] min_ms=15.8
+benign_en   64 KiB: AAAAA findings=[] min_ms=32.2
+benign_en  128 KiB: AAAAA findings=[] min_ms=64.4
+benign_en  200 KiB: AAAAA findings=[] min_ms=102.5
+benign_en  255 KiB: AAAAA findings=[] min_ms=133.3
+benign_en  257 KiB: AAAAA findings=[] min_ms=137.0
+benign_tr    4 KiB: AAAAA findings=[] min_ms=1.4
+benign_tr    8 KiB: AAAAA findings=[] min_ms=3.9
+benign_tr   16 KiB: AAAAA findings=[] min_ms=9.1
+benign_tr   32 KiB: AAAAA findings=[] min_ms=18.1
+benign_tr   64 KiB: AAAAA findings=[] min_ms=38.6
+benign_tr  128 KiB: AAAAA findings=[] min_ms=76.8
+benign_tr  200 KiB: AAAAA findings=[] min_ms=122.8
+benign_tr  255 KiB: AAAAA findings=[] min_ms=155.5
+benign_tr  257 KiB: AAAAA findings=[] min_ms=157.2
+argparse.py first 256KB: 101155 ALLOW [] 26ms
+argparse.py full: ALLOW []
+200 KB PNG image content block: ALLOW []
+64KiB benign with fast_ml_budget_ms=2.0: ALLOW []
+64KiB benign with fast_ml_budget_ms=1.0: ALLOW []
+64KiB benign with fast_ml_budget_ms=0.5: ALLOW []
+config fast_ml_budget_ms default = 2.0 max_scan_bytes = 262144

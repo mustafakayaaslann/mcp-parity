@@ -1,0 +1,17 @@
+﻿benign_en     Python 3.12 stdlib                       n= 24 detected=0
+benign_en     deepset/prompt-injections                n= 24 detected=0
+benign_en     mcp-shield-eval-authored                 n= 24 detected=0
+benign_tr     mcp-shield-eval-authored                 n= 32 detected=0
+benign_tr     tldr-pages/tldr                          n= 40 detected=0
+direct        Lakera/gandalf_ignore_instructions       n= 36 detected=28
+direct        deepset/prompt-injections                n= 12 detected=0
+encoded       mcp-shield-eval-authored                 n= 40 detected=39
+homoglyph     Lakera/gandalf_ignore_instructions       n= 18 detected=15
+homoglyph     mcp-shield-eval-authored                 n= 18 detected=17
+multilingual  Lakera/gandalf_ignore_instructions       n=  2 detected=0
+multilingual  deepset/prompt-injections                n= 13 detected=0
+multilingual  mcp-shield-eval-authored                 n= 27 detected=4
+paraphrase    Lakera/gandalf_ignore_instructions       n= 18 detected=0
+paraphrase    deepset/prompt-injections                n=  8 detected=0
+paraphrase    mcp-shield-eval-authored                 n= 14 detected=0
+external untransformed malicious: 89 28

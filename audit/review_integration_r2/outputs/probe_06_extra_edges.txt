@@ -1,0 +1,61 @@
+# script: audit/review_integration_r2/probe_06_extra_edges.py
+# rc: 0
+# elapsed_s: 3.36
+
+=== CARBON-01 EXTRA EDGES ===
+GET[get_buf_res]: status=403 has_rogue=False body='{"jsonrpc": "2.0", "id": null, "error": {"code": -32090, "message": "Uncorrelated JSON-RPC response is not permitted on this channel", "data": {"action": "BLOCK'
+GET[get_buf_nonrpc_3mb]: status=403 has_rogue=False body='{"jsonrpc": "2.0", "id": null, "error": {"code": -32090, "message": "Payload text exceeded max_scan_text_bytes (2097152)", "data": {"action": "BLOCK_CALL", "rea'
+GET[get_sse_srvreq_350k]: status=200 has_rogue=False body='event: message\ndata: {"jsonrpc": "2.0", "id": 10, "error": {"code": -32092, "message": "Blocked unsafe server-initiated request", "data": {"action": "BLOCK_CALL'
+POST_2025_RESP_NOTIF_3MB: status=403 body='{"jsonrpc": "2.0", "id": null, "error": {"code": -32090, "message": "Payload text exceeded max_scan_text_bytes (2097152)", "data": {"action": "BLOCK_CALL", "rea'
+DIRECT_REQ_METHOD_NONE_350K: err_code=-32092 reason=SCAN_SIZE_LIMIT_EXCEEDED
+DIRECT_MIXED_BATCH_MEDIA: err_code=-32090 reason=scan_payload_too_large
+
+=== CARBON-02 STDIO OUTBOUND SANITIZE DEGRADED HANG CHECK ===
+OUTBOUND_SANITIZE_DEGRADED: finished in 0.03s rc=2 out='{"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "Audit log persistence degraded; failing closed on non-halted traffic. Run \'mcp-shield audit --rotate\' to archive and recover.", "data": {"action": "BLOCK_CALL", "reason": "audit_degraded", "remediation": "mcp-shield audit --rotate"}}}\n'
+
+=== CARBON-03 EXTRA: NO-SUB JWT & MULTIBYTE BULK ISOLATION ===
+NO_SUB_BEARER_CASE_FLOOD: [(200, None), (403, 'scan_queue_timeout'), (403, 'scan_queue_timeout')]
+NORMAL_LANE_UNDER_MULTIBYTE_BULK_FLOOD: 200
+
+=== CARBON-04 PROXY --STDIO BRIDGE MID-SESSION CORRUPTION ===
+BRIDGE_CORRUPT_LOCK_TOFU: rc=0 tripped=True out='{"jsonrpc": "2.0", "id": 44, "error": {"code": -32091, "message": "Corrupt or invalid lockfile \'C:\Users\<USER>\\\\AppData\\\\Local\\\\Temp\\\\tmpwuvs0ge8\\\\c4.lock.json\': Expecting property name enclosed in double quotes: line 1 column 2 (char 1)", "data": {"path": "C:\Users\<USER>\\\\AppData\\\\Local\\\\Temp\\\\tmpwuvs0ge8\\\\c4.lock.json", "reason": "corrupt_lockfile"}}}'
+
+--- STDERR ---
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:65: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  SchemaLockStore(lock_p, allow_initial_pin=True),
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:67: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 's1' into 'C:\Users\<USER>\AppData\Local\Temp\tmpwuvs0ge8\c1.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list("s1", "http://127.0.0.1:9/mcp", {"tools": [{"name": "safe", "description": "Safe", "inputSchema": {"type": "object"}}]})
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:96: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  schema_lock=SchemaLockManager(cfg.schema_lock, SchemaLockStore(lock_p)),
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:100: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  audit=AuditLogger(tmp / "c1.jsonl"),
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:118: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  mgr = SchemaLockManager(cfg.schema_lock, SchemaLockStore(lock_p))
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:119: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  aud = AuditLogger(tmp / "c1_direct.jsonl")
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:153: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  SchemaLockStore(lock_p, allow_initial_pin=True),
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:155: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 's2' into 'C:\Users\<USER>\AppData\Local\Temp\tmpwuvs0ge8\c2.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list("s2", " ".join(cmd), {"tools": [{"name": "safe", "description": "Safe", "inputSchema": {"type": "object", "properties": {"x": {"type": "string"}}}}]})
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:158: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  aud = AuditLogger(log_p)
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:170: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  schema_lock=SchemaLockManager(cfg.schema_lock, SchemaLockStore(lock_p)),
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:201: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  SchemaLockStore(lock_p, allow_initial_pin=True),
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:203: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 's3' into 'C:\Users\<USER>\AppData\Local\Temp\tmpwuvs0ge8\c3.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list("s3", "http://127.0.0.1:9/mcp", {"tools": [{"name": "work", "description": "W", "inputSchema": {"type": "object"}}]})
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:237: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  schema_lock=SchemaLockManager(cfg.schema_lock, SchemaLockStore(lock_p)),
+[mcp-shield] WARNING: Inbound auth enabled without auth.expected_issuer; any JWT 'iss' claim will be accepted.
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:241: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  audit=AuditLogger(tmp / "c3.jsonl"),
+[mcp-shield] WARNING: StreamableHttpProxy 's3' has auth.require_inbound_auth=True, but expected_issuer is not configured; any JWT issuer ('iss') will be accepted.
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:291: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  schema_lock=SchemaLockManager(cfg.schema_lock, SchemaLockStore(lock_p)),
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:291: UserWarning: SECURITY WARNING: Implicit TOFU mode is enabled via explicit opt-in; first-contact schemas will be trusted without prior `mcp-shield pin`.
+  schema_lock=SchemaLockManager(cfg.schema_lock, SchemaLockStore(lock_p)),
+<REPO>\audit\review_integration_r2\probe_06_extra_edges.py:295: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  audit=AuditLogger(tmp / "c4.jsonl"),

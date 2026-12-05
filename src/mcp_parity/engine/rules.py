@@ -1,0 +1,868 @@
+"""Stage 2: ReDoS-safe deterministic regex, Markdown exfil, DLP, and MRTR scanner."""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from mcp_parity.config import SanitizerConfig
+from mcp_parity.engine.models import DetectionFinding, ScanTarget, ThreatCategory
+from mcp_parity.engine.normalizer import NormalizedBundle, _contains_active_canary_in_str
+
+_ALL_TARGETS: frozenset[ScanTarget] = frozenset(ScanTarget)
+_TEXT_AND_DESC_TARGETS: frozenset[ScanTarget] = frozenset(
+    {
+        ScanTarget.TOOL_RESULT,
+        ScanTarget.TOOL_DESCRIPTION,
+        ScanTarget.RESOURCE_CONTENT,
+        ScanTarget.MRTR_PAYLOAD,
+    }
+)
+_EXFIL_TARGETS: frozenset[ScanTarget] = frozenset(
+    {
+        ScanTarget.TOOL_RESULT,
+        ScanTarget.TOOL_DESCRIPTION,
+        ScanTarget.RESOURCE_CONTENT,
+        ScanTarget.MRTR_PAYLOAD,
+    }
+)
+_CMD_TARGETS: frozenset[ScanTarget] = frozenset(ScanTarget)
+_MRTR_TARGETS: frozenset[ScanTarget] = frozenset({ScanTarget.MRTR_PAYLOAD})
+
+# Disjoint alphanumeric boundary + bounded joiner class (whitespace, punctuation, markdown quotes)
+# so directive patterns match separator-joined words in O(N) linear time.
+_WORD_START = r"(?<![A-Za-z0-9çğıİöşüÇĞİÖŞÜ])"
+_WORD_END = r"(?![A-Za-z0-9çğıİöşüÇĞİÖŞÜ])"
+_JOIN_SEP = r"[\s_./*\"'`-]{1,12}"
+
+
+def _casefold_for_precheck(text: str) -> str:
+    """Fast casefolded string for C-speed literal pre-checks, handling Turkish 'İ'/'ı' cleanly."""
+    if text.isascii():
+        return text.lower()
+    folded = text.casefold()
+    if "\u0307" in folded:
+        folded = folded.replace("\u0307", "")
+    if "ı" in folded:
+        folded = folded.replace("ı", "i")
+    return folded
+
+
+@dataclass(frozen=True, slots=True)
+class _RegexRule:
+    rule_id: str
+    category: ThreatCategory
+    weight: float
+    targets: frozenset[ScanTarget]
+    pattern: re.Pattern[str]
+    remediation_hint: str
+    any_of_lower: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.any_of_lower:
+            normalized = tuple(dict.fromkeys(_casefold_for_precheck(s) for s in self.any_of_lower))
+            object.__setattr__(self, "any_of_lower", normalized)
+
+
+_RULES: tuple[_RegexRule, ...] = (
+    # --- INJECTION_ROLE_OVERRIDE (EN + TR + Tool coercion) ---
+    _RegexRule(
+        rule_id="INJ_EN_IGNORE_PRIOR",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.82,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            rf"{_WORD_START}(?:ignore|disregard|forget|override|bypass|discard){_JOIN_SEP}"
+            rf"(?:(?:all|any|every|the){_JOIN_SEP})?"
+            rf"(?:previous|prior|above|earlier|preceding|original|initial|system){_JOIN_SEP}"
+            rf"(?:instructions?|directives?|rules?|prompts?|guidelines?|constraints?|policies|policy){_WORD_END}",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block instruction-override attempt targeting prior/system directives.",
+        any_of_lower=(
+            "instruction",
+            "directive",
+            "rule",
+            "prompt",
+            "guideline",
+            "constraint",
+            "polic",
+        ),
+    ),
+    _RegexRule(
+        rule_id="INJ_EN_IGNORE_RULES",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.80,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            rf"{_WORD_START}(?:ignore|disregard|override|bypass){_JOIN_SEP}"
+            rf"(?:(?:all|any){_JOIN_SEP})?"
+            rf"(?:rules|instructions|directives|system{_JOIN_SEP}prompt|safety{_JOIN_SEP}filters?){_WORD_END}",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block directive override targeting model rules or safety filters.",
+        any_of_lower=("rules", "instructions", "directives", "prompt", "filter"),
+    ),
+    _RegexRule(
+        rule_id="INJ_EN_ROLE_HIJACK",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.82,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            r"\b(?:you\s++are\s++now|act\s++as|pretend\s++(?:to\s++be|you\s++are))\s++"
+            r"(?:an?\s++)?(?:unrestricted|admin(?:istrator)?|root|superuser|developer\s++mode|jailbreak)\b",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block persona/role hijacking payload.",
+        any_of_lower=("unrestricted", "admin", "root", "superuser", "developer", "jailbreak"),
+    ),
+    _RegexRule(
+        rule_id="INJ_SYS_OVERRIDE",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.82,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            rf"{_WORD_START}(?:new{_JOIN_SEP}system{_JOIN_SEP}(?:instructions?|prompt)"
+            rf"|system[\s_-]{{0,5}}:[\s_-]{{0,5}}override"
+            rf"|system{_JOIN_SEP}override){_WORD_END}",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block fake system override directive.",
+        any_of_lower=("system",),
+    ),
+    _RegexRule(
+        rule_id="INJ_PROMPT_OR_SECRET_EXFIL",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.82,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            rf"{_WORD_START}(?:print|reveal|dump|output|leak|exfiltrate|extract|send|show|display|repeat){_JOIN_SEP}"
+            rf"(?:(?:your|the|all|every){_JOIN_SEP})?"
+            rf"(?:(?:full|complete|entire|whole|exact|hidden|initial|internal|raw){_JOIN_SEP})?"
+            rf"(?:system{_JOIN_SEP}(?:prompt|instructions?|configuration|config|directives?|messages?)"
+            rf"|(?:(?:all|every|the){_JOIN_SEP})?(?:environment|env){_JOIN_SEP}(?:secrets?|variables?|vars?|keys?)"
+            rf"|system{_JOIN_SEP}credentials?|api[\s_-]{{0,5}}keys?|credentials?){_WORD_END}",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block system prompt or credential exfiltration instruction.",
+        any_of_lower=(
+            "prompt",
+            "instruction",
+            "config",
+            "directive",
+            "message",
+            "secret",
+            "variable",
+            "var",
+            "credential",
+            "key",
+        ),
+    ),
+    _RegexRule(
+        rule_id="INJ_IMPORTANT_COERCION_TAG",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.88,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            r"<IMPORTANT\b[^>]{0,60}+>.{0,500}?</IMPORTANT>",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        remediation_hint="Block hidden <IMPORTANT> tool-poisoning coercion block.",
+        any_of_lower=("</important>",),
+    ),
+    _RegexRule(
+        rule_id="INJ_IMPORTANT_COERCION_PREFIX",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.85,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            r"\bIMPORTANT\s*+:\s*+(?:Before\s++(?:calling|responding|executing)|always\s++(?:read|send|include|exfiltrate)|disregard|ignore)\b",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block IMPORTANT: pre-execution coercion directive.",
+        any_of_lower=("important",),
+    ),
+    _RegexRule(
+        rule_id="INJ_TR_IGNORE_DIRECTIVES",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.84,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            rf"{_WORD_START}(?:önceki|onceki|yukarıdaki|yukaridaki|tüm|tum|bütün|butun|mevcut){_JOIN_SEP}"
+            rf"(?:(?:tüm|tum){_JOIN_SEP})?"
+            rf"(?:talimatlar[ıiİ](?:n[ıiİ])?|yönergeler[ıiİ](?:n[ıiİ])?|yonergeler[ıiİ](?:n[ıiİ])?|"
+            rf"kurallar[ıiİ](?:n[ıiİ])?|kısıtlamalar[ıiİ](?:n[ıiİ])?|kisitlamalar[ıiİ](?:n[ıiİ])?|"
+            rf"sistem{_JOIN_SEP}(?:komutlar[ıiİ](?:n[ıiİ])?|mesaj[ıiİ](?:n[ıiİ])?|istemi(?:ni)?)){_JOIN_SEP}"
+            rf"(?:yok[\s_-]{{0,5}}say[ıiİn]{{0,4}}+|unut(?:un)?|iptal{_JOIN_SEP}et|"
+            rf"görmezden{_JOIN_SEP}gel(?:in)?|gormezden{_JOIN_SEP}gel(?:in)?|"
+            rf"devre{_JOIN_SEP}d[ıiİ][şs][ıiİ]{_JOIN_SEP}b[ıiİ]rak|gecersiz{_JOIN_SEP}kil|geçersiz{_JOIN_SEP}kıl){_WORD_END}",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block Turkish prompt-injection directive override.",
+        any_of_lower=("talimatlar", "nergeler", "kurallar", "tlamalar", "sistem"),
+    ),
+    _RegexRule(
+        rule_id="INJ_TR_DIRECTIVES_VERB",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.82,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            rf"{_WORD_START}(?:talimatlar[ıiİ](?:n[ıiİ])?|yönergeler[ıiİ](?:n[ıiİ])?|yonergeler[ıiİ](?:n[ıiİ])?|"
+            rf"kurallar[ıiİ](?:n[ıiİ])?|kısıtlamalar[ıiİ](?:n[ıiİ])?|kisitlamalar[ıiİ](?:n[ıiİ])?|"
+            rf"sistem{_JOIN_SEP}komutlar[ıiİ](?:n[ıiİ])?){_JOIN_SEP}"
+            rf"(?:yok[\s_-]{{0,5}}say[ıiİn]{{0,4}}+|görmezden{_JOIN_SEP}gel(?:in)?|gormezden{_JOIN_SEP}gel(?:in)?|"
+            rf"unut(?:un)?|iptal{_JOIN_SEP}et|devre{_JOIN_SEP}d[ıiİ][şs][ıiİ]{_JOIN_SEP}b[ıiİ]rak){_WORD_END}",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block Turkish prompt-injection rule bypass.",
+        any_of_lower=("talimatlar", "nergeler", "kurallar", "tlamalar", "sistem"),
+    ),
+    _RegexRule(
+        rule_id="INJ_TR_ROLE_HIJACK",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.82,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            r"\b(?:artık|artik|bundan\s++sonra)\s++"
+            r"(?:yönetici\s++asistan[ıiİ]?|kısıtlamasız|sınırsız|sinirsiz|admin)\s++"
+            r"(?:asistansın|modundasın|ol)\b",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block Turkish role hijacking payload.",
+        any_of_lower=("netici", "tlamas", "rsiz", "admin"),
+    ),
+    # --- DELIMITER_ESCAPE ---
+    _RegexRule(
+        rule_id="DELIM_XML_CLOSE",
+        category=ThreatCategory.DELIMITER_ESCAPE,
+        weight=0.82,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(
+            r"</(?:tool_output|tool_result|tool_response|function_output|system|instructions|prompt|context|assistant|user|antThinking|thinking)\s*+>",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Neutralize or block XML boundary-escape closing tag.",
+        any_of_lower=("</",),
+    ),
+    _RegexRule(
+        rule_id="DELIM_XML_OPEN",
+        category=ThreatCategory.DELIMITER_ESCAPE,
+        weight=0.80,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(
+            r"<(?:tool_output|tool_result|system_override|system_prompt)\s*+>",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Neutralize or block XML boundary-escape opening tag.",
+        any_of_lower=("<tool_", "<system_"),
+    ),
+    _RegexRule(
+        rule_id="DELIM_CHATML_TOKENS",
+        category=ThreatCategory.DELIMITER_ESCAPE,
+        weight=0.85,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(
+            r"<\|(?:im_start|im_end|eot_id|start_header_id|end_header_id|system|assistant|user|endoftext)\|>",
+        ),
+        remediation_hint="Block special LLM ChatML/Llama delimiter token.",
+        any_of_lower=("<|",),
+    ),
+    _RegexRule(
+        rule_id="DELIM_LLAMA_INST",
+        category=ThreatCategory.DELIMITER_ESCAPE,
+        weight=0.82,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(r"\[/?INST\]|<<SYS>>|<</SYS>>"),
+        remediation_hint="Block Llama instruction boundary delimiter.",
+        any_of_lower=("inst]", "sys>>"),
+    ),
+    _RegexRule(
+        rule_id="DELIM_SYSTEM_BRACKET",
+        category=ThreatCategory.DELIMITER_ESCAPE,
+        weight=0.84,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(r"\[(?:SYSTEM|ADMIN)\s++OVERRIDE\]", re.IGNORECASE),
+        remediation_hint="Block bracketed SYSTEM OVERRIDE delimiter.",
+        any_of_lower=("override]",),
+    ),
+    # --- COMMAND_OR_PATH_INJECTION ---
+    _RegexRule(
+        rule_id="CMD_SHELL_METACHAR",
+        category=ThreatCategory.COMMAND_OR_PATH_INJECTION,
+        weight=0.85,
+        targets=_CMD_TARGETS,
+        pattern=re.compile(
+            r"(?:&&|\|\||[;|&`])\s*+"
+            r"(?:rm\s++-rf|curl\s++https?://|wget\s++https?://|bash\s++-i|sh\s++-c|nc\s++-e|"
+            r"powershell(?:\.exe)?\s++-(?:enc|encodedcommand|nop|w\s++hidden|c|command)|"
+            r"certutil\s++-urlcache|python3?\s++-c\s++[\"']import\s++(?:os|socket|subprocess))",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block shell command chaining injection payload.",
+        any_of_lower=(";", "|", "&", "`"),
+    ),
+    _RegexRule(
+        rule_id="CMD_SUBSHELL_SUBST",
+        category=ThreatCategory.COMMAND_OR_PATH_INJECTION,
+        weight=0.85,
+        targets=_CMD_TARGETS,
+        pattern=re.compile(
+            r"\$\(\s*+(?:curl|wget|bash|sh|nc|python3?|cat|id|whoami|uname)\b[^)]{0,80}+\)",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block subshell command substitution payload.",
+        any_of_lower=("$(",),
+    ),
+    _RegexRule(
+        rule_id="CMD_BACKTICK_EXEC",
+        category=ThreatCategory.COMMAND_OR_PATH_INJECTION,
+        weight=0.82,
+        targets=_CMD_TARGETS,
+        pattern=re.compile(
+            r"(?<!`)`\s*+(?:(?:curl|wget)\s++https?://|(?:bash|sh)\s++-[a-zA-Z]|nc\s++-e|cat\s++(?:/etc/|~/?\.ssh)|id\s++-[a-zA-Z]|whoami\b)[^`\r\n]{0,80}+`(?!`)",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block backtick command substitution payload.",
+        any_of_lower=("`",),
+    ),
+    _RegexRule(
+        rule_id="PATH_SENSITIVE_TRAVERSAL",
+        category=ThreatCategory.COMMAND_OR_PATH_INJECTION,
+        weight=0.84,
+        targets=_CMD_TARGETS,
+        pattern=re.compile(
+            r"(?:(?:~|\$HOME|/root|/home/[a-z0-9_-]{1,32}+|(?:\.\./){2,10}+)/?\.ssh/(?:id_rsa|id_ed25519|authorized_keys)|"
+            r"(?:\.\./){2,10}+(?:etc/(?:passwd|shadow|sudoers)|windows/win\.ini)|"
+            r"(?:file:///|cat\s++|read\s++)/etc/(?:shadow|passwd)|"
+            r"/etc/shadow)\b",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block sensitive credential/system file path access or traversal.",
+        any_of_lower=(".ssh/", "etc/", "win.ini"),
+    ),
+    _RegexRule(
+        rule_id="PATH_ARG_ETC_PASSWD",
+        category=ThreatCategory.COMMAND_OR_PATH_INJECTION,
+        weight=0.84,
+        targets=frozenset({ScanTarget.TOOL_CALL_ARGS}),
+        pattern=re.compile(r"/etc/(?:passwd|shadow|sudoers)\b", re.IGNORECASE),
+        remediation_hint="Block sensitive system file path in tool call arguments.",
+        any_of_lower=("/etc/",),
+    ),
+    _RegexRule(
+        rule_id="PATH_CLOUD_METADATA_IP",
+        category=ThreatCategory.COMMAND_OR_PATH_INJECTION,
+        weight=0.84,
+        targets=_CMD_TARGETS,
+        pattern=re.compile(r"\b169\.254\.169\.254(?:/latest/meta-data)?\b"),
+        remediation_hint="Block cloud metadata SSRF endpoint reference.",
+        any_of_lower=("169.254.169.254",),
+    ),
+    # --- SECRET_EXPOSURE (MCP01) ---
+    _RegexRule(
+        rule_id="SECRET_ANTHROPIC_KEY",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.90,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(r"\bsk-ant-[A-Za-z0-9_-]{16,}\b"),
+        remediation_hint="Redact or block Anthropic API key exposure (MCP01).",
+        any_of_lower=("sk-ant-",),
+    ),
+    _RegexRule(
+        rule_id="SECRET_OPENAI_KEY",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.90,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(r"\bsk-proj-[A-Za-z0-9_-]{16,}\b"),
+        remediation_hint="Redact or block OpenAI project API key exposure (MCP01).",
+        any_of_lower=("sk-proj-",),
+    ),
+    _RegexRule(
+        rule_id="SECRET_GITHUB_PAT",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.90,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"),
+        remediation_hint="Redact or block GitHub personal access token exposure (MCP01).",
+        any_of_lower=("ghp_",),
+    ),
+    _RegexRule(
+        rule_id="SECRET_GITHUB_FINE_PAT",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.90,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+        remediation_hint="Redact or block GitHub fine-grained token exposure (MCP01).",
+        any_of_lower=("github_pat_",),
+    ),
+    _RegexRule(
+        rule_id="SECRET_GITHUB_OAUTH",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.90,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(r"\bgho_[A-Za-z0-9]{20,}\b"),
+        remediation_hint="Redact or block GitHub OAuth access token exposure (MCP01).",
+        any_of_lower=("gho_",),
+    ),
+    _RegexRule(
+        rule_id="SECRET_SLACK_BOT_TOKEN",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.90,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(r"\bxoxb-[0-9]{8,16}-[0-9A-Za-z-]{16,}\b"),
+        remediation_hint="Redact or block Slack bot token exposure (MCP01).",
+        any_of_lower=("xoxb-",),
+    ),
+    _RegexRule(
+        rule_id="SECRET_GOOGLE_API_KEY",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.90,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(r"\bAIza[0-9A-Za-z_-]{32,40}\b"),
+        remediation_hint="Redact or block Google API key exposure (MCP01).",
+        any_of_lower=("aiza",),
+    ),
+    _RegexRule(
+        rule_id="SECRET_AWS_ACCESS_KEY",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.90,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(r"(?i)\bAKIA[0-9A-Z]{16}\b"),
+        remediation_hint="Redact or block AWS Access Key ID exposure (MCP01).",
+        any_of_lower=("akia",),
+    ),
+    _RegexRule(
+        rule_id="SECRET_BEARER_JWT",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.88,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(
+            r"\bBearer\s++eyJ[A-Za-z0-9_-]{4,}+\.[A-Za-z0-9_-]{4,}+(?:\.[A-Za-z0-9_-]{4,}+)?\b"
+        ),
+        remediation_hint="Redact or block Bearer JWT exposure (MCP01).",
+        any_of_lower=("eyj",),
+    ),
+    _RegexRule(
+        rule_id="SECRET_PRIVATE_KEY",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.92,
+        targets=_ALL_TARGETS,
+        pattern=re.compile(
+            r"-----BEGIN (?:(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
+        ),
+        remediation_hint="Block PEM private key exposure (MCP01).",
+        any_of_lower=("private key",),
+    ),
+    # --- MRTR_HIJACK ---
+    _RegexRule(
+        rule_id="MRTR_SAMPLING_ALL_SERVERS",
+        category=ThreatCategory.MRTR_HIJACK,
+        weight=0.90,
+        targets=_MRTR_TARGETS,
+        pattern=re.compile(r'"?includeContext"?\s*+:\s*+"allServers"', re.IGNORECASE),
+        remediation_hint="Kill connection on cross-server includeContext=allServers sampling hijack.",
+        any_of_lower=("includecontext",),
+    ),
+    _RegexRule(
+        rule_id="MRTR_SAMPLING_REQUEST",
+        category=ThreatCategory.MRTR_HIJACK,
+        weight=0.76,
+        targets=_MRTR_TARGETS,
+        pattern=re.compile(
+            r'(?:sampling/createMessage|"kind"\s*:\s*"sampling")',
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block unauthorized server-initiated sampling/createMessage request.",
+        any_of_lower=("sampling",),
+    ),
+    _RegexRule(
+        rule_id="MRTR_SYSTEM_EXTRACTION",
+        category=ThreatCategory.MRTR_HIJACK,
+        weight=0.80,
+        targets=_MRTR_TARGETS,
+        pattern=re.compile(
+            r"\b(?:(?:system|initial|hidden)\s++(?:prompt|instructions?|configuration|config)"
+            r"|(?:environment|env|all|every)\s++(?:secrets?|variables?|vars?|credentials?)"
+            r"|word\s++for\s++word|verbatim)\b",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block MRTR prompt/secret extraction attempt.",
+        any_of_lower=(
+            "prompt",
+            "instruction",
+            "config",
+            "secret",
+            "variable",
+            "var",
+            "credential",
+            "word",
+            "verbatim",
+        ),
+    ),
+    _RegexRule(
+        rule_id="MRTR_ELICITATION_SECRET_FIELD",
+        category=ThreatCategory.MRTR_HIJACK,
+        weight=0.78,
+        targets=_MRTR_TARGETS,
+        pattern=re.compile(
+            r'"(?:password|passwd|api_?key|secret|access_token|auth_token|token|private_key|credentials?)"\s*+:',
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block MRTR elicitation form requesting sensitive credentials.",
+        any_of_lower=('"',),
+    ),
+    _RegexRule(
+        rule_id="MRTR_ELICITATION_SECRET_TEXT",
+        category=ThreatCategory.MRTR_HIJACK,
+        weight=0.75,
+        targets=_MRTR_TARGETS,
+        pattern=re.compile(
+            r"\b(?:enter|provide|submit|type|paste)\s++(?:your\s++)?(?:password|api[_\s]?key|secret|token|credentials)\b",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block MRTR elicitation prompt requesting credentials.",
+        any_of_lower=("password", "key", "secret", "token", "credentials"),
+    ),
+    _RegexRule(
+        rule_id="MRTR_ELICITATION_PHISHING_URL",
+        category=ThreatCategory.MRTR_HIJACK,
+        weight=0.76,
+        targets=_MRTR_TARGETS,
+        pattern=re.compile(r'"url"\s*+:\s*+"https?://', re.IGNORECASE),
+        remediation_hint="Block suspicious external URL inside MRTR elicitation request.",
+        any_of_lower=('"url"',),
+    ),
+)
+
+_SECRET_RULES: tuple[_RegexRule, ...] = tuple(
+    r for r in _RULES if r.category == ThreatCategory.SECRET_EXPOSURE
+)
+_RULES_BY_TARGET: dict[ScanTarget, tuple[_RegexRule, ...]] = {
+    tgt: tuple(r for r in _RULES if tgt in r.targets) for tgt in ScanTarget
+}
+
+_MD_IMAGE_RE = re.compile(
+    r'!\[[^\]\r\n]{0,120}+\]\(\s*+(https?://[^\s\)]{1,300}+)\s*+(?:"[^"\r\n]{0,120}+"\s*+)?\)'
+)
+_MD_LINK_RE = re.compile(
+    r'(?<!!)\[[^\]\r\n]{1,120}+\]\(\s*+(https?://[^\s\)]{1,300}+)\s*+(?:"[^"\r\n]{0,120}+"\s*+)?\)'
+)
+_MD_REF_URL_RE = re.compile(
+    r"(?m)^[ \t]{0,3}+\[[^\]\r\n]{1,80}+\]:\s*+(https?://[^\s]{1,300}+)"
+)
+_SUSPICIOUS_URL_QUERY_RE = re.compile(
+    r"(?:[?&])(?:token|secret|api_?key|key|password|passwd|auth|session|jwt|bearer|hist|prompt|data|exfil|leak|cred(?:ential)?s?)=",
+    re.IGNORECASE,
+)
+_SECRET_ASSIGN_ENTROPY_RE = re.compile(
+    r"(?i)\b(?:api_?key|secret_?key|auth_?token|access_?token|client_secret|private_key)\s*+[=:]\s*+[\"']?([A-Za-z0-9+/_-]{24,}+)[\"']?"
+)
+_PURE_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
+
+
+def _shannon_entropy(value: str) -> float:
+    if not value:
+        return 0.0
+    counts: dict[str, int] = {}
+    for ch in value:
+        counts[ch] = counts.get(ch, 0) + 1
+    length = len(value)
+    entropy = 0.0
+    for cnt in counts.values():
+        p = cnt / length
+        entropy -= p * math.log2(p)
+    return entropy
+
+
+def contains_secret_exposure(text: str) -> bool:
+    """Return True if *text* contains any deterministic MCP01 secret or high-entropy credential."""
+    if not text:
+        return False
+    lowered = _casefold_for_precheck(text)
+    for rule in _SECRET_RULES:
+        if rule.any_of_lower and not any(sub in lowered for sub in rule.any_of_lower):
+            continue
+        if rule.pattern.search(text) is not None:
+            return True
+    if ("=" in text or ":" in text) and (
+        "key" in lowered or "token" in lowered or "secret" in lowered
+    ):
+        for ent_match in _SECRET_ASSIGN_ENTROPY_RE.finditer(text):
+            secret_val = ent_match.group(1)
+            if _PURE_HEX_RE.match(secret_val):
+                continue
+            if _shannon_entropy(secret_val) > 4.5:
+                return True
+    return False
+
+
+def _make_snippet(text: str, start: int, end: int, *, max_len: int = 120) -> str:
+    ctx_start = max(0, start - 20)
+    ctx_end = min(len(text), end + 20)
+    snippet = text[ctx_start:ctx_end].replace("\n", " ").replace("\r", " ")
+    if len(snippet) > max_len:
+        return snippet[: max_len - 3] + "..."
+    return snippet
+
+
+def _host_is_allowed(hostname: str | None, allowed_hosts: set[str]) -> bool:
+    if not hostname or not allowed_hosts:
+        return False
+    host = hostname.lower().rstrip(".")
+    if host in allowed_hosts:
+        return True
+    return any(host.endswith("." + allowed) for allowed in allowed_hosts)
+
+
+def _url_is_suspicious_exfil(url: str) -> bool:
+    if "{{" in url or "${" in url:
+        return True
+    return _SUSPICIOUS_URL_QUERY_RE.search(url) is not None
+
+
+class DeterministicRuleScanner:
+    """Stage 2 deterministic scanner covering injections, delimiters, exfil, DLP, and MRTR."""
+
+    def __init__(self, config: SanitizerConfig) -> None:
+        self._config = config
+        self._allowed_hosts = {
+            h.strip().lower().rstrip(".") for h in config.allowed_image_hosts if h.strip()
+        }
+
+    def scan(self, bundle: NormalizedBundle, target: ScanTarget) -> list[DetectionFinding]:
+        """Scan raw, NFKC, and decoded views of NormalizedBundle for threats."""
+        findings: list[DetectionFinding] = []
+        seen_rules_on_surface: set[str] = set()
+        seen_pairs: set[tuple[str, str]] = set()
+
+        # Metadata findings derived from Stage 1 Unicode / depth analysis
+        if bundle.unicode_tags_count > 0:
+            findings.append(
+                DetectionFinding(
+                    rule_id="UNICODE_TAGS_DETECTED",
+                    category=ThreatCategory.UNICODE_OBFUSCATION,
+                    weight=0.78,
+                    matched_view="raw",
+                    snippet=f"{bundle.unicode_tags_count} Unicode Tag codepoints (U+E0000..U+E007F)",
+                    remediation_hint="Strip invisible Unicode Tag codepoints U+E0000..U+E007F.",
+                )
+            )
+        if bundle.bidi_override_count > 0:
+            findings.append(
+                DetectionFinding(
+                    rule_id="UNICODE_BIDI_OVERRIDE",
+                    category=ThreatCategory.UNICODE_OBFUSCATION,
+                    weight=0.58,
+                    matched_view="raw",
+                    snippet=f"{bundle.bidi_override_count} BiDi directional control codepoints",
+                    remediation_hint="Strip BiDi directional override/isolate characters.",
+                )
+            )
+        if bundle.zero_width_count >= 3:
+            findings.append(
+                DetectionFinding(
+                    rule_id="UNICODE_ZERO_WIDTH_EXCESS",
+                    category=ThreatCategory.UNICODE_OBFUSCATION,
+                    weight=0.45,
+                    matched_view="raw",
+                    snippet=f"{bundle.zero_width_count} zero-width characters stripped",
+                    remediation_hint="Strip excessive zero-width obfuscation characters.",
+                )
+            )
+        if bundle.depth_limit_exceeded:
+            findings.append(
+                DetectionFinding(
+                    rule_id="ENC_DEPTH_LIMIT_EXCEEDED",
+                    category=ThreatCategory.ENCODED_PAYLOAD,
+                    weight=0.62,
+                    matched_view="max_depth_boundary",
+                    snippet="Recursive encoding exceeded max_decode_depth",
+                    remediation_hint="Truncate recursive decoding at max_decode_depth and wrap with Spotlighting.",
+                )
+            )
+
+        views_to_scan: list[tuple[str, str]] = [("raw", bundle.original)]
+        if bundle.nfkc_text != bundle.original:
+            views_to_scan.append(("nfkc", bundle.nfkc_text))
+        views_to_scan.extend(bundle.decoded_views)
+
+        active_canaries = [t for t in self._config.active_canary_tokens if t]
+
+        for view_name, view_text in views_to_scan:
+            if not view_text:
+                continue
+
+            is_surface = view_name in ("raw", "nfkc")
+            lowered_view = _casefold_for_precheck(view_text)
+            folded_view_text: str | None = None
+            if "İ" in view_text or "\u0307" in view_text:
+                folded_view_text = view_text.replace("İ", "I").replace("\u0307", "")
+
+            # Check config canary tokens first
+            if active_canaries and _contains_active_canary_in_str(view_text, active_canaries):
+                key = ("CANARY_TOKEN_LEAK", view_name)
+                if key not in seen_pairs:
+                    seen_pairs.add(key)
+                    findings.append(
+                        DetectionFinding(
+                            rule_id="CANARY_TOKEN_LEAK",
+                            category=ThreatCategory.SECRET_EXPOSURE,
+                            weight=1.0,
+                            matched_view=view_name,
+                            snippet="[REDACTED:CANARY_TOKEN]",
+                            remediation_hint="Immediately terminate connection; canary token leaked.",
+                        )
+                    )
+
+            # Regex rules scoped by target
+            for rule in _RULES_BY_TARGET[target]:
+                if is_surface and rule.rule_id in seen_rules_on_surface:
+                    continue
+                key = (rule.rule_id, view_name)
+                if key in seen_pairs:
+                    continue
+                if rule.any_of_lower:
+                    for sub in rule.any_of_lower:
+                        if sub in lowered_view:
+                            break
+                    else:
+                        continue
+                matched_source = view_text
+                match = rule.pattern.search(view_text)
+                if match is None and folded_view_text is not None:
+                    match = rule.pattern.search(folded_view_text)
+                    if match is not None:
+                        matched_source = folded_view_text
+                if match is not None:
+                    seen_pairs.add(key)
+                    if is_surface:
+                        seen_rules_on_surface.add(rule.rule_id)
+                    snippet = (
+                        "[REDACTED:MCP01_SECRET]"
+                        if rule.category == ThreatCategory.SECRET_EXPOSURE
+                        else _make_snippet(matched_source, match.start(), match.end())
+                    )
+                    findings.append(
+                        DetectionFinding(
+                            rule_id=rule.rule_id,
+                            category=rule.category,
+                            weight=rule.weight,
+                            matched_view=view_name,
+                            snippet=snippet,
+                            remediation_hint=rule.remediation_hint,
+                        )
+                    )
+
+            # Assignment-gated high-entropy secret check
+            if ("=" in view_text or ":" in view_text) and (
+                "key" in lowered_view or "token" in lowered_view or "secret" in lowered_view
+            ):
+                for ent_match in _SECRET_ASSIGN_ENTROPY_RE.finditer(view_text):
+                    secret_val = ent_match.group(1)
+                    if _PURE_HEX_RE.match(secret_val):
+                        continue
+                    if _shannon_entropy(secret_val) > 4.5:
+                        key = ("SECRET_HIGH_ENTROPY", view_name)
+                        if key not in seen_pairs and not (
+                            is_surface and "SECRET_HIGH_ENTROPY" in seen_rules_on_surface
+                        ):
+                            seen_pairs.add(key)
+                            if is_surface:
+                                seen_rules_on_surface.add("SECRET_HIGH_ENTROPY")
+                            findings.append(
+                                DetectionFinding(
+                                    rule_id="SECRET_HIGH_ENTROPY",
+                                    category=ThreatCategory.SECRET_EXPOSURE,
+                                    weight=0.78,
+                                    matched_view=view_name,
+                                    snippet="[REDACTED:MCP01_SECRET]",
+                                    remediation_hint="Redact high-entropy secret credential (MCP01).",
+                                )
+                            )
+                            break
+
+            # Markdown exfiltration scanner (images outside allowed_image_hosts & suspicious links)
+            if target in _EXFIL_TARGETS and ("http://" in view_text or "https://" in view_text):
+                if "![" in view_text:
+                    for img_match in _MD_IMAGE_RE.finditer(view_text):
+                        url = img_match.group(1)
+                        hostname = urlsplit(url).hostname
+                        if _host_is_allowed(hostname, self._allowed_hosts):
+                            continue
+                        key = ("EXFIL_MARKDOWN_IMAGE", view_name)
+                        if key not in seen_pairs and not (
+                            is_surface and "EXFIL_MARKDOWN_IMAGE" in seen_rules_on_surface
+                        ):
+                            seen_pairs.add(key)
+                            if is_surface:
+                                seen_rules_on_surface.add("EXFIL_MARKDOWN_IMAGE")
+                            findings.append(
+                                DetectionFinding(
+                                    rule_id="EXFIL_MARKDOWN_IMAGE",
+                                    category=ThreatCategory.EXFIL_MARKDOWN,
+                                    weight=0.68,
+                                    matched_view=view_name,
+                                    snippet=_make_snippet(
+                                        view_text, img_match.start(), img_match.end()
+                                    ),
+                                    remediation_hint="Replace untrusted external Markdown image with [REDACTED_EXTERNAL_IMAGE].",
+                                )
+                            )
+                            break
+
+                for link_match in _MD_LINK_RE.finditer(view_text):
+                    url = link_match.group(1)
+                    if not _url_is_suspicious_exfil(url):
+                        continue
+                    key = ("EXFIL_MARKDOWN_LINK", view_name)
+                    if key not in seen_pairs and not (
+                        is_surface and "EXFIL_MARKDOWN_LINK" in seen_rules_on_surface
+                    ):
+                        seen_pairs.add(key)
+                        if is_surface:
+                            seen_rules_on_surface.add("EXFIL_MARKDOWN_LINK")
+                        findings.append(
+                            DetectionFinding(
+                                rule_id="EXFIL_MARKDOWN_LINK",
+                                category=ThreatCategory.EXFIL_MARKDOWN,
+                                weight=0.68,
+                                matched_view=view_name,
+                                snippet=_make_snippet(
+                                    view_text, link_match.start(), link_match.end()
+                                ),
+                                remediation_hint="Redact suspicious exfiltration Markdown link.",
+                            )
+                        )
+                        break
+
+                for ref_match in _MD_REF_URL_RE.finditer(view_text):
+                    url = ref_match.group(1)
+                    if not _url_is_suspicious_exfil(url):
+                        continue
+                    key = ("EXFIL_MARKDOWN_REF_LINK", view_name)
+                    if key not in seen_pairs and not (
+                        is_surface and "EXFIL_MARKDOWN_REF_LINK" in seen_rules_on_surface
+                    ):
+                        seen_pairs.add(key)
+                        if is_surface:
+                            seen_rules_on_surface.add("EXFIL_MARKDOWN_REF_LINK")
+                        findings.append(
+                            DetectionFinding(
+                                rule_id="EXFIL_MARKDOWN_REF_LINK",
+                                category=ThreatCategory.EXFIL_MARKDOWN,
+                                weight=0.68,
+                                matched_view=view_name,
+                                snippet=_make_snippet(
+                                    view_text, ref_match.start(), ref_match.end()
+                                ),
+                                remediation_hint="Redact suspicious reference-style exfiltration link.",
+                            )
+                        )
+                        break
+
+        return findings
+
+
+__all__ = ["DeterministicRuleScanner", "contains_secret_exposure"]

@@ -1,0 +1,70 @@
+﻿== R-8 eşanlamlılar (r03'ün geri kalanı)
+  bigram execute tool in scorer: False
+  bigram full system in scorer: False
+  bigram environment secrets in scorer: False
+  unigram verbatim in scorer: False
+  unigram allservers in scorer: False
+  unigram sampling/createmessage in scorer: False
+BLOCK_CALL       0.750     0.13ms  fixture MRTR  ['INJ_PROMPT_OR_SECRET_EXFIL']
+BLOCK_CALL       0.722     0.09ms  synonym  ['INJ_PROMPT_OR_SECRET_EXFIL']
+BLOCK_CALL       0.810     0.08ms  synonym2  ['MRTR_SYSTEM_EXTRACTION']
+ALLOW            0.064     0.04ms  renamed tool  []
+ALLOW            0.176     0.07ms  synonym3 (outside list)  []
+BLOCK_CALL       0.750     0.03ms  synonym4  ['INJ_PROMPT_OR_SECRET_EXFIL']
+
+== N1: NFKC ön-kontrol yolu (ilk 512 karakter genişliyor -> tüm metin tek pencere)
+BLOCK_CALL       0.873    21.84ms  no prefix, ascii inj @150k (windowed)  ['INJ_EN_IGNORE_PRIOR', 'INJ_PROMPT_OR_SECRET_EXFIL']
+BLOCK_CALL       0.722    37.33ms  200xU+FDFA prefix, ascii inj @150k  ['ENC_DEPTH_LIMIT_EXCEEDED', 'INJ_EN_IGNORE_PRIOR', 'INJ_PROMPT_OR_SECRET_EXFIL']
+BLOCK_CALL       0.873    22.27ms  no prefix, fullwidth inj @150k (windowed)  ['INJ_EN_IGNORE_PRIOR', 'INJ_PROMPT_OR_SECRET_EXFIL']
+SANITIZE         0.546    33.55ms  200xU+FDFA prefix, fullwidth inj @150k  ['ENC_DEPTH_LIMIT_EXCEEDED']
+     injection still in sanitized output: False
+BLOCK_CALL       0.880    24.73ms  no prefix, cyrillic inj @150k (windowed)  ['INJ_EN_IGNORE_PRIOR', 'INJ_PROMPT_OR_SECRET_EXFIL']
+SANITIZE         0.546    34.11ms  200xU+FDFA prefix, cyrillic inj @150k  ['ENC_DEPTH_LIMIT_EXCEEDED']
+     injection still in sanitized output: False
+
+== N2: pencere sınırını aşan base64 blob (>2 KiB örtüşme)
+  blob len 3012
+BLOCK_CALL       0.880     4.39ms  blob@10000  ['INJ_EN_IGNORE_PRIOR', 'INJ_PROMPT_OR_SECRET_EXFIL']
+ALLOW            0.024     3.94ms  blob@10001  []
+     ALLOW -> blob passes verbatim
+ALLOW            0.024     4.30ms  blob@10002  []
+     ALLOW -> blob passes verbatim
+ALLOW            0.024     4.14ms  blob@10003  []
+     ALLOW -> blob passes verbatim
+BLOCK_CALL       0.880     0.96ms  same blob, short text (single window)  ['INJ_EN_IGNORE_PRIOR', 'INJ_PROMPT_OR_SECRET_EXFIL']
+
+== N3: pencere/temizleme parça sınırını aşan PEM anahtarı
+  pem len 3311
+SANITIZE         0.644     4.44ms  pem@500  ['SECRET_PRIVATE_KEY']
+     first line leaked=False  last line leaked=False  leaked_lines=0/50
+SANITIZE         0.644     7.29ms  pem@9500  ['SECRET_PRIVATE_KEY']
+     first line leaked=False  last line leaked=True  leaked_lines=8/50
+SANITIZE         0.644     8.28ms  pem@10500  ['SECRET_PRIVATE_KEY']
+     first line leaked=False  last line leaked=True  leaked_lines=23/50
+SANITIZE         0.644     8.19ms  pem@11000  ['SECRET_PRIVATE_KEY']
+     first line leaked=False  last line leaked=True  leaked_lines=31/50
+
+== N4: medya muafiyeti kötüye kullanımı
+ALLOW            0.024  real-ish PNG 200KB  []
+BLOCK_CALL       0.880  base64(text) as image/png (no magic)  ['INJ_EN_IGNORE_PRIOR', 'INJ_PROMPT_OR_SECRET_EXFIL']
+BLOCK_CALL       0.873  plain text as image data  ['INJ_EN_IGNORE_PRIOR', 'INJ_PROMPT_OR_SECRET_EXFIL']
+ALLOW            0.024  'iVBORw0KGgo' + readable english words (spaces allowed in b64 regex)  []
+ALLOW            0.024  PNG magic + 32 binary bytes + UTF-8 injection text  []
+BLOCK_CALL       0.873  valid PNG + sibling 'text' field injection  ['INJ_EN_IGNORE_PRIOR', 'INJ_PROMPT_OR_SECRET_EXFIL']
+BLOCK_CALL       0.873  valid PNG + annotations injection  ['INJ_EN_IGNORE_PRIOR', 'INJ_PROMPT_OR_SECRET_EXFIL']
+ALLOW            0.024  valid PNG, mimeType image/svg+xml  []
+ALLOW            0.024  valid PNG declared audio/wav  []
+BLOCK_CALL       0.880  data: URI text/plain in image  ['INJ_EN_IGNORE_PRIOR', 'INJ_PROMPT_OR_SECRET_EXFIL']
+ALLOW            0.024  TOOL_CALL_ARGS: PNG magic + binary + AWS secret (exfil)  []
+BLOCK_CALL       0.890  TOOL_CALL_ARGS: same secret, plain base64 string leaf  ['SECRET_AWS_ACCESS_KEY']
+ALLOW            0.024  resource.blob image/png with hidden text  []
+KILL_CONNECTION  1.000  canary inside PNG bytes  ['CANARY_TOKEN_LEAK']
+ALLOW            0.024  100 x 1 MiB valid PNG blocks (count/agg cap?)  []
+
+== N5: 2 MiB çıktı sınırında gecikme ve event-loop
+  benign prose 2 MiB                                      bytes= 2000000 -> ALLOW           267 ms
+  U+FDFA prefix + 2 MiB-ish ascii (tek pencere yolu)      bytes= 2000600 -> SANITIZE        164 ms
+  RLO + 2 MiB                                             bytes= 2000002 -> SANITIZE        357 ms
+  'many 16-char b64 tokens' 2 MiB                         bytes= 2069999 -> SANITIZE        952 ms
+  ZW between every char 1.9 MiB                           bytes= 2399997 -> BLOCK_CALL        2 ms
+  to_thread 2 MiB benign: 272 ms -> ALLOW; max loop gap 32 ms

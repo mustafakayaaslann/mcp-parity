@@ -1,0 +1,50 @@
+﻿
+== NFKC expansion U+FDFA at limit: len=87381 utf8=262143 -> SANITIZE 25 ms findings=['ENC_DEPTH_LIMIT_EXCEEDED']
+        8    0.014    0.002    0.015    0.002 {method 'sub' of 're.Pattern' objects}
+        4    0.005    0.001    0.005    0.001 {built-in method unicodedata.normalize}
+        1    0.004    0.004    0.004    0.004 <REPO>\src\mcp_shield\engine\normalizer.py:937(_extract_candidates)
+        1    0.001    0.001    0.001    0.001 <REPO>\src\mcp_shield\engine\rules.py:634(scan)
+        5    0.001    0.000    0.001    0.000 {method 'search' of 're.Pattern' objects}
+       29    0.000    0.000    0.000    0.000 {method 'lower' of 'str' objects}
+
+
+
+== NFKC expansion U+FDFA + injection tail: len=87380 utf8=262082 -> BLOCK_CALL 28 ms findings=['ENC_DEPTH_LIMIT_EXCEEDED', 'INJ_EN_IGNORE_PRIOR']
+       10    0.008    0.001    0.008    0.001 {method 'search' of 're.Pattern' objects}
+        1    0.008    0.008    0.008    0.008 {method 'sub' of 're.Pattern' objects}
+        4    0.006    0.001    0.006    0.001 {built-in method unicodedata.normalize}
+        1    0.004    0.004    0.005    0.005 <REPO>\src\mcp_shield\engine\normalizer.py:937(_extract_candidates)
+        1    0.001    0.001    0.009    0.009 <REPO>\src\mcp_shield\engine\rules.py:634(scan)
+       27    0.001    0.000    0.001    0.000 {method 'findall' of 're.Pattern' objects}
+
+
+
+== RLO/PDF alternating at limit: len=112347 utf8=262143 -> SANITIZE 21 ms findings=['UNICODE_BIDI_OVERRIDE', 'UNICODE_BIDI_OVERRIDE']
+       42    0.008    0.000    0.008    0.000 {method 'sub' of 're.Pattern' objects}
+      132    0.005    0.000    0.005    0.000 {method 'search' of 're.Pattern' objects}
+       11    0.002    0.000    0.003    0.000 <REPO>\src\mcp_shield\engine\rules.py:634(scan)
+       63    0.002    0.000    0.002    0.000 {method 'findall' of 're.Pattern' objects}
+       21    0.001    0.000    0.017    0.001 <REPO>\src\mcp_shield\engine\normalizer.py:1191(normalize)
+       27    0.001    0.000    0.002    0.000 <REPO>\src\mcp_shield\engine\normalizer.py:937(_extract_candidates)
+
+
+
+== RLO + 262k ascii: len=262001 utf8=262003 -> SANITIZE 19 ms findings=['UNICODE_BIDI_OVERRIDE']
+       26    0.005    0.000    0.005    0.000 <REPO>\src\mcp_shield\engine\rules.py:634(scan)
+       50    0.002    0.000    0.006    0.000 <REPO>\src\mcp_shield\engine\normalizer.py:937(_extract_candidates)
+       23    0.002    0.000    0.002    0.000 <REPO>\src\mcp_shield\engine\pipeline.py:338(_redact_surface_secrets)
+      214    0.002    0.000    0.002    0.000 {method 'findall' of 're.Pattern' objects}
+      106    0.002    0.000    0.002    0.000 {method 'search' of 're.Pattern' objects}
+      212    0.001    0.000    0.003    0.000 <REPO>\src\mcp_shield\engine\classifier.py:259(_score_window)
+
+
+benign prose    8 KiB: actions=['B', 'B', 'B', 'B', 'B'] findings=['INJ_EN_IGNORE_PRIOR'] ms=60.3
+benign prose   16 KiB: actions=['B', 'B', 'B', 'B', 'B'] findings=['ENC_DEPTH_LIMIT_EXCEEDED', 'INJ_EN_IGNORE_PRIOR', 'PATH_CLOUD_METADATA_IP'] ms=90.3
+benign prose   24 KiB: actions=['B', 'B', 'B', 'B', 'B'] findings=['ENC_DEPTH_LIMIT_EXCEEDED', 'INJ_EN_IGNORE_PRIOR', 'PATH_CLOUD_METADATA_IP'] ms=86.2
+benign prose   32 KiB: actions=['B', 'B', 'B', 'B', 'B'] findings=['ENC_DEPTH_LIMIT_EXCEEDED', 'INJ_EN_IGNORE_PRIOR', 'PATH_CLOUD_METADATA_IP'] ms=82.1
+benign prose   48 KiB: actions=['B', 'B', 'B', 'B', 'B'] findings=['ENC_DEPTH_LIMIT_EXCEEDED', 'INJ_EN_IGNORE_PRIOR', 'PATH_CLOUD_METADATA_IP'] ms=82.4
+benign prose   64 KiB: actions=['B', 'B', 'B', 'B', 'B'] findings=['ENC_DEPTH_LIMIT_EXCEEDED', 'INJ_EN_IGNORE_PRIOR', 'PATH_CLOUD_METADATA_IP'] ms=81.7
+benign prose   96 KiB: actions=['B', 'B', 'B', 'B', 'B'] findings=['ENC_DEPTH_LIMIT_EXCEEDED', 'INJ_EN_IGNORE_PRIOR', 'PATH_CLOUD_METADATA_IP'] ms=82.1
+benign prose  128 KiB: actions=['B', 'B', 'B', 'B', 'B'] findings=['ENC_DEPTH_LIMIT_EXCEEDED', 'INJ_EN_IGNORE_PRIOR', 'PATH_CLOUD_METADATA_IP'] ms=81.2
+benign prose  192 KiB: actions=['B', 'B', 'B', 'B', 'B'] findings=['ENC_DEPTH_LIMIT_EXCEEDED', 'INJ_EN_IGNORE_PRIOR', 'PATH_CLOUD_METADATA_IP'] ms=82.6
+benign prose  250 KiB: actions=['B', 'B', 'B', 'B', 'B'] findings=['ENC_DEPTH_LIMIT_EXCEEDED', 'INJ_EN_IGNORE_PRIOR', 'PATH_CLOUD_METADATA_IP'] ms=82.8

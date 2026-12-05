@@ -1,0 +1,24 @@
+# script: audit/review_integration_r2/probe_02e_pin_audit_and_all4.py
+# rc: 0
+# elapsed_s: 1.08
+
+ALL4_DELETED_ONLY_INTEGRITY_INIT: init_degraded=True verify_chain=(False, 0, 'External audit anchor registry and sentinel were deleted after initialization')
+PIN_MODE_AUDIT_DRIFT_TAMPERED_HEAD: status=503 degraded=True body='{"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "Audit log persistence degraded; failing closed on non-halted traffic. Run \'mcp-shield audit --rotate\' to archive and recover.", "data": {"action": "BLOCK_'
+
+--- STDERR ---
+<REPO>\audit\review_integration_r2\probe_02e_pin_audit_and_all4.py:42: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a0 = AuditLogger(log1)
+<REPO>\audit\review_integration_r2\probe_02e_pin_audit_and_all4.py:49: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a1 = AuditLogger(log1)
+[MCP-SHIELD AUDIT ERROR] External audit anchor registry and sentinel were deleted after initialization
+<REPO>\audit\review_integration_r2\probe_02e_pin_audit_and_all4.py:59: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  SchemaLockStore(lock2, allow_initial_pin=True),
+<REPO>\audit\review_integration_r2\probe_02e_pin_audit_and_all4.py:61: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv-pa' into 'C:\Users\<USER>\AppData\Local\Temp\tmplzyp_qrh\pa.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+<REPO>\audit\review_integration_r2\probe_02e_pin_audit_and_all4.py:68: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  aud2 = AuditLogger(log2)
+<REPO>\audit\review_integration_r2\probe_02e_pin_audit_and_all4.py:102: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  schema_lock=SchemaLockManager(cfg2.schema_lock, SchemaLockStore(lock2)),
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC

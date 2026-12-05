@@ -1,0 +1,102 @@
+# script: audit/review_integration_r2/probe_08_final_7cb2d58.py
+# rc: 0
+# elapsed_s: 4.41
+
+T1_S4B_SERVER_REQ_SANITIZE: dt=0.13s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(99, None, -32603, 'audit_degraded', 'err')]
+T2_S4B2_SERVER_REQ_OVERSIZED: dt=0.89s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(99, None, -32603, 'audit_degraded', 'err')]
+T3_S7_PIN_AUDIT_REVERIFY: dt=0.07s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(1, None, None, None, 'res'), (2, None, -32603, 'audit_degraded', 'err')]
+T4a_S8B2_OUTBOUND_BLOCK_CALL: dt=0.03s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(2, None, -32603, 'audit_degraded', 'err'), (1, None, -32603, 'audit_degraded', 'err')]
+T4b_S8B2_OUTBOUND_MAX_SCAN_BYTES: dt=0.03s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(2, None, -32092, 'SCAN_SIZE_LIMIT_EXCEEDED', 'err'), (1, None, -32603, 'audit_degraded', 'err')]
+T4c_S8B2_OUTBOUND_UNPINNED: dt=0.03s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(2, None, -32090, 'unpinned_tool_in_tofu', 'err'), (1, None, -32603, 'audit_degraded', 'err')]
+T4d_STRICT_DRIFT_KILL_SWITCH_RC1: dt=0.07s rc=1 degraded=False killed=True tripped=True pending=[] msgs=[(1, None, None, None, 'res'), (2, None, -32091, 'schema_drift_detected', 'err')]
+T4e_IMPLICIT_TOFU_DISCOVERY_ERR_DEGRADED: dt=0.07s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(1, None, -32090, 'discovery_invalid_response', 'err')]
+T4f_IMPLICIT_TOFU_SANITIZE_AUDIT_DEGRADED: dt=0.07s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(1, None, -32603, 'audit_degraded', 'err')]
+T5a_STARTUP_DEGRADED_EOF: dt=0.00s rc=2 degraded=True killed=False tripped=False pending=[] msgs=[(10, None, -32603, 'audit_degraded', 'err'), (11, None, -32603, 'audit_degraded', 'err'), (12, None, -32603, 'audit_degraded', 'err')]
+T5a_MIDSESSION_BATCH_DEGRADED: dt=0.06s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(11, None, -32603, 'audit_degraded', 'err'), (10, None, -32603, 'audit_degraded', 'err'), (12, None, -32603, 'audit_degraded', 'err')]
+T5b_S6_BATCH_MISMATCH_MIDLOOP_CORRUPT_HEAD: dt=0.11s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(10, None, -32603, 'audit_degraded', 'err'), (11, None, -32603, 'audit_degraded', 'err'), (12, None, -32603, 'audit_degraded', 'err')]
+T5c_S6_BATCH_SANITIZE_MIDLOOP_CORRUPT_HEAD: dt=0.12s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[['BATCH', [(10, None, -32603, 'audit_degraded', 'err'), (11, None, -32603, 'audit_degraded', 'err')]], (12, None, -32603, 'audit_degraded', 'err')]
+T6a_CLIENT_LINE_TOO_LONG_MIDSESSION_DEGRADED: dt=0.06s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(2, None, -32603, 'audit_degraded', 'err'), (1, None, -32603, 'audit_degraded', 'err')]
+T6b_CLIENT_MALFORMED_JSON_CORRUPT_HEAD: dt=0.02s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(None, None, -32700, None, 'err'), (1, None, -32603, 'audit_degraded', 'err')]
+T7a_SERVER_DUP_KEY_CORRUPT_HEAD: dt=0.11s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(1, None, -32020, None, 'err')]
+T7b_SERVER_OVERSIZED_RESP_CORRUPT_HEAD: dt=0.12s rc=2 degraded=True killed=True tripped=False pending=[] msgs=[(1, None, -32090, 'response_too_large', 'err')]
+
+=== T8: HTTP SSE PARTIAL SANITIZE + CORRUPT .HEAD EOF ===
+T8_SSE_PARTIAL_SANITIZE_CORRUPT_HEAD: degraded=True has_safe=False has_bad=False has_32603=True body='event: message\ndata: {"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "Audit log persistence degraded; failing closed on non-halted traffic. Run \'mcp-shield audit --rotate\' to archive and recover.", "data": {"action": "BLOCK_CALL", "reason": "audit_degraded", "remediation": "mcp-shield audit --rotate"}}}\n\n'
+
+--- STDERR ---
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:61: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  SchemaLockStore(lp, allow_initial_pin=True),
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T1_S4B_SERVER_REQ_SANITIZE.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:122: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  aud = AuditLogger(log_p)
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:142: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  store = SchemaLockStore(lp, allow_initial_pin=allow_implicit_tofu)
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T2_S4B2_SERVER_REQ_OVERSIZED.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T3_S7_PIN_AUDIT_REVERIFY.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T4a_S8B2_OUTBOUND_BLOCK_CALL.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T4b_S8B2_OUTBOUND_MAX_SCAN_BYTES.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T4c_S8B2_OUTBOUND_UNPINNED.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T4d_STRICT_DRIFT_KILL_SWITCH_RC1.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T5a_STARTUP_DEGRADED_EOF.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] pre_degraded_test
+[MCP-SHIELD AUDIT ERROR] Audit log integrity degraded; failing closed without spawning subprocess. Run 'mcp-shield audit --rotate' to archive and recover.
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T5a_MIDSESSION_BATCH_DEGRADED.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] mid_session_degraded
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T5b_S6_BATCH_MISMATCH_MIDLOOP_CORRUPT_HEAD.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T5c_S6_BATCH_SANITIZE_MIDLOOP_CORRUPT_HEAD.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T6a_CLIENT_LINE_TOO_LONG_MIDSESSION_DEGRADED.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] mid_session_degraded
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T6b_CLIENT_MALFORMED_JSON_CORRUPT_HEAD.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T7a_SERVER_DUP_KEY_CORRUPT_HEAD.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:63: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\T7b_SERVER_OVERSIZED_RESP_CORRUPT_HEAD.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:443: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  SchemaLockStore(lp8, allow_initial_pin=True),
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:445: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv-sse' into 'C:\Users\<USER>\AppData\Local\Temp\tmp6epmn61d\sse.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list(
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:451: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  aud8 = AuditLogger(log8)
+<REPO>\audit\review_integration_r2\probe_08_final_7cb2d58.py:466: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  schema_lock=SchemaLockManager(cfg8.schema_lock, SchemaLockStore(lp8)),
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC

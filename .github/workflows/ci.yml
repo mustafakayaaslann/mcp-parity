@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - integration
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-windows:
+    name: Windows (Python 3.12)
+    runs-on: windows-latest
+    continue-on-error: false
+    env:
+      PYTHONUTF8: "1"
+      MCP_PARITY_STATE_DIR: ${{ runner.temp }}/mcp-parity-state
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: python -m pip install --upgrade pip && pip install -e ".[dev,asgi]"
+
+      - name: Run non-perf test suite
+        shell: pwsh
+        run: pytest -m "not perf"
+
+  test-ubuntu-experimental:
+    name: Ubuntu experimental (Python 3.12)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      PYTHONUTF8: "1"
+      MCP_PARITY_STATE_DIR: ${{ runner.temp }}/mcp-parity-state
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        shell: bash
+        run: python -m pip install --upgrade pip && pip install -e ".[dev,asgi]"
+
+      - name: Run non-perf test suite
+        shell: bash
+        run: pytest -m "not perf"

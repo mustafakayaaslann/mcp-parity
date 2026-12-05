@@ -1,0 +1,87 @@
+name: Bug report
+description: Report a defect in mcp-parity CLI, proxy, schema pinning, or audit behavior.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > [!CAUTION]
+        > Do not report security vulnerabilities, auth or SSRF bypasses, or fail-open bugs in a public issue.
+        > Follow `SECURITY.md` or use GitHub Private Vulnerability Reporting at https://github.com/mustafakayaaslann/mcp-parity/security/advisories/new.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component or subcommand
+      description: Select the affected command or module.
+      options:
+        - wrap
+        - proxy
+        - proxy --stdio
+        - pin
+        - verify
+        - config-guard
+        - audit
+        - engine
+        - other
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS and Python version
+      description: Windows 11 + Python 3.12 is the currently verified platform. Linux and macOS results are experimental.
+      placeholder: "Windows 11, Python 3.12.x"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: mcp-parity version or commit
+      description: Output of `mcp-parity --version` or `git rev-parse --short HEAD`.
+      placeholder: "0.1.0 / abc1234"
+    validations:
+      required: true
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Command and sanitized TOML config
+      description: Paste the exact CLI command and any TOML config. Remove tokens, keys, and local credentials.
+      placeholder: |
+        mcp-parity proxy --config mcp-parity.toml
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Exact steps using local `127.0.0.1` endpoints or temporary files.
+      placeholder: |
+        1. Run ...
+        2. Send JSON-RPC request ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected and actual behavior
+      description: State what happened and what should happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and output
+      description: Redact any secrets, bearer tokens, or private paths before pasting.
+      render: text
+    validations:
+      required: false

@@ -1,0 +1,15 @@
+[mcp-shield] WARNING: StreamableHttpProxy 'poc' started in unauthenticated mode (auth.require_inbound_auth=False).
+[mcp-shield] WARNING: StreamableHttpProxy 'poc' started in unauthenticated mode (auth.require_inbound_auth=False).
+blocked  http=403  baseline: injection in result.content[].text
+blocked  http=403  injection in JSON-RPC error.message
+blocked  http=403  result is a bare string, not an object
+blocked  http=200  response is a JSON array (batch)
+blocked  http=400  deeply nested JSON (RecursionError in json.loads)
+blocked  http=200  SSE event whose data is not JSON
+blocked  http=200  SSE delta event: only 'delta' scanned, sibling fields not
+blocked  http=200  SSE server notification (method, no id)
+blocked  http=403  two WWW-Authenticate headers, metadata IP in the first: relayed=[]
+blocked  http=403  foreign Host + Origin (DNS rebinding) accepted
+blocked  http=403  default config, unsigned JWT with aud=other-api.local
+blocked  http=403  configured aud, forged unsigned alg=none JWT (no signature check)
+         http=403  non-ASCII aud

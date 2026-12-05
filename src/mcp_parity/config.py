@@ -1,0 +1,419 @@
+"""Configuration schemas and TOML loader for mcp-parity."""
+
+from __future__ import annotations
+
+import tomllib
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class PinMode(StrEnum):
+    """Schema pinning enforcement mode."""
+
+    TOFU = "tofu"      # Pin on first clean discovery, kill-switch on later drift
+    STRICT = "strict"  # Lockfile required; unpinned servers/tools are rejected
+    AUDIT = "audit"    # Log only (observation/testing mode)
+
+
+class MissingLockfilePolicy(StrEnum):
+    """Behavior when a pinned or missing lockfile is absent at runtime."""
+
+    STRICT = "strict"  # Fail closed when lockfile is missing/deleted (no implicit TOFU unless opt-in)
+    WARN = "warn"      # Emit loud warning and allow TOFU fallback
+    TOFU = "tofu"      # Legacy silent TOFU fallback (opt-in only)
+
+
+def _validate_allowed_hosts_a(entries: list[str]) -> list[str]:
+    from mcp_parity.protocol.headers import _parse_host_authority
+
+    cleaned: list[str] = []
+    for raw in entries:
+        if not isinstance(raw, str):
+            raise ValueError(f"allowed_hosts entry must be str, got {type(raw).__name__}")
+        stripped = raw.strip()
+        if not stripped or _parse_host_authority(stripped) is None:
+            raise ValueError(f"Invalid allowed_hosts entry: {raw!r}")
+        cleaned.append(stripped)
+    return cleaned
+
+
+def _validate_allowed_origins_a(entries: list[str]) -> list[str]:
+    from mcp_parity.protocol.headers import _parse_host_authority
+
+    cleaned_list: list[str] = []
+    for raw in entries:
+        if not isinstance(raw, str):
+            raise ValueError(f"allowed_origins entry must be str, got {type(raw).__name__}")
+        cleaned = raw.strip()
+        if cleaned.endswith("/") and cleaned.count("/") == 3:
+            cleaned = cleaned[:-1]
+        if (
+            not cleaned
+            or any(ch.isspace() or ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in cleaned)
+            or any(ch in cleaned for ch in ("@", "?", "#", "\\"))
+            or "://" not in cleaned
+        ):
+            raise ValueError(f"Invalid allowed_origins entry: {raw!r}")
+        scheme_raw, _, auth = cleaned.partition("://")
+        scheme = scheme_raw.lower()
+        if scheme not in ("http", "https") or "/" in auth or _parse_host_authority(auth) is None:
+            raise ValueError(f"Invalid allowed_origins entry: {raw!r}")
+        cleaned_list.append(cleaned)
+    return cleaned_list
+
+
+class SchemaLockConfig(BaseModel):
+    """Configuration for cryptographic schema pinning and runtime verification."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lockfile_path: Path = Field(default=Path("mcp-parity.lock.json"))
+    pin_mode: PinMode = Field(default=PinMode.TOFU)
+    reverify_every_n_calls: int = Field(default=10, ge=0)
+    enforce_ttl_reverify: bool = True
+    kill_grace_ms: int = Field(default=500, ge=50, le=10000)
+    enforce_argument_schema: bool = True
+    hmac_env_var: str = "MCP_PARITY_LOCK_KEY"
+    require_lock_key: bool = False
+    missing_lockfile_policy: MissingLockfilePolicy = Field(default=MissingLockfilePolicy.STRICT)
+    allow_cross_server_same_name: bool = False
+    allow_implicit_tofu: bool = False
+
+
+class SanitizerConfig(BaseModel):
+    """Configuration for the 4-stage hybrid detection and sanitization engine."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_decode_depth: int = Field(default=3, ge=1, le=5)
+    max_decoded_bytes: int = Field(default=2_097_152, ge=1024)
+    sanitize_threshold: float = Field(default=0.30, ge=0.0, le=1.0)
+    block_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
+    kill_threshold: float = Field(default=0.90, ge=0.0, le=1.0)
+    fast_ml_budget_ms: float = Field(default=2.0, gt=0.1)
+    enable_onnx_deep_path: bool = False
+    onnx_model_path: Path | None = None
+    onnx_budget_ms: float = Field(default=15.0, gt=1.0)
+    allowed_image_hosts: list[str] = Field(default_factory=list)
+    enable_spotlighting: bool = True
+    block_on_output_secret: bool = False
+    active_canary_tokens: list[str] = Field(default_factory=list)
+    max_scan_bytes: int = Field(default=2_097_152, ge=1024)
+    max_output_scan_bytes: int = Field(default=2_097_152, ge=1024)
+    max_total_media_bytes: int = Field(default=2_097_152, ge=4096)
+
+    @model_validator(mode="after")
+    def _sync_scan_limits(self) -> "SanitizerConfig":
+        """Sync legacy scan/media limits with unified max_scan_bytes."""
+        fields_set = self.model_fields_set
+        if "max_scan_bytes" in fields_set:
+            effective = int(self.max_scan_bytes)
+        elif "max_output_scan_bytes" in fields_set:
+            effective = int(self.max_output_scan_bytes)
+        elif "max_total_media_bytes" in fields_set:
+            effective = int(self.max_total_media_bytes)
+        else:
+            effective = int(self.max_scan_bytes)
+        object.__setattr__(self, "max_scan_bytes", effective)
+        object.__setattr__(self, "max_output_scan_bytes", effective)
+        object.__setattr__(self, "max_total_media_bytes", effective)
+        if "max_decoded_bytes" not in fields_set:
+            object.__setattr__(
+                self,
+                "max_decoded_bytes",
+                max(int(self.max_decoded_bytes), effective),
+            )
+        return self
+
+
+class AuthGuardConfig(BaseModel):
+    """Configuration for OAuth 2.1, CIMD SSRF protection, MRTR, and inbound JWT/JWKS."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enforce_rfc8707_aud: bool = True
+    expected_resource_uri: str | None = None
+    strip_unscoped_auth_headers: bool = True
+    cimd_timeout_seconds: float = Field(default=3.0, gt=0.1)
+    cimd_max_bytes: int = Field(default=65_536, ge=1024)
+    allow_http_cimd_in_tests: bool = False  # Must remain False in production
+    mrtr_state_ttl_seconds: float = Field(default=300.0, gt=0.0)
+    mrtr_hmac_secret: str | None = None
+    require_inbound_auth: bool = False
+    jwt_public_key: str | None = None
+    jwt_hmac_secret: str | None = None
+    jwks_url: str | None = None
+    jwks_cache_ttl_seconds: float = Field(default=300.0, gt=0.0)
+    jwt_allowed_algorithms: list[str] = Field(
+        default_factory=lambda: ["RS256", "ES256", "EdDSA"]
+    )
+    expected_issuer: str | None = None
+    clock_skew_seconds: float = Field(default=5.0, ge=0.0, le=300.0)
+    enforce_cimd_on_url_client_id: bool = True
+    # --- [H] başlangıç ---
+    max_used_mrtr_nonces: int = Field(default=10_000, ge=10)
+    # --- [H] bitiş ---
+
+    @field_validator("jwt_allowed_algorithms")
+    @classmethod
+    def _reject_none_alg_in_config(cls, value: list[str]) -> list[str]:
+        cleaned = [str(alg).strip() for alg in value if str(alg).strip()]
+        if not cleaned:
+            raise ValueError("jwt_allowed_algorithms must not be empty")
+        if any(alg.lower() == "none" for alg in cleaned):
+            raise ValueError("JWT algorithm 'none' is forbidden")
+        return cleaned
+
+
+class TransportConfig(BaseModel):
+    """Network, framing, and timeout limits for Streamable HTTP and stdio transports."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_json_depth: int = Field(default=64, ge=4, le=500)
+    max_response_bytes: int = Field(default=20_971_520, ge=256)
+    max_sse_buffer_bytes: int = Field(default=4_259_840, ge=256)
+    sse_holdback_bytes: int = Field(default=65_536, ge=0)
+    inbound_read_timeout_seconds: float = Field(default=15.0, gt=0.1)
+    max_concurrent_connections: int = Field(default=128, ge=1)
+    max_concurrent_scans: int = Field(default=4, ge=1, le=64)
+    max_bulk_concurrent_scans: int = Field(default=2, ge=1, le=16)
+    max_per_client_bulk_scans: int = Field(default=1, ge=1, le=16)
+    scan_queue_timeout_seconds: float = Field(default=15.0, gt=0.05)
+    scan_timeout_seconds: float = Field(default=15.0, gt=0.05)
+    max_scan_bytes: int = Field(default=2_097_152, ge=1024)
+    max_scan_text_bytes: int = Field(default=2_097_152, ge=1024)
+    strict_same_port_loopback_origin: bool = True
+    strict_mcp_2026_streamable_http: bool = False
+    allowed_hosts: list[str] = Field(default_factory=list)
+    allowed_origins: list[str] = Field(default_factory=list)
+    allow_loopback_upstream: bool = True
+    allow_http_upstream: bool = False
+    # --- [H] başlangıç ---
+    max_active_sessions: int = Field(default=512, ge=1)
+    max_sessions_per_principal: int = Field(default=32, ge=1)
+    # --- [H] bitiş ---
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _validate_hosts_t(cls, value: list[str]) -> list[str]:
+        return _validate_allowed_hosts_a(value)
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def _validate_origins_t(cls, value: list[str]) -> list[str]:
+        return _validate_allowed_origins_a(value)
+
+    @model_validator(mode="after")
+    def _sync_transport_scan_limits(self) -> "TransportConfig":
+        """Sync legacy max_scan_text_bytes with unified max_scan_bytes."""
+        if "max_scan_bytes" in self.model_fields_set:
+            effective = int(self.max_scan_bytes)
+        elif "max_scan_text_bytes" in self.model_fields_set:
+            effective = int(self.max_scan_text_bytes)
+        else:
+            effective = int(self.max_scan_bytes)
+        object.__setattr__(self, "max_scan_bytes", effective)
+        object.__setattr__(self, "max_scan_text_bytes", effective)
+        return self
+
+
+class ShieldConfig(BaseModel):
+    """Top-level configuration for mcp-parity proxy and wrapper."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    protocol_version: str = Field(default="2026-07-28")
+    strict_protocol_version: bool = False
+    max_line_bytes: int = Field(default=16_777_216, ge=4096)
+    max_http_body_bytes: int = Field(default=10_485_760, ge=4096)
+    upstream_timeout_seconds: float = Field(default=30.0, gt=0.5)
+    pass_env_vars: list[str] = Field(default_factory=list)
+    # --- [E] başlangıç ---
+    allow_dangerous_env: bool = False
+    # --- [E] bitiş ---
+    audit_log_path: Path = Field(default=Path("mcp-parity-audit.jsonl"))
+    audit_hmac_env_var: str = "MCP_PARITY_AUDIT_KEY"
+    audit_durable_fsync: bool = False
+    enable_canary_env: bool = True
+    canary_env_var_name: str = "MCP_PARITY_CANARY_TOKEN"
+    enable_audit_hash_chain: bool = True
+
+    max_json_depth: int = Field(default=64, ge=4, le=500)
+    max_response_bytes: int = Field(default=20_971_520, ge=256)
+    max_sse_buffer_bytes: int = Field(default=4_259_840, ge=256)
+    sse_holdback_bytes: int = Field(default=65_536, ge=0)
+    inbound_read_timeout_seconds: float = Field(default=15.0, gt=0.1)
+    max_concurrent_connections: int = Field(default=128, ge=1)
+    max_concurrent_scans: int = Field(default=4, ge=1, le=64)
+    max_bulk_concurrent_scans: int = Field(default=2, ge=1, le=16)
+    max_per_client_bulk_scans: int = Field(default=1, ge=1, le=16)
+    scan_queue_timeout_seconds: float = Field(default=15.0, gt=0.05)
+    scan_timeout_seconds: float = Field(default=15.0, gt=0.05)
+    max_scan_bytes: int = Field(default=2_097_152, ge=1024)
+    max_scan_text_bytes: int = Field(default=2_097_152, ge=1024)
+    strict_same_port_loopback_origin: bool = True
+    strict_mcp_2026_streamable_http: bool = False
+    allowed_hosts: list[str] = Field(default_factory=list)
+    allowed_origins: list[str] = Field(default_factory=list)
+    allow_loopback_upstream: bool = True
+    allow_http_upstream: bool = False
+    # --- [H] başlangıç ---
+    max_active_sessions: int = Field(default=512, ge=1)
+    max_sessions_per_principal: int = Field(default=32, ge=1)
+    # --- [H] bitiş ---
+
+    transport: TransportConfig | None = None
+    schema_lock: SchemaLockConfig = Field(default_factory=SchemaLockConfig)
+    sanitizer: SanitizerConfig = Field(default_factory=SanitizerConfig)
+    auth: AuthGuardConfig = Field(default_factory=AuthGuardConfig)
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _validate_hosts_s(cls, value: list[str]) -> list[str]:
+        return _validate_allowed_hosts_a(value)
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def _validate_origins_s(cls, value: list[str]) -> list[str]:
+        return _validate_allowed_origins_a(value)
+
+    def _apply_effective_scan_bytes(self, effective: int) -> None:
+        object.__setattr__(self, "max_scan_bytes", effective)
+        object.__setattr__(self, "max_scan_text_bytes", effective)
+        object.__setattr__(self.sanitizer, "max_scan_bytes", effective)
+        object.__setattr__(self.sanitizer, "max_output_scan_bytes", effective)
+        object.__setattr__(self.sanitizer, "max_total_media_bytes", effective)
+        if self.transport is not None:
+            object.__setattr__(self.transport, "max_scan_bytes", effective)
+            object.__setattr__(self.transport, "max_scan_text_bytes", effective)
+
+        if "max_decoded_bytes" not in self.sanitizer.model_fields_set:
+            object.__setattr__(
+                self.sanitizer,
+                "max_decoded_bytes",
+                max(int(self.sanitizer.max_decoded_bytes), effective),
+            )
+
+        if "max_line_bytes" not in self.model_fields_set:
+            object.__setattr__(
+                self,
+                "max_line_bytes",
+                max(int(self.max_line_bytes), effective * 4 + 65_536),
+            )
+
+        resp_explicit = "max_response_bytes" in self.model_fields_set or (
+            self.transport is not None and "max_response_bytes" in self.transport.model_fields_set
+        )
+        if not resp_explicit:
+            new_resp = max(int(self.max_response_bytes), int(self.max_line_bytes))
+            object.__setattr__(self, "max_response_bytes", new_resp)
+            if self.transport is not None:
+                object.__setattr__(self.transport, "max_response_bytes", new_resp)
+
+        sse_explicit = "max_sse_buffer_bytes" in self.model_fields_set or (
+            self.transport is not None and "max_sse_buffer_bytes" in self.transport.model_fields_set
+        )
+        if not sse_explicit:
+            new_sse = max(int(self.max_sse_buffer_bytes), effective * 2 + 65_536)
+            object.__setattr__(self, "max_sse_buffer_bytes", new_sse)
+            if self.transport is not None:
+                object.__setattr__(self.transport, "max_sse_buffer_bytes", new_sse)
+
+        if "max_http_body_bytes" not in self.model_fields_set:
+            object.__setattr__(
+                self,
+                "max_http_body_bytes",
+                max(int(self.max_http_body_bytes), effective * 2 + 65_536),
+            )
+
+    def apply_max_scan_bytes(self, max_scan_bytes: int) -> None:
+        """Apply an explicit CLI/runtime max_scan_bytes override and auto-scale framing limits."""
+        validated = int(
+            TransportConfig.model_validate({"max_scan_bytes": max_scan_bytes}).max_scan_bytes
+        )
+        self.model_fields_set.add("max_scan_bytes")
+        self.model_fields_set.add("max_scan_text_bytes")
+        self.sanitizer.model_fields_set.add("max_scan_bytes")
+        if self.transport is not None:
+            self.transport.model_fields_set.add("max_scan_bytes")
+            self.transport.model_fields_set.add("max_scan_text_bytes")
+        self._apply_effective_scan_bytes(validated)
+
+    @model_validator(mode="after")
+    def _sync_transport_section_a(self) -> "ShieldConfig":
+        if self.transport is not None:
+            for fname in self.transport.model_fields_set:
+                if fname not in self.model_fields_set and fname not in {
+                    "max_scan_bytes",
+                    "max_scan_text_bytes",
+                }:
+                    setattr(self, fname, getattr(self.transport, fname))
+
+        if "max_scan_bytes" in self.model_fields_set:
+            effective_scan = int(self.max_scan_bytes)
+        elif self.transport is not None and "max_scan_bytes" in self.transport.model_fields_set:
+            effective_scan = int(self.transport.max_scan_bytes)
+        elif "max_scan_bytes" in self.sanitizer.model_fields_set:
+            effective_scan = int(self.sanitizer.max_scan_bytes)
+        elif "max_scan_text_bytes" in self.model_fields_set:
+            effective_scan = int(self.max_scan_text_bytes)
+        elif (
+            self.transport is not None
+            and "max_scan_text_bytes" in self.transport.model_fields_set
+        ):
+            effective_scan = int(self.transport.max_scan_text_bytes)
+        elif "max_output_scan_bytes" in self.sanitizer.model_fields_set:
+            effective_scan = int(self.sanitizer.max_output_scan_bytes)
+        elif "max_total_media_bytes" in self.sanitizer.model_fields_set:
+            effective_scan = int(self.sanitizer.max_total_media_bytes)
+        else:
+            effective_scan = int(self.max_scan_bytes)
+
+        self._apply_effective_scan_bytes(effective_scan)
+
+        # --- [H] başlangıç ---
+        if self.strict_mcp_2026_streamable_http:
+            if "strict_protocol_version" not in self.model_fields_set:
+                self.strict_protocol_version = True
+            if "protocol_version" not in self.model_fields_set:
+                self.protocol_version = "2026-07-28"
+        if (
+            self.strict_protocol_version
+            and self.protocol_version == "2026-07-28"
+            and "strict_mcp_2026_streamable_http" not in self.model_fields_set
+            and (
+                self.transport is None
+                or "strict_mcp_2026_streamable_http" not in self.transport.model_fields_set
+            )
+        ):
+            self.strict_mcp_2026_streamable_http = True
+        # --- [H] bitiş ---
+        return self
+
+    @classmethod
+    def from_file(cls, path: Path | None) -> "ShieldConfig":
+        """Load ShieldConfig from a TOML file, or return defaults if path is None."""
+        if path is None:
+            return cls()
+        raw_bytes = Path(path).read_bytes()
+        # --- [E] başlangıç ---
+        data: dict[str, Any] = tomllib.loads(raw_bytes.decode("utf-8-sig"))
+        # --- [E] bitiş ---
+        if len(data) == 1 and isinstance(data.get("mcp_parity"), dict):
+            data = data["mcp_parity"]
+        return cls.model_validate(data)
+
+
+__all__ = [
+    "AuthGuardConfig",
+    "MissingLockfilePolicy",
+    "PinMode",
+    "SanitizerConfig",
+    "SchemaLockConfig",
+    "ShieldConfig",
+    "TransportConfig",
+]

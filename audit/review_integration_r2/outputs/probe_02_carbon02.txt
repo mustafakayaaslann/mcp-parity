@@ -1,0 +1,101 @@
+# script: audit/review_integration_r2/probe_02_carbon02.py
+# rc: 0
+# elapsed_s: 9.31
+
+=== CARBON-02 STARTUP TAMPER MATRIX ===
+1_TAMPERED_HEAD: audit_degraded=True verify_chain=(False, 1, 'Tampered .head sidecar HMAC')
+2_MISSING_HEAD: audit_degraded=True verify_chain=(False, 1, 'Missing .head sidecar anchor (possible truncation/tamper)')
+3_MISSING_JSONL_WITH_HEAD: audit_degraded=True verify_chain=(False, 0, 'Audit log file is missing/deleted while .head sidecar exists')
+4_TAMPERED_JSONL: audit_degraded=True verify_chain=(False, 0, 'Tampered entry_hash at line 1')
+5_TAMPERED_ANCHORS: audit_degraded=True verify_chain=(False, 1, 'External audit anchor integrity error: Tampered audit anchor registry MAC')
+6_DELETED_JSONL_HEAD_AND_ANCHORS: audit_degraded=True verify_chain=(False, 0, 'External audit anchor registry was deleted/corrupt after initialization')
+  [st7 pre-delete] wal_exists=True anchors_exists=False
+  [st7b crash sim] wal_exists=True anchors_exists=False
+7_WAL_ONLY_DELETED_LOG_AND_HEAD: audit_degraded=True verify_chain=(False, 0, 'Audit log missing/truncated while external anchor expects >= 1 record(s)')
+8_TAMPERED_WAL: audit_degraded=True verify_chain=(False, 1, 'External audit anchor WAL integrity error: Tampered audit anchor WAL record MAC')
+9_TAMPERED_SENTINEL_NEW_LOG: audit_degraded=True verify_chain=(False, 0, 'External audit anchor registry sentinel MAC mismatch')
+
+=== CARBON-02 LIVE PROXY & CLI UNDER DELETED LOG+HEAD+ANCHORS (CASE 6) ===
+CLI_PROXY_STDIO_DELETED_LOG_AND_ANCHORS: rc=2 stdout='{"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "Audit log persistence degraded; failing closed on non-halted traffic. Run \'mcp-shield audit --rotate\' to archive and recover.", "data"' stderr_has_audit_err=True
+HTTP_ALLOW_DELETED_LOG_AND_ANCHORS: status=503 degraded=True body='{"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "Audit log persistence degraded; failing closed on non-halted traffic. Run \'mcp-shield audit --rotate\' to archive and recover.", "data"'
+
+=== CARBON-02 STDIO MID-SESSION KILL RC & SSE EOF ===
+STDIO_MID_KILL_RC: rc=2 expected=2 degraded=True proc_rc=1 out='{"jsonrpc": "2.0", "id": 1, "error": {"code": -32092, "message": "PromptInjectionError: Upstream payload blocked by mcp-shield", "data": {"action": "BLOCK_CALL", "reason": "INJ_EN_IGNORE_PRIOR", "rule_id": "INJ_EN_IGNORE_PRIOR", "risk_score": 0.873477, "riskScore": 0.873477, "category": "INJECTION_ROLE_OVERRIDE", "tool": "calc_sum"}}}\n'
+
+=== CARBON-02 ROTATE RECOVERY ===
+ROTATE[corrupt_head]: rot_rc=0 ver_rc=0 ver_out='mcp-shield Audit Log                              \n   (C:\Users\<USER>\\AppData\\Local\\Temp\\tmpejwwogr6\\rot_corrupt_head.jsonl)    \n┌─────┬──────┬───────────────'
+ROTATE[corrupt_anchors]: rot_rc=0 ver_rc=0 ver_out='mcp-shield Audit Log                              \n  (C:\Users\<USER>\\AppData\\Local\\Temp\\tmpejwwogr6\\rot_corrupt_anchors.jsonl)  \n┌─────┬──────┬───────────────'
+ROTATE[corrupt_wal]: rot_rc=0 ver_rc=0 ver_out='mcp-shield Audit Log                              \n    (C:\Users\<USER>\\AppData\\Local\\Temp\\tmpejwwogr6\\rot_corrupt_wal.jsonl)    \n┌─────┬──────┬───────────────'
+
+--- STDERR ---
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:53: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a = AuditLogger(l1)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:57: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a_check = AuditLogger(l1)
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:65: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a = AuditLogger(l2)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:69: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a_check = AuditLogger(l2)
+[MCP-SHIELD AUDIT ERROR] Missing .head sidecar anchor (possible truncation/tamper)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:77: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a = AuditLogger(l3)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:81: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a_check = AuditLogger(l3)
+[MCP-SHIELD AUDIT ERROR] Audit log file is missing/deleted while .head sidecar exists
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:89: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a = AuditLogger(l4)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:95: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a_check = AuditLogger(l4)
+[MCP-SHIELD AUDIT ERROR] Tampered entry_hash at line 1
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:103: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a = AuditLogger(l5)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:107: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a_check = AuditLogger(l5)
+[MCP-SHIELD AUDIT ERROR] Startup audit integrity verification failed: Tampered audit anchor registry MAC
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:115: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a = AuditLogger(l6)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:121: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a_check = AuditLogger(l6)
+[MCP-SHIELD AUDIT ERROR] External audit anchor registry was deleted/corrupt after initialization
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:129: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a = AuditLogger(l7)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:140: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a7b = AuditLogger(l7b)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:148: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a7b_restart = AuditLogger(l7b)
+[MCP-SHIELD AUDIT ERROR] Audit log missing/truncated while external anchor expects >= 1 record(s)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:156: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a8 = AuditLogger(l8)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:160: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a8_check = AuditLogger(l8)
+[MCP-SHIELD AUDIT ERROR] External audit anchor WAL integrity error: Tampered audit anchor WAL record MAC
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:168: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a9 = AuditLogger(l9)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:173: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a9_check = AuditLogger(l9_fresh)
+[MCP-SHIELD AUDIT ERROR] External audit anchor registry sentinel MAC mismatch
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:186: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  SchemaLockStore(lock_p, allow_initial_pin=True),
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:188: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv-c6' into 'C:\Users\<USER>\AppData\Local\Temp\tmpejwwogr6\case6.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list("srv-c6", "http://127.0.0.1:9/mcp", tools_ok)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:191: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a0 = AuditLogger(log_p)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:214: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a_reopen = AuditLogger(log_p)
+[MCP-SHIELD AUDIT ERROR] External audit anchor registry was deleted/corrupt after initialization
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:222: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  schema_lock=SchemaLockManager(cfg.schema_lock, SchemaLockStore(lock_p)),
+[MCP-SHIELD AUDIT ERROR] External audit anchor registry was deleted/corrupt after initialization
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:266: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  SchemaLockStore(lock_p, allow_initial_pin=True),
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:268: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv-mid' into 'C:\Users\<USER>\AppData\Local\Temp\tmpejwwogr6\mid.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list("srv-mid", " ".join(cmd), {"tools": [{"name": "calc_sum", "description": "Add", "inputSchema": {"type": "object"}}]})
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:271: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  aud = AuditLogger(log_p)
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:279: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  schema_lock=SchemaLockManager(cfg.schema_lock, SchemaLockStore(lock_p)),
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+[MCP-SHIELD AUDIT ERROR] Tampered .head sidecar HMAC
+<REPO>\audit\review_integration_r2\probe_02_carbon02.py:319: UserWarning: SECURITY WARNING: Neither MCP_SHIELD_AUDIT_KEY nor MCP_SHIELD_LOCK_KEY is set; audit chain uses local user anchor key (~/.mcp-shield/integrity.key), which is readable and writable by any process running under the same OS user and does NOT protect against same-OS-user attackers. Configure a >=32-byte operator key and external SIEM/syslog shipping for same-user non-repudiation.
+  a = AuditLogger(lp)

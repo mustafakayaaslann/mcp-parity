@@ -1,0 +1,104 @@
+# mcp-parity Runtime Security Proxy Configuration Template
+# Load via: mcp-parity wrap --config mcp-parity.example.toml -- <command>
+#        or: mcp-parity proxy --config mcp-parity.example.toml --upstream <url>
+# CLI CI & recovery examples:
+#   mcp-parity verify --lockfile-only --lockfile mcp-parity.lock.json --require-lock-key --min-generation <N>
+#   mcp-parity audit --verify-chain --min-events <N>
+#   mcp-parity audit --rotate [--yes] [--reason "..."]
+
+protocol_version = "2026-07-28"
+strict_protocol_version = false
+# Unified size-limit hierarchy (from innermost payload scan to outer transport frame):
+#   1) [sanitizer].max_scan_bytes (2 MiB): unified scan cap for requests, tool outputs, resources, catalogs, MRTR payloads, and media (--max-scan-bytes)
+#   2) [sanitizer].max_decoded_bytes (2 MiB): recursive decode budget (auto-scales with max_scan_bytes when unset)
+#   3) [transport].max_sse_buffer_bytes (~4 MiB): SSE frame buffer (2 * max_scan_bytes + 64 KiB)
+#   4) max_http_body_bytes (10 MiB): inbound HTTP POST request body
+#   5) max_line_bytes (16 MiB): single NDJSON line over stdio (clean oversized lines return -32090 BLOCK_CALL)
+#   6) [transport].max_response_bytes (20 MiB): upstream HTTP response body before parse
+max_line_bytes = 16777216         # 16 MiB max NDJSON line for stdio (oversized lines return -32090 BLOCK_CALL)
+max_http_body_bytes = 10485760    # 10 MiB max HTTP request body
+upstream_timeout_seconds = 30.0
+# Extra non-default host env var names forwarded to stdio subprocesses (--pass-env).
+# Note: non-secret Windows/Node/npm, CA, and XDG basics (PATH, SYSTEMROOT, COMSPEC,
+# PATHEXT, WINDIR, TEMP, TMP, HOME, USERPROFILE, APPDATA, LOCALAPPDATA, NPM_CONFIG_CACHE,
+# PROGRAMDATA, PROGRAMFILES*, COMMONPROGRAMFILES*, SYSTEMDRIVE, HOMEDRIVE, HOMEPATH,
+# PUBLIC, OS, PROCESSOR_ARCHITECTURE, NUMBER_OF_PROCESSORS, NODE_EXTRA_CA_CERTS,
+# SSL_CERT_FILE/DIR, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE, XDG_*) are preserved automatically.
+pass_env_vars = []
+audit_log_path = "mcp-parity-audit.jsonl"
+audit_hmac_env_var = "MCP_PARITY_AUDIT_KEY"  # Operator keys should be >=32 bytes (>=256 bits)
+audit_durable_fsync = false                  # Set true (or --durable-audit-fsync) for per-batch fsync
+enable_canary_env = true
+canary_env_var_name = "MCP_PARITY_CANARY_TOKEN"
+enable_audit_hash_chain = true
+
+[schema_lock]
+lockfile_path = "mcp-parity.lock.json"
+pin_mode = "tofu"                 # "tofu" | "strict" | "audit"
+reverify_every_n_calls = 10       # Re-verify tools/list every N calls (0 disables count-based reverify)
+enforce_ttl_reverify = true       # Re-verify on ttlMs expiration
+kill_grace_ms = 500               # SIGTERM -> SIGKILL grace period in milliseconds
+enforce_argument_schema = true    # Validate tools/call arguments against pinned inputSchema
+hmac_env_var = "MCP_PARITY_LOCK_KEY"
+require_lock_key = false          # Set true (or --require-lock-key) to fail startup if key unset/<32B
+missing_lockfile_policy = "strict"    # "strict" | "warn" | "tofu" (fail-closed when lockfile missing)
+allow_implicit_tofu = false           # Explicit opt-in (--allow-implicit-tofu); env var ignored
+allow_cross_server_same_name = false  # Set true only if servers intentionally share tool names
+
+[sanitizer]
+max_decode_depth = 3
+max_decoded_bytes = 2097152
+sanitize_threshold = 0.30
+block_threshold = 0.70
+kill_threshold = 0.90
+fast_ml_budget_ms = 2.0
+enable_onnx_deep_path = false
+# onnx_model_path = "models/prompt_guard_int8.onnx"
+onnx_budget_ms = 15.0
+allowed_image_hosts = ["docs.python.org"]
+enable_spotlighting = true
+block_on_output_secret = false    # false -> redact & Spotlight MCP01 output secrets; true -> block (-32093)
+active_canary_tokens = []
+max_scan_bytes = 2097152          # 2 MiB unified full-scan cap across requests, outputs, and verified media
+# Legacy aliases below mirror max_scan_bytes automatically when unset:
+# max_output_scan_bytes = 2097152
+# max_total_media_bytes = 2097152
+
+[auth]
+enforce_rfc8707_aud = true
+# expected_resource_uri = "https://mcp-parity.local/api"
+strip_unscoped_auth_headers = true
+cimd_timeout_seconds = 3.0
+cimd_max_bytes = 65536
+allow_http_cimd_in_tests = false  # MUST stay false in production
+mrtr_state_ttl_seconds = 300.0
+# mrtr_hmac_secret = "change-me-in-production"
+require_inbound_auth = false
+# expected_issuer = "https://idp.example.com"
+# jwt_public_key = """-----BEGIN PUBLIC KEY-----..."""
+# jwks_url = "https://idp.example.com/.well-known/jwks.json"
+jwks_cache_ttl_seconds = 300.0
+jwt_allowed_algorithms = ["RS256", "ES256", "EdDSA"]
+clock_skew_seconds = 5.0          # Configurable JWT exp/nbf/iat leeway in seconds (0..300)
+enforce_cimd_on_url_client_id = true
+
+[transport]
+max_json_depth = 64
+max_response_bytes = 20971520
+max_sse_buffer_bytes = 4259840
+sse_holdback_bytes = 65536
+inbound_read_timeout_seconds = 15.0
+max_concurrent_connections = 128
+max_concurrent_scans = 4
+max_bulk_concurrent_scans = 2
+max_per_client_bulk_scans = 1
+scan_queue_timeout_seconds = 15.0
+scan_timeout_seconds = 15.0
+# Optional hard transport scan-limit override (when unset, [sanitizer].max_scan_bytes governs all targets):
+# max_scan_bytes = 2097152
+strict_same_port_loopback_origin = true
+strict_mcp_2026_streamable_http = false
+allowed_hosts = []
+allowed_origins = []
+allow_loopback_upstream = true
+allow_http_upstream = false

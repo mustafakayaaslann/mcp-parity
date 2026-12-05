@@ -1,0 +1,72 @@
+name: Sanitizer false positive or detection gap
+description: Report benign text blocked by the sanitizer or a non-vulnerability detection gap.
+title: "[Sanitizer]: "
+labels:
+  - sanitizer
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > [!CAUTION]
+        > STOP if you found a security vulnerability, auth/SSRF/protocol bypass, or fail-open behavior.
+        > Do not post exploits or bypasses in a public issue. Report privately via `SECURITY.md` or https://github.com/mustafakayaaslann/mcp-parity/security/advisories/new.
+
+  - type: dropdown
+    id: report_type
+    attributes:
+      label: Report type
+      options:
+        - False positive on benign input
+        - Rule/detection gap (non-vulnerability)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: target
+    attributes:
+      label: Scan target
+      description: Inspection surface where the verdict occurred.
+      options:
+        - TOOL_RESULT
+        - TOOL_CALL_ARGS
+        - TOOL_DESCRIPTION
+        - RESOURCE_CONTENT
+        - PARAMS_META
+        - MRTR_PAYLOAD
+    validations:
+      required: true
+
+  - type: textarea
+    id: payload
+    attributes:
+      label: Sanitized sample payload
+      description: Provide a minimal, sanitized sample. Do not include real secrets, tokens, or credentials.
+      render: json
+    validations:
+      required: true
+
+  - type: input
+    id: observed_verdict
+    attributes:
+      label: Observed verdict and reason codes
+      placeholder: "BLOCK / reason_code=..."
+    validations:
+      required: true
+
+  - type: input
+    id: expected_verdict
+    attributes:
+      label: Expected verdict
+      placeholder: "ALLOW (or REDACT)"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS and Python version
+      description: Windows 11 + Python 3.12 is the currently verified platform.
+      placeholder: "Windows 11, Python 3.12.x"
+    validations:
+      required: true

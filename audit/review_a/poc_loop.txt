@@ -1,0 +1,8 @@
+== R-A4: 401 WWW-Authenticate resource_metadata -> synchronous getaddrinfo on the event loop
+BLOCKED-LOOP max event-loop stall = 1995 ms (resolver sleeps 2000 ms)
+== R-A3b: large upstream JSON parsed + depth-checked on the event loop
+         body = 8.0 MB (max_response_bytes = 21.0 MB)
+BLOCKED-LOOP http=200 total=8.2s  max event-loop stall = 501 ms
+== R-A3c: scans run in the default to_thread executor without size cap / timeout
+         single 40 KB markdown-link response: http=200 latency=1.7s
+STALLED      benign request while 16 slow scans run: http=200 latency=24.8s

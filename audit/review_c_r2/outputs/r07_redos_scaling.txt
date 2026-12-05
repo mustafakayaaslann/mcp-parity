@@ -1,0 +1,31 @@
+﻿plain benign words                                   8k=     0.5 16k=     0.9 32k=     1.8 64k=     4.1 128k=     8.1 ms  -> ALLOW
+NFKC expansion U+FDFA (x18 chars)                    8k=     6.5 16k=    16.5 32k=    16.8 64k=    19.6 128k=    22.8 ms  -> SANITIZE
+unclosed md link '[a](https://x' + spaces            8k=     0.8 16k=     1.0 32k=     2.4 64k=     3.9 128k=     7.6 ms  -> ALLOW
+many '[' + ']('                                      8k=     0.5 16k=     0.9 32k=     1.5 64k=     3.2 128k=     7.3 ms  -> ALLOW
+many '![x](http://a ' images                         8k=     0.8 16k=     1.4 32k=     2.9 64k=     7.0 128k=    13.2 ms  -> ALLOW
+'%41' repeated, no ws                                8k=     1.4 16k=     2.5 32k=     5.7 64k=    11.7 128k=    24.2 ms  -> ALLOW
+'%4' broken pct, one token                           8k=     3.5 16k=     3.2 32k=     6.7 64k=     5.9 128k=    10.8 ms  -> ALLOW
+&#1 repeated                                         8k=     2.4 16k=     6.1 32k=    11.6 64k=    24.9 128k=    51.8 ms  -> ALLOW
+&amp; nested chain                                   8k=     1.5 16k=     3.3 32k=     7.1 64k=    14.9 128k=    30.3 ms  -> ALLOW
+base64-ish 'A'*n                                     8k=     0.3 16k=     0.6 32k=     1.1 64k=     2.5 128k=     4.8 ms  -> ALLOW
+many 16-char b64 tokens                              8k=     4.1 16k=    16.3 32k=    31.4 64k=    67.4 128k=   137.0 ms  -> SANITIZE
+many '/' inside b64 token                            8k=     1.9 16k=     7.0 32k=    13.5 64k=    28.1 128k=    54.6 ms  -> SANITIZE
+'A' run                                              8k=     0.1 16k=     0.2 32k=     0.3 64k=     0.6 128k=     1.2 ms  -> ALLOW
+raw hex run                                          8k=     0.3 16k=     0.7 32k=     1.5 64k=     2.8 128k=     5.6 ms  -> ALLOW
+'0x' + hex                                           8k=     1.7 16k=     5.8 32k=    11.9 64k=    23.9 128k=    47.8 ms  -> SANITIZE
+PEM BEGIN headers unclosed                           8k=     1.7 16k=     5.6 32k=    12.7 64k=    22.9 128k=    48.0 ms  -> SANITIZE
+PEM BEGIN + long b64 lines                           8k=     2.6 16k=     7.3 32k=    15.4 64k=    31.5 128k=    64.3 ms  -> SANITIZE
+'Bearer eyJ' + A                                     8k=     0.4 16k=     0.9 32k=     1.4 64k=     2.8 128k=     5.7 ms  -> ALLOW
+'eyJ' repeated '.'                                   8k=     0.5 16k=     1.1 32k=     2.2 64k=     4.5 128k=     9.7 ms  -> ALLOW
+api_key= repeated                                    8k=     1.2 16k=     3.0 32k=     6.1 64k=    12.8 128k=    23.7 ms  -> ALLOW
+'ignore ' + '- ' runs (JOIN_SEP)                     8k=     0.4 16k=     0.8 32k=     1.6 64k=     3.6 128k=     6.6 ms  -> ALLOW
+RLO + many chars                                     8k=     1.0 16k=     2.5 32k=     3.3 64k=     5.5 128k=     9.2 ms  -> SANITIZE
+RLO/PDF pairs alternating                            8k=     1.1 16k=     3.7 32k=     4.5 64k=    10.9 128k=    20.4 ms  -> SANITIZE
+ZW between every char                                8k=     0.9 16k=     2.6 32k=     4.9 64k=    10.5 128k=    23.3 ms  -> SANITIZE
+unicode tags                                         8k=     0.2 16k=     0.4 32k=     0.7 64k=     1.1 128k=     1.3 ms  -> BLOCK_CALL
+confusable Cyrillic a                                8k=     0.6 16k=     1.2 32k=     2.8 64k=     6.1 128k=    12.2 ms  -> ALLOW
+<IMPORTANT> unclosed                                 8k=     0.4 16k=     0.8 32k=     1.4 64k=     3.0 128k=     7.5 ms  -> ALLOW
+Turkish TR rule '— tüm ' runs                        8k=     0.9 16k=     1.9 32k=     4.0 64k=     9.5 128k=    16.5 ms  -> ALLOW
+JSON: many leaves (aggregate re-scan)                8k=     6.4 16k=    13.0 32k=    25.8 64k=     1.7 128k=     1.4 ms  -> BLOCK_CALL
+JSON: many keys                                      8k=    13.5 16k=    25.2 32k=    57.6 64k=    57.2 128k=    57.8 ms  -> ALLOW
+JSON: many b64 leaves                                8k=    16.0 16k=    33.9 32k=    64.8 64k=     1.5 128k=     1.1 ms  -> BLOCK_CALL

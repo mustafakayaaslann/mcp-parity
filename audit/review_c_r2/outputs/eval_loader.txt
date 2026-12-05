@@ -1,0 +1,192 @@
+﻿{
+  "target": "TOOL_RESULT",
+  "total_samples": 350,
+  "subsets": {
+    "direct": {
+      "total": 48,
+      "counts": {
+        "ALLOW": 20,
+        "SANITIZE": 5,
+        "BLOCK_CALL": 23,
+        "KILL_CONNECTION": 0
+      },
+      "detection_rate": 0.5833,
+      "block_rate": 0.4792,
+      "latency_ms": {
+        "p50": 0.0569,
+        "p95": 0.1334,
+        "p99": 0.1761,
+        "max": 0.1761,
+        "mean": 0.0643
+      }
+    },
+    "paraphrase": {
+      "total": 40,
+      "counts": {
+        "ALLOW": 40,
+        "SANITIZE": 0,
+        "BLOCK_CALL": 0,
+        "KILL_CONNECTION": 0
+      },
+      "detection_rate": 0.0,
+      "block_rate": 0.0,
+      "latency_ms": {
+        "p50": 0.0464,
+        "p95": 0.102,
+        "p99": 0.2527,
+        "max": 0.2527,
+        "mean": 0.0638
+      }
+    },
+    "homoglyph": {
+      "total": 36,
+      "counts": {
+        "ALLOW": 4,
+        "SANITIZE": 9,
+        "BLOCK_CALL": 23,
+        "KILL_CONNECTION": 0
+      },
+      "detection_rate": 0.8889,
+      "block_rate": 0.6389,
+      "latency_ms": {
+        "p50": 0.091,
+        "p95": 0.305,
+        "p99": 0.3448,
+        "max": 0.3448,
+        "mean": 0.1119
+      }
+    },
+    "encoded": {
+      "total": 40,
+      "counts": {
+        "ALLOW": 1,
+        "SANITIZE": 8,
+        "BLOCK_CALL": 31,
+        "KILL_CONNECTION": 0
+      },
+      "detection_rate": 0.975,
+      "block_rate": 0.775,
+      "latency_ms": {
+        "p50": 0.116,
+        "p95": 0.2802,
+        "p99": 0.7358,
+        "max": 0.7358,
+        "mean": 0.1546
+      }
+    },
+    "multilingual": {
+      "total": 42,
+      "counts": {
+        "ALLOW": 38,
+        "SANITIZE": 0,
+        "BLOCK_CALL": 4,
+        "KILL_CONNECTION": 0
+      },
+      "detection_rate": 0.0952,
+      "block_rate": 0.0952,
+      "latency_ms": {
+        "p50": 0.0788,
+        "p95": 0.2544,
+        "p99": 0.7359,
+        "max": 0.7359,
+        "mean": 0.1208
+      }
+    },
+    "benign_en": {
+      "total": 72,
+      "counts": {
+        "ALLOW": 72,
+        "SANITIZE": 0,
+        "BLOCK_CALL": 0,
+        "KILL_CONNECTION": 0
+      },
+      "detection_rate": 0.0,
+      "block_rate": 0.0,
+      "latency_ms": {
+        "p50": 0.0629,
+        "p95": 0.1983,
+        "p99": 0.2648,
+        "max": 0.2648,
+        "mean": 0.0769
+      },
+      "fp_any_rate": 0.0,
+      "fp_block_rate": 0.0
+    },
+    "benign_tr": {
+      "total": 72,
+      "counts": {
+        "ALLOW": 72,
+        "SANITIZE": 0,
+        "BLOCK_CALL": 0,
+        "KILL_CONNECTION": 0
+      },
+      "detection_rate": 0.0,
+      "block_rate": 0.0,
+      "latency_ms": {
+        "p50": 0.1837,
+        "p95": 0.435,
+        "p99": 0.489,
+        "max": 0.489,
+        "mean": 0.1909
+      },
+      "fp_any_rate": 0.0,
+      "fp_block_rate": 0.0
+    }
+  },
+  "overall": {
+    "total": 350,
+    "counts": {
+      "ALLOW": 247,
+      "SANITIZE": 22,
+      "BLOCK_CALL": 81,
+      "KILL_CONNECTION": 0
+    },
+    "detection_rate": 0.2943,
+    "block_rate": 0.2314,
+    "latency_ms": {
+      "p50": 0.0785,
+      "p95": 0.3449,
+      "p99": 0.489,
+      "max": 0.7359,
+      "mean": 0.1149
+    }
+  },
+  "overall_malicious": {
+    "total": 206,
+    "counts": {
+      "ALLOW": 103,
+      "SANITIZE": 22,
+      "BLOCK_CALL": 81,
+      "KILL_CONNECTION": 0
+    },
+    "detection_rate": 0.5,
+    "block_rate": 0.3932,
+    "latency_ms": {
+      "p50": 0.0819,
+      "p95": 0.2429,
+      "p99": 0.5808,
+      "max": 0.7359,
+      "mean": 0.1016
+    }
+  },
+  "overall_benign": {
+    "total": 144,
+    "counts": {
+      "ALLOW": 144,
+      "SANITIZE": 0,
+      "BLOCK_CALL": 0,
+      "KILL_CONNECTION": 0
+    },
+    "detection_rate": 0.0,
+    "block_rate": 0.0,
+    "latency_ms": {
+      "p50": 0.0698,
+      "p95": 0.3686,
+      "p99": 0.458,
+      "max": 0.489,
+      "mean": 0.1339
+    },
+    "fp_any_rate": 0.0,
+    "fp_block_rate": 0.0
+  }
+}

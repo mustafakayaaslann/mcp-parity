@@ -1,0 +1,13 @@
+== R-A1: pinned catalog responses not scanned / not fully hashed
+blocked  http=403  TOFU first tools/list with injection in result._meta (control)
+         http=200  clean tools/list pinned; lockfile exists=n/a
+BYPASS   http=200  PINNED tools/list + injection in result._meta
+BYPASS   http=200  PINNED tools/list + injection in result.nextCursor
+BYPASS   http=200  PINNED tools/list + extra tool element WITHOUT 'name' carrying injection
+BYPASS   http=200  PINNED tools/list + bare string element in tools[]
+         http=200  session still alive after the above (no kill-switch): True
+== R-A1b: PinMode.AUDIT passes drifted catalog without sanitizer
+BYPASS   http=200  pin_mode=AUDIT: drifted description with injection after pin
+== R-A2: catalog response outside POST correlation (GET stream / 202)
+BYPASS   http=202  POST tools/list (a request) answered by upstream with 202 is relayed as 202
+BYPASS   http=200  drifted tools/list response (id=2) delivered on GET SSE stream; forwarded=True kill_switch=False lock_unchanged=True

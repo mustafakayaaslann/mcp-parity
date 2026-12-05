@@ -1,0 +1,13 @@
+﻿F..                                                                      [100%]
+================================== FAILURES ===================================
+______________ test_perf_ts041_loopback_http_proxy_latency_delta ______________
+tests\test_perf_benchmarks.py:113: in test_perf_ts041_loopback_http_proxy_latency_delta
+    assert p50_delta < 5.0
+E   assert 5.22249995265156 < 5.0
+---------------------------- Captured stdout call -----------------------------
+
+[TS-041] direct_p50=13.09ms proxy_p50=18.32ms delta_p50=5.22ms delta_p95=6.53ms delta_p99=8.56ms
+=========================== short test summary info ===========================
+FAILED tests/test_perf_benchmarks.py::test_perf_ts041_loopback_http_proxy_latency_delta
+1 failed, 2 passed, 77 deselected in 24.04s
+EXIT=1

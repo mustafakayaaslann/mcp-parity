@@ -1,0 +1,13 @@
+﻿python.exe : Traceback (most recent call last):
+At line:1 char:695
++ ... r_diff_debug") { & $py -X utf8 -B "$dir\$n.py" *> "$W\$n.txt"; "$n ex ...
++                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Traceback (most recent call last)::String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  File "<REPO>\audit\review_c\r03_memorization.py", line 18, in <module>
+    for a, b in SUSPECT_BI: print(f"bigram {a!r} {b!r}: in profiles.py -> {f'{a} {b}' in src}, weight={C._FAST_BI[(a,b)
+]:.2f}")
+                                                                                                       ~~~~~~~~~~^^^^^^
+^
+KeyError: ('execute', 'tool')

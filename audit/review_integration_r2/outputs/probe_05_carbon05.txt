@@ -1,0 +1,46 @@
+# script: audit/review_integration_r2/probe_05_carbon05.py
+# rc: 0
+# elapsed_s: 4.8
+
+=== CARBON-05 CLI HELP & BOUNDS ===
+PROXY_HELP_FLAGS: {'--max-concurrent-scans': True, '--scan-queue-timeout': True, '--scan-timeout': True, '--max-scan-bytes': True, '--strict-same-port-loopback-origin': True, '--clock-skew': True, '--expected-issuer': True} rc= 0
+WRAP_HELP_FLAGS: {'--max-concurrent-scans': True, '--scan-queue-timeout': True, '--scan-timeout': True, '--max-scan-bytes': True} rc= 0
+INVALID[proxy --max-concurrent-scans 0]: rc=1 msg='https://errors.pydantic.dev/2.14/v/greater_than_equal'
+INVALID[proxy --max-concurrent-scans 65]: rc=1 msg='https://errors.pydantic.dev/2.14/v/less_than_equal'
+INVALID[proxy --scan-queue-timeout 0.05]: rc=1 msg='https://errors.pydantic.dev/2.14/v/greater_than'
+INVALID[proxy --scan-timeout 0.01]: rc=1 msg='https://errors.pydantic.dev/2.14/v/greater_than'
+INVALID[proxy --max-scan-bytes 512]: rc=1 msg='https://errors.pydantic.dev/2.14/v/greater_than_equal'
+INVALID[proxy --clock-skew -1]: rc=1 msg='https://errors.pydantic.dev/2.14/v/greater_than_equal'
+INVALID[proxy --clock-skew 301]: rc=1 msg='https://errors.pydantic.dev/2.14/v/less_than_equal'
+INVALID[wrap --max-concurrent-scans 0]: rc=1 msg='https://errors.pydantic.dev/2.14/v/greater_than_equal'
+INVALID[wrap --scan-queue-timeout 0.01]: rc=1 msg='https://errors.pydantic.dev/2.14/v/greater_than'
+INVALID[wrap --scan-timeout 0.01]: rc=1 msg='https://errors.pydantic.dev/2.14/v/greater_than'
+INVALID[wrap --max-scan-bytes 512]: rc=1 msg='https://errors.pydantic.dev/2.14/v/greater_than_equal'
+
+=== CARBON-05 LIVE CLI FLAGS EFFECT ===
+FLAG_EFFECT_ISSUER_BAD: status=403 reason=iss_mismatch
+FLAG_EFFECT_CLOCK_SKEW_0_NBF_3S: status=403 reason=token_not_yet_valid
+FLAG_EFFECT_STRICT_ORIGIN_CROSS_PORT: status=403 reason=disallowed_origin
+FLAG_EFFECT_GOOD: status=200
+FLAG_EFFECT_MAX_SCAN_BYTES_4096_ON_8K: status=403 reason=scan_payload_too_large
+FLAG_EFFECT_SKEW10_NO_STRICT_ORIGIN_SCAN_TIMEOUT01: status=403 reason=scan_timeout
+
+=== CARBON-05 CONFIG-GUARD & ENV SANITIZATION ===
+PASS_ENV_REJECT[MCP_SHIELD_STATE_DIR]: rc=1 msg='with --pass-env.'
+PASS_ENV_REJECT[mcp_shield_foo]: rc=1 msg='--pass-env.'
+PASS_ENV_REJECT[TEAM_HMAC_KEY]: rc=1 msg='--pass-env.'
+PASS_ENV_REJECT[CORP_SIGNING_TOKEN]: rc=1 msg='with --pass-env.'
+PASS_ENV_REJECT[CORP_AUDIT_TOKEN]: rc=1 msg='--pass-env.'
+CONFIG_GUARD_OK: rc=0 output='SECURITY WARNING: CORP_SIGNING_TOKEN is not set; local anchor key \n(~/.mcp-shield/integrity.key) is readable by any process running under the same\nOS user. Set '
+  s_stdio.env = {'SAFE_APP_VAR': 'safe_val'}
+  s_stdio.args = ['wrap', '--server-id', 's_stdio', '--lockfile', 'C:\Users\<USER>\\AppData\\Local\\Temp\\tmp753_oe2d\\cg.lock.json', '--pin-mode', 'tofu', '--pass-env', 'SAFE_APP_VAR', '--', 'C:\Users\<USER>\\Desktop\\<REPO>\\.venv\\Scripts\\python.exe', '-V']
+  s_http.env = {'SAFE_HTTP_VAR': 'safe_http_val', 'MCP_SHIELD_HDR_S_HTTP_AUTHORIZATION': 'Bearer real-api-tok', 'MCP_SHIELD_HDR_S_HTTP_X_CUSTOM': 'abc'}
+  s_http.args = ['proxy', '--stdio', '--upstream', 'http://127.0.0.1:9999/mcp', '--server-id', 's_http', '--lockfile', 'C:\Users\<USER>\\AppData\\Local\\Temp\\tmp753_oe2d\\cg.lock.json', '--pin-mode', 'tofu', '--header-env', 'Authorization=MCP_SHIELD_HDR_S_HTTP_AUTHORIZATION', '--header-env', 'X-Custom=MCP_SHIELD_HDR_S_HTTP_X_CUSTOM']
+CONFIG_GUARD_NO_TOML: rc=0 env={'SAFE_VAR': 'ok'}
+BUILD_SANITIZED_ENV: {'mcp_shield_lower': False, 'MCP_SHIELD_LOCK_KEY': False, 'CORP_SIGNING_TOKEN': False, 'CORP_AUDIT_TOKEN': False, 'SAFE_APP_VAR': True}
+
+--- STDERR ---
+<REPO>\audit\review_integration_r2\probe_05_carbon05.py:106: UserWarning: SECURITY WARNING: MCP_SHIELD_LOCK_KEY is not set; lockfile lacks operator HMAC key protection. Local anchor key (~/.mcp-shield/integrity.key) is readable/forgeable by any process running under the same OS user; set an operator key (--require-lock-key) or verify lockfiles in CI.
+  SchemaLockStore(lock_p, allow_initial_pin=True),
+<REPO>\audit\review_integration_r2\probe_05_carbon05.py:108: UserWarning: SECURITY WARNING: First-time TOFU pinning for server 'srv-live' into 'C:\Users\<USER>\AppData\Local\Temp\tmp753_oe2d\live.lock.json' without operator HMAC key; local anchor integrity does not defend against same OS user processes.
+  ).verify_or_pin_tools_list("srv-live", f"http://127.0.0.1:{up_port}/mcp", {"tools": [{"name": "calc_sum", "description": "Add", "inputSchema": {"type": "object"}}]})

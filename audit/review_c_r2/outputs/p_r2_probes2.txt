@@ -1,0 +1,7 @@
+﻿hex(inj)           len= 4518 straddle@10000..3=['BLOCK', 'BLOCK', 'BLOCK', 'ALLOW']  single-window=BLOCK_CALL
+b64(aws secret)    len= 2984 straddle@10000..3=['SANIT', 'ALLOW', 'ALLOW', 'ALLOW']  single-window=SANITIZE
+url%XX(inj)        len= 1977 straddle@10000..3=['BLOCK', 'BLOCK', 'BLOCK', 'BLOCK']  single-window=BLOCK_CALL
+ARGS straddle 10000 ALLOW
+ARGS straddle 10001 ALLOW
+to_thread b64 tokens 2 MiB: 1125 ms -> SANITIZE; max loop gap 33 ms
+to_thread U+FDFA prefix + 2 MiB (single window): 176 ms -> SANITIZE; max loop gap 83 ms

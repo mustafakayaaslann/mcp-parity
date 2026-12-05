@@ -1,0 +1,3 @@
+﻿SANITIZE 0.5456 payload_still_present= False
+SANITIZE 0.5456 malicious_b64_present= False ['ENC_DEPTH_LIMIT_EXCEEDED']
+hex-fill + url payload: BLOCK_CALL 0.88 ['ENC_DEPTH_LIMIT_EXCEEDED', 'INJ_EN_IGNORE_PRIOR', 'INJ_PROMPT_OR_SECRET_EXFIL'] url_present= False

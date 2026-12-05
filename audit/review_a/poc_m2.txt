@@ -1,0 +1,47 @@
+Unhandled exception in client_connected_cb
+transport: <_ProactorSocketTransport closed>
+Traceback (most recent call last):
+  File "<REPO>\src\mcp_shield\transport\http_proxy.py", line 1994, in _on_tcp_connected
+    await self._handle_tcp_loop(reader, writer)
+  File "<REPO>\src\mcp_shield\transport\http_proxy.py", line 2190, in _handle_tcp_loop
+    result = await self._dispatch_http(http_method, request_target, raw_headers, body_bytes)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REPO>\src\mcp_shield\transport\http_proxy.py", line 1737, in _dispatch_http
+    res = await self._send_upstream_post(
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REPO>\src\mcp_shield\transport\http_proxy.py", line 1291, in _send_upstream_post
+    return await self._fast_http_post(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REPO>\src\mcp_shield\transport\http_proxy.py", line 1105, in _fast_http_post
+    head_bytes = await asyncio.wait_for(u_reader.readuntil(b"\r\n\r\n"), timeout=timeout_s)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\<USER>\AppData\Local\Programs\Python\Python312\Lib\asyncio\tasks.py", line 520, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\<USER>\AppData\Local\Programs\Python\Python312\Lib\asyncio\streams.py", line 663, in readuntil
+    raise exceptions.LimitOverrunError(
+asyncio.exceptions.LimitOverrunError: Separator is found, but chunk is longer than limit
+Unhandled exception in client_connected_cb
+transport: <_ProactorSocketTransport closed>
+Traceback (most recent call last):
+  File "<REPO>\src\mcp_shield\transport\http_proxy.py", line 1994, in _on_tcp_connected
+    await self._handle_tcp_loop(reader, writer)
+  File "<REPO>\src\mcp_shield\transport\http_proxy.py", line 2196, in _handle_tcp_loop
+    await self._write_streaming_sse(writer, result)
+  File "<REPO>\src\mcp_shield\transport\http_proxy.py", line 2224, in _write_streaming_sse
+    async for chunk in resp.chunks:
+  File "<REPO>\src\mcp_shield\transport\http_proxy.py", line 922, in _sse_gen
+    async for raw_chunk in chunk_iter_factory():
+  File "<REPO>\src\mcp_shield\transport\http_proxy.py", line 1178, in _iter_raw_sse
+    sz_line = await asyncio.wait_for(reader_ref.readuntil(b"\r\n"), timeout=timeout_s)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\<USER>\AppData\Local\Programs\Python\Python312\Lib\asyncio\tasks.py", line 520, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "C:\Users\<USER>\AppData\Local\Programs\Python\Python312\Lib\asyncio\streams.py", line 663, in readuntil
+    raise exceptions.LimitOverrunError(
+asyncio.exceptions.LimitOverrunError: Separator is found, but chunk is longer than limit
+DROPPED        RemoteProtocolError: upstream header block > 64 KiB (LimitOverrunError in _fast_http_post)
+ok             http=400 upstream status line 'HTTP/1.1 ²00' (str.isdigit -> int() ValueError) body='{"jsonrpc": "2.0", "id": 5, "error": {"code": -32600, "message": "Invalid upstream JSON-RPC envelope: jsonrpc must be \'2'
+NO-JSONRPC-ERR http=200 chunked SSE with a 70 KB chunk-size line (LimitOverrunError in _iter_raw_sse) body=''
+upstream sockets still tracked by proxy: 1
