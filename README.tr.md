@@ -18,6 +18,7 @@
 - Bazı arka plan denetim çıpası (anchor) yazma hataları günlüğü `audit_degraded` durumuna geçirmeyebilir.
 - MRTR `requestState` bağlaması HTTP proxy'de uygulanır, `stdio` sarmalayıcısında uygulanmaz.
 - Metin tarayıcısı best-effort ek savunmadır; yeniden ifade edilmiş (paraphrase) ve İngilizce/Türkçe dışındaki prompt injection'ları kaçırır (bkz. `BENCHMARKS.md`).
+- Denetim günlüğünde aynı boyutta yapılan dış bir değişiklik, dosya sistemi zaman damgası çözünürlüğü içinde kalırsa Windows'ta canlı olarak yakalanmayabilir. Her kayıt HMAC ile zincirlendiği için `mcp-parity audit --verify-chain` bunu yine tespit eder.
 
 <details>
 <summary>English</summary>

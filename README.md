@@ -18,6 +18,7 @@ A local runtime security proxy for the Model Context Protocol (MCP). It sits bet
 - Some background audit anchor write errors may not mark the log as degraded.
 - `requestState` binding for multi-round-trip requests is enforced on the HTTP proxy, not on the stdio wrapper.
 - The text scanner is best-effort. It misses paraphrased prompt injections and anything outside English and Turkish (numbers below).
+- Live detection of a same-size external edit to the audit log can miss the change on Windows when the edit lands within the filesystem's timestamp resolution. `mcp-parity audit --verify-chain` still detects it because every entry is HMAC-chained.
 
 Found something else? Please report it privately through GitHub's "Report a vulnerability" (see [SECURITY.md](SECURITY.md)).
 
