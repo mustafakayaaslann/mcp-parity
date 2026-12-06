@@ -17,7 +17,6 @@ jobs:
     continue-on-error: false
     env:
       PYTHONUTF8: "1"
-      MCP_PARITY_STATE_DIR: ${{ runner.temp }}/mcp-parity-state
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,6 +25,10 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Set state dir
+        shell: pwsh
+        run: '"MCP_PARITY_STATE_DIR=$env:RUNNER_TEMP\mcp-parity-state" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8'
 
       - name: Install dependencies
         shell: pwsh
@@ -41,7 +44,6 @@ jobs:
     continue-on-error: true
     env:
       PYTHONUTF8: "1"
-      MCP_PARITY_STATE_DIR: ${{ runner.temp }}/mcp-parity-state
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -50,6 +52,10 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Set state dir
+        shell: bash
+        run: echo "MCP_PARITY_STATE_DIR=$RUNNER_TEMP/mcp-parity-state" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         shell: bash
