@@ -26,6 +26,7 @@ from mcp_parity.errors import (
     SchemaDriftError,
     SessionHaltedError,
 )
+from mcp_parity.transport.http_proxy import ShieldASGIAdapter
 from mcp_parity.schema_lock.lockfile import SchemaLockStore
 from mcp_parity.schema_lock.manager import SchemaLockManager
 from mcp_parity.telemetry.audit_log import AuditLogger
@@ -1438,3 +1439,348 @@ async def test_a8_kill_remaining_http_proxy_tripped_guards(
             assert ping_r.json()["error"]["code"] == -32091
     finally:
         await c203.aclose()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_fix1_reverify_reuses_live_session_and_single_protocol_header(tmp_path: Path) -> None:
+    """Fix 1: HTTP reverify probes reuse the client's live Mcp-Session-Id and emit a single MCP-Protocol-Version."""
+    active_sids: set[str] = set()
+    observed_reverify: list[tuple[str | None, list[str], str | None]] = []
+    tools_payload = [_sample_tool("echo")]
+
+    async def _handle_upstream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                try:
+                    head = await reader.readuntil(b"\r\n\r\n")
+                except (asyncio.IncompleteReadError, ConnectionResetError, EOFError):
+                    break
+                lines = head[:-4].decode("latin-1").split("\r\n")
+                if not lines or not lines[0]:
+                    break
+                raw_hdrs: list[tuple[str, str]] = []
+                content_len = 0
+                for line in lines[1:]:
+                    if ":" not in line:
+                        continue
+                    k, v = line.split(":", 1)
+                    val = v.strip()
+                    raw_hdrs.append((k, val))
+                    if k.lower() == "content-length":
+                        content_len = int(val)
+                body_bytes = await reader.readexactly(content_len) if content_len > 0 else b""
+                req_obj = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+                method = req_obj.get("method")
+                rid = req_obj.get("id")
+
+                sids = [v for k, v in raw_hdrs if k.lower() == "mcp-session-id"]
+                pvs = [v for k, v in raw_hdrs if k.lower() == "mcp-protocol-version"]
+                customs = [v for k, v in raw_hdrs if k.lower() == "x-custom-client"]
+
+                def _send(status: int, reason: str, obj: dict[str, Any], extra: list[tuple[str, str]] | None = None) -> bytes:
+                    raw = json.dumps(obj).encode("utf-8")
+                    hdrs = [
+                        f"HTTP/1.1 {status} {reason}",
+                        "Content-Type: application/json",
+                        f"Content-Length: {len(raw)}",
+                        "Connection: keep-alive",
+                    ]
+                    if extra:
+                        for ek, ev in extra:
+                            hdrs.append(f"{ek}: {ev}")
+                    return ("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1") + raw
+
+                if len(pvs) > 1 or (len(pvs) == 1 and pvs[0] != "2025-11-25"):
+                    writer.write(
+                        _send(
+                            400,
+                            "Bad Request",
+                            {"jsonrpc": "2.0", "id": None, "error": {"code": -32000, "message": f"Unsupported protocol version: {', '.join(pvs)}"}},
+                        )
+                    )
+                    await writer.drain()
+                    continue
+
+                if method == "initialize":
+                    sid = "up-live-1"
+                    active_sids.add(sid)
+                    writer.write(
+                        _send(
+                            200,
+                            "OK",
+                            {
+                                "jsonrpc": "2.0",
+                                "id": rid,
+                                "result": {
+                                    "protocolVersion": "2025-11-25",
+                                    "capabilities": {"tools": {}},
+                                    "serverInfo": {"name": "strict-session-srv", "version": "1.0"},
+                                },
+                            },
+                            extra=[("Mcp-Session-Id", sid)],
+                        )
+                    )
+                    await writer.drain()
+                    continue
+
+                if not sids:
+                    writer.write(
+                        _send(
+                            400,
+                            "Bad Request",
+                            {"jsonrpc": "2.0", "id": None, "error": {"code": -32000, "message": "Bad Request: Server not initialized"}},
+                        )
+                    )
+                    await writer.drain()
+                    continue
+                if sids[0] not in active_sids:
+                    writer.write(
+                        _send(
+                            404,
+                            "Not Found",
+                            {"jsonrpc": "2.0", "id": rid, "error": {"code": -32001, "message": "Session not found"}},
+                        )
+                    )
+                    await writer.drain()
+                    continue
+
+                if method == "tools/list":
+                    if isinstance(rid, str) and rid.startswith("__mcp_parity_reverify_"):
+                        observed_reverify.append((sids[0], list(pvs), customs[0] if customs else None))
+                    writer.write(_send(200, "OK", {"jsonrpc": "2.0", "id": rid, "result": {"tools": tools_payload}}))
+                    await writer.drain()
+                elif method == "tools/call":
+                    writer.write(
+                        _send(
+                            200,
+                            "OK",
+                            {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "ok"}]}},
+                        )
+                    )
+                    await writer.drain()
+                else:
+                    writer.write(_send(202, "Accepted", {}))
+                    await writer.drain()
+        finally:
+            writer.close()
+
+    up_server = await asyncio.start_server(_handle_upstream, "127.0.0.1", 0)
+    up_port = up_server.sockets[0].getsockname()[1]
+    proxy = _make_test_proxy(
+        tmp_path,
+        upstream_url=f"http://127.0.0.1:{up_port}/mcp",
+        reverify_every_n_calls=3,
+        pin_tools=tools_payload,
+    )
+    await proxy.start()
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{proxy.bound_port}", timeout=5.0) as cli:
+            r_init = await cli.post(
+                "/mcp",
+                headers={
+                    "Host": f"127.0.0.1:{proxy.bound_port}",
+                    "mcp-protocol-version": "2025-11-25",
+                    "accept": "application/json, text/event-stream",
+                    "content-type": "application/json",
+                    "x-custom-client": "keep-me",
+                },
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "c", "version": "1"}},
+                },
+            )
+            assert r_init.status_code == 200, r_init.text
+            proxy_sid = r_init.headers["mcp-session-id"]
+
+            for idx in range(1, 17):
+                r_call = await cli.post(
+                    "/mcp",
+                    headers={
+                        "Host": f"127.0.0.1:{proxy.bound_port}",
+                        "mcp-protocol-version": "2025-11-25",
+                        "mcp-session-id": proxy_sid,
+                        "accept": "application/json, text/event-stream",
+                        "content-type": "application/json",
+                        "x-custom-client": "keep-me",
+                    },
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 100 + idx,
+                        "method": "tools/call",
+                        "params": {"name": "echo", "arguments": {"text": f"call-{idx}"}},
+                    },
+                )
+                assert r_call.status_code == 200, f"Call {idx} failed: {r_call.status_code} {r_call.text}"
+                assert r_call.json()["result"]["content"][0]["text"] == "ok"
+
+        assert len(observed_reverify) == 4
+        for up_sid, pvs, custom_hdr in observed_reverify:
+            assert up_sid == "up-live-1"
+            assert pvs == ["2025-11-25"]
+            assert custom_hdr == "keep-me"
+    finally:
+        await proxy.stop()
+        up_server.close()
+        await up_server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_fix1_reverify_inflight_isolates_distinct_sessions_same_principal(tmp_path: Path) -> None:
+    """Fix 1: Concurrent reverify probes with the same principal_key but distinct sessions must not cross sessions."""
+    both_started = asyncio.Event()
+    release = asyncio.Event()
+    seen_sids: list[str | None] = []
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_sids.append(request.headers.get("mcp-session-id"))
+        if len(seen_sids) == 2:
+            both_started.set()
+        await asyncio.wait_for(release.wait(), timeout=2.0)
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": body["id"], "result": {"tools": [_sample_tool("echo")]}},
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    proxy = _make_test_proxy(tmp_path, http_client=client, pin_tools=[_sample_tool("echo")])
+    try:
+        rec_a = proxy._register_proxy_session(
+            protocol_version="2025-11-25",
+            upstream_sid="up-session-a",
+            principal_key="user:alice",
+            origin_key=None,
+        )
+        rec_b = proxy._register_proxy_session(
+            protocol_version="2025-11-25",
+            upstream_sid="up-session-b",
+            principal_key="user:alice",
+            origin_key=None,
+        )
+
+        t_a = asyncio.create_task(
+            proxy._run_http_reverify_probe(
+                [],
+                protocol_version="2025-11-25",
+                principal_key="user:alice",
+                session_id=rec_a.proxy_sid,
+                upstream_session_id="up-session-a",
+            )
+        )
+        t_b = asyncio.create_task(
+            proxy._run_http_reverify_probe(
+                [],
+                protocol_version="2025-11-25",
+                principal_key="user:alice",
+                session_id=rec_b.proxy_sid,
+                upstream_session_id="up-session-b",
+            )
+        )
+        await asyncio.wait_for(both_started.wait(), timeout=2.0)
+        release.set()
+        (ok_a, err_a), (ok_b, err_b) = await asyncio.gather(t_a, t_b)
+        assert ok_a is True and err_a is None
+        assert ok_b is True and err_b is None
+        assert sorted(s or "" for s in seen_sids) == ["up-session-a", "up-session-b"]
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_fix1_reverify_expired_or_rejected_upstream_session_fails_closed(tmp_path: Path) -> None:
+    """Fix 1: Expired (404) or rejected (400/401) upstream sessions during reverify fail closed and purge dead sessions."""
+    mode = {"status": 200}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        method = body.get("method")
+        rid = body.get("id")
+        if method == "initialize":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json", "Mcp-Session-Id": "up-ephemeral-1"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "s", "version": "1"},
+                    },
+                },
+            )
+        if isinstance(rid, str) and rid.startswith("__mcp_parity_reverify_"):
+            st = mode["status"]
+            if st != 200:
+                return httpx.Response(st, json={"jsonrpc": "2.0", "id": rid, "error": {"code": -32001, "message": f"HTTP {st}"}})
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid, "result": {"tools": [_sample_tool("echo")]}})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "ok"}]}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    proxy = _make_test_proxy(
+        tmp_path,
+        http_client=client,
+        reverify_every_n_calls=1,
+        pin_tools=[_sample_tool("echo")],
+    )
+    adapter = ShieldASGIAdapter(proxy)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=adapter), base_url="http://127.0.0.1:8787") as cli:
+            r_init = await cli.post(
+                "/mcp",
+                headers={"Host": "127.0.0.1:8787", "MCP-Protocol-Version": "2025-11-25", "Accept": "application/json", "Content-Type": "application/json"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "c", "version": "1"}}},
+            )
+            assert r_init.status_code == 200
+            proxy_sid = r_init.headers["Mcp-Session-Id"]
+
+            def _call_hdrs(sid: str) -> dict[str, str]:
+                return {
+                    "Host": "127.0.0.1:8787",
+                    "MCP-Protocol-Version": "2025-11-25",
+                    "Mcp-Session-Id": sid,
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                }
+
+            # Call 1 advances counter to 1
+            r1 = await cli.post("/mcp", headers=_call_hdrs(proxy_sid), json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hi"}}})
+            assert r1.status_code == 200
+
+            # HTTP 400 -> PolicyViolationError (-32090, reverify_session_rejected)
+            mode["status"] = 400
+            r400 = await cli.post("/mcp", headers=_call_hdrs(proxy_sid), json={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hi"}}})
+            assert r400.status_code == 502
+            assert r400.json()["error"]["code"] == int(JsonRpcErrorCode.POLICY_VIOLATION)
+            assert r400.json()["error"]["data"]["reason"] == "reverify_session_rejected"
+
+            # HTTP 401 -> InboundAuthError (-32093, reverify_auth_rejected)
+            mode["status"] = 401
+            r401 = await cli.post("/mcp", headers=_call_hdrs(proxy_sid), json={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hi"}}})
+            assert r401.status_code == 401
+            assert r401.json()["error"]["code"] == int(JsonRpcErrorCode.TOKEN_PASSTHROUGH_BLOCKED)
+            assert r401.json()["error"]["data"]["reason"] == "reverify_auth_rejected"
+
+            # HTTP 500 -> UpstreamTimeoutError (-32095)
+            mode["status"] = 500
+            r500 = await cli.post("/mcp", headers=_call_hdrs(proxy_sid), json={"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hi"}}})
+            assert r500.json()["error"]["code"] == int(JsonRpcErrorCode.UPSTREAM_TIMEOUT)
+
+            # HTTP 404 (expired upstream session) -> fails closed (404) & purges proxy session
+            mode["status"] = 404
+            r404 = await cli.post("/mcp", headers=_call_hdrs(proxy_sid), json={"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hi"}}})
+            assert r404.status_code == 404
+            assert r404.json()["error"]["code"] == int(JsonRpcErrorCode.POLICY_VIOLATION)
+            assert r404.json()["error"]["data"]["reason"] == "upstream_session_expired"
+
+            # Subsequent call with purged session also fails closed (404 unknown_session_id)
+            mode["status"] = 200
+            r_after = await cli.post("/mcp", headers=_call_hdrs(proxy_sid), json={"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hi"}}})
+            assert r_after.status_code == 404
+            assert r_after.json()["error"]["data"]["reason"] == "unknown_session_id"
+    finally:
+        await client.aclose()
+

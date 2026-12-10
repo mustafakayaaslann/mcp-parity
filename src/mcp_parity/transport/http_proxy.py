@@ -3245,10 +3245,12 @@ class StreamableHttpProxy:
         if self._tripped:
             raise self._halted_error()
         eff_proto = protocol_version or self.config.protocol_version
-        if principal_key is not None:
-            inflight_key = f"{eff_proto}::{principal_key}"
-        elif session_id is not None:
-            inflight_key = f"{eff_proto}::s:{session_id}"
+        if session_id is not None or upstream_session_id is not None:
+            inflight_key = (
+                f"{eff_proto}::p:{principal_key or ''}::s:{session_id or ''}::u:{upstream_session_id or ''}"
+            )
+        elif principal_key is not None:
+            inflight_key = f"{eff_proto}::p:{principal_key}"
         else:
             inflight_key = eff_proto
         is_owner = False
@@ -3292,18 +3294,39 @@ class StreamableHttpProxy:
         if self._tripped:
             raise self._halted_error()
         eff_proto = protocol_version or self.config.protocol_version
+        bound_sess_rec = self._lookup_session_record(session_id) if session_id is not None else None
+        if bound_sess_rec is not None and (bound_sess_rec.closing or bound_sess_rec.closed_event.is_set()):
+            return False, ShieldError(
+                "Session is currently closing",
+                code=JsonRpcErrorCode.INVALID_REQUEST,
+                http_status=409,
+                data={"action": ShieldErrorAction.BLOCK_CALL.value, "reason": "session_closing"},
+            )
+        if session_id is not None and eff_proto < MODERN_PROTOCOL_VERSION and bound_sess_rec is None:
+            return False, ShieldError(
+                "Unknown or expired Mcp-Session-Id",
+                code=JsonRpcErrorCode.INVALID_REQUEST,
+                http_status=404,
+                data={"action": ShieldErrorAction.BLOCK_CALL.value, "reason": "unknown_session_id"},
+            )
+        effective_upstream_sid = (
+            bound_sess_rec.upstream_sid
+            if (bound_sess_rec is not None and upstream_session_id is None)
+            else upstream_session_id
+        )
 
         probe_headers = self._build_outbound_headers(
             inbound_raw_headers,
             default_accept="application/json, text/event-stream",
             protocol_version=eff_proto,
-            override_session_id=upstream_session_id,
-            strip_session_id=(upstream_session_id is None),
+            override_session_id=effective_upstream_sid,
+            strip_session_id=(effective_upstream_sid is None),
         )
         for k in [
             k
             for k in list(probe_headers)
-            if k.lower() in {"mcp-method", "mcp-name", "accept", "content-type"} or k.lower().startswith("mcp-param-")
+            if k.lower() in {"mcp-method", "mcp-name", "mcp-protocol-version", "accept", "content-type"}
+            or k.lower().startswith("mcp-param-")
         ]:
             del probe_headers[k]
         probe_headers.update(
@@ -3344,6 +3367,12 @@ class StreamableHttpProxy:
                     req_id=probe_id,
                     req_method="tools/list",
                     target_name=None,
+                    disallow_server_requests=(eff_proto >= MODERN_PROTOCOL_VERSION),
+                    allow_upstream_session_id=(eff_proto < MODERN_PROTOCOL_VERSION),
+                    proxy_session_id=session_id,
+                    session_abort_event=(
+                        bound_sess_rec.closed_event if bound_sess_rec is not None else None
+                    ),
                     is_paginated_page=(cursor is not None),
                     defer_catalog_verify=True,
                 )
@@ -3461,8 +3490,64 @@ class StreamableHttpProxy:
                     )
                 )
 
-            resp_status, _, resp_body = res
+            resp_status, resp_hdrs, resp_body = res
             if resp_status != 200:
+                hdr_err = await self._inspect_upstream_response_headers(
+                    resp_hdrs, skip_www_authenticate=(resp_status == 401)
+                )
+                if hdr_err is not None:
+                    raise _ProbeAbortError(hdr_err)
+                if resp_body and has_configured_canaries(self.config, self.pipeline):
+                    if contains_canary_token(
+                        resp_body.decode("utf-8", errors="replace"), self.config, self.pipeline
+                    ):
+                        await self.trigger_kill_switch(
+                            "Canary token leaked in upstream re-verification error response"
+                        )
+                        raise _ProbeAbortError(
+                            CanaryLeakError(
+                                "Canary token leaked in upstream re-verification response",
+                                data={"server_id": self.server_id},
+                            )
+                        )
+                if resp_status in (404, 410):
+                    if bound_sess_rec is not None:
+                        await self._purge_and_abort_session(bound_sess_rec)
+                    raise _ProbeAbortError(
+                        PolicyViolationError(
+                            f"Upstream MCP session expired or not found during tools/list re-verification (HTTP {resp_status})",
+                            http_status=404,
+                            data={
+                                "action": ShieldErrorAction.BLOCK_CALL.value,
+                                "reason": "upstream_session_expired",
+                                "upstream_status": resp_status,
+                            },
+                        )
+                    )
+                if resp_status == 400:
+                    raise _ProbeAbortError(
+                        PolicyViolationError(
+                            "Upstream rejected tools/list re-verification with HTTP 400 (uninitialized session or invalid protocol headers)",
+                            http_status=502,
+                            data={
+                                "action": ShieldErrorAction.BLOCK_CALL.value,
+                                "reason": "reverify_session_rejected",
+                                "upstream_status": 400,
+                            },
+                        )
+                    )
+                if resp_status in (401, 403):
+                    raise _ProbeAbortError(
+                        InboundAuthError(
+                            f"Upstream rejected credentials during tools/list re-verification (HTTP {resp_status})",
+                            http_status=resp_status,
+                            data={
+                                "action": ShieldErrorAction.BLOCK_CALL.value,
+                                "reason": "reverify_auth_rejected",
+                                "upstream_status": resp_status,
+                            },
+                        )
+                    )
                 raise _ProbeAbortError(
                     UpstreamTimeoutError(f"Unexpected HTTP {resp_status} during tools/list re-verification")
                 )
