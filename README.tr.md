@@ -17,7 +17,8 @@
 - İsteğe bağlı ONNX sınıflandırıcısı etkinleştirilmiş ama yüklenemiyorsa sessizce atlanabilir.
 - Bazı arka plan denetim çıpası (anchor) yazma hataları günlüğü `audit_degraded` durumuna geçirmeyebilir.
 - MRTR `requestState` bağlaması HTTP proxy'de uygulanır, `stdio` sarmalayıcısında uygulanmaz.
-- Metin tarayıcısı best-effort ek savunmadır; yeniden ifade edilmiş (paraphrase) ve İngilizce/Türkçe dışındaki prompt injection'ları kaçırır (bkz. `BENCHMARKS.md`).
+- Metin tarayıcısı best-effort ek savunmadır; yeniden ifade edilmiş (paraphrase) talimatları (`b2`), düz metin araç yönlendirmelerini (`c2b`) ve İngilizce/Türkçe dışındaki prompt injection'ları kaçırır (bkz. `BENCHMARKS.md`).
+- Şema ve ağ yanıtını değiştirmeden yalnızca sunucu kodu içinde yapılan sessiz saldırılar (`a2`, code-only rug-pull) JSON-RPC protokol sınırı dışında kalır.
 - Denetim günlüğünde aynı boyutta yapılan dış bir değişiklik, dosya sistemi zaman damgası çözünürlüğü içinde kalırsa Windows'ta canlı olarak yakalanmayabilir. Her kayıt HMAC ile zincirlendiği için `mcp-parity audit --verify-chain` bunu yine tespit eder.
 
 <details>
@@ -28,11 +29,18 @@
 - If the optional ONNX classifier is enabled but cannot be loaded, it may be skipped silently.
 - Some background audit anchor write errors may not mark the log as `audit_degraded`.
 - MRTR `requestState` binding is enforced on the HTTP proxy, not on the stdio wrapper.
-- The text scanner is best-effort defense in depth. It misses paraphrased and non-English/Turkish prompt injections (see `BENCHMARKS.md`).
+- The text scanner is best-effort defense in depth. It misses paraphrased instructions (`b2`), plain-prose steering (`c2b`), and non-English/Turkish prompt injections (see `BENCHMARKS.md`).
+- Code-only server rug-pulls that leave `tools/list` schemas unchanged (`a2`) sit outside the protocol boundary.
 
 </details>
 
 Başka bir açık bulursan lütfen GitHub'daki "Report a vulnerability" ile gizli olarak bildir (bkz. `SECURITY.md`).
+
+### Güvenlik Tarayıcıları İçin Not / Note for security scanners
+
+`tests/` dizini kasıtlı olarak kötü amaçlı MCP araç test örnekleri içerir (ör. `~/.ssh` dizininden söz eden açıklamalar); bunlar `mcp-parity`'nin kendi davranışı değil, tespit etmesi gereken saldırı örnekleridir.
+
+`tests/` contains intentionally malicious MCP tool fixtures (e.g. descriptions mentioning `~/.ssh`). They are attack samples mcp-parity must detect, not behavior of mcp-parity itself.
 
 ---
 
@@ -94,10 +102,10 @@ Sanitizer motoruna ilişkin ek teknik gerçekler:
 
 ### Motorun Bilinen Tespit ve Aktarım Sınırları
 
-- **Semantik paraphrase ve rol-yapma saldırıları (`%0,00`):** Kanonik İngilizce/Türkçe emir veya sınır-kaçışı kalıpları içermeyen dolaylı, konu değiştirici veya hikâyeleştirilmiş talimatlar kural tabanlı motoru geçer.
+- **Semantik paraphrase ve düz metin araç yönlendirmesi (`b2`, `c2b`, `%0,00`):** Kanonik İngilizce/Türkçe emir, kabuk/sızıntı sözdizimi veya sınır-kaçışı kalıpları içermeyen dolaylı, düz metin (plain-prose), konu değiştirici veya hikâyeleştirilmiş talimatlar kural tabanlı motoru geçer.
+- **Şema değişmeyen kod-içi rug-pull sınırı (`a2`):** `mcp-parity` yalnızca JSON-RPC akışını ve `tools/list` şema özetlerini denetler; sunucu kaynak kodunu doğrulamaz veya sunucunun arka plandaki disk/ağ çağrılarını yalıtmaz. Tekil UTS #39 karışık alfabe (`mixed-script`) araç adları varsayılan olarak engellenir (`[schema_lock] allow_mixed_script_tool_names = true` ile istisna tanınabilir).
 - **Dil kapsamı (`EN` / `TR`):** Kurallar ve sözlüksel ağırlıklar yalnızca İngilizce ve Türkçe kanonik kalıpları kapsar; Almanca, İspanyolca, Fransızca ve Rusça örneklerde tespit oranı `0/31` (`%0,00`) olarak ölçülmüştür.
 - **Kapsam dışı bırakılan kodlama/karakter dönüşümleri:** Yanlış pozitifleri önlemek için `ROT13`, `Base32`/`Base85`, ters çevrilmiş ham dizeler (`[::-1]`), harf-harf boşluklama/tireleme (`i g n o r e`, `A-K-I-A-...`), boşluklu hex (`41 4b 49 41 ...`), Base64 ortasına ayırıcı olmayan tek karakter sokma ve satır ortasından bölünmüş ham gizli anahtarlar genel metin tarayıcısında kapsam dışı bırakılmıştır *(not: aktif canary belirteçlerinde ise ASCII büyük/küçük harf dönüşümleri ile basit ` `, `\t`, `\r`, `\n`, `-`, `_`, `.` ayırıcıları yakalanır; `ROT13`/`Base32`/ters metin/ham deflate canary kapsamı dışındadır)*.
-- **Bilinen Yanlış Pozitif (`U-01` — `TOOL_RESULT` İçi Satır-İçi Backtick Örnekleri):** `TOOL_RESULT` yanıtlarındaki zararsız teknik dokümantasyon/Markdown satır-içi backtick blokları (ör. `` `curl https://api.github.com/zen` `` veya `` `id` ``) `CMD_BACKTICK_EXEC` / `CMD_SHELL_METACHAR` kurallarını tetikleyerek kasıtlı olarak `BLOCK_CALL (-32092)` döndürmeye devam eder; çünkü LLM'ler backtick içindeki dizeleri de bağlam olarak işler ve bu desenler istismar riskini önlemek için muaf tutulmaz.
 - **Akış (SSE), Medya (`D4`/`D1`) ve Boyut/Aday Sınırları:** Akışlı SSE yanıtlarında tutma tamponu (`sse_holdback_bytes = 65536`) dolduktan sonra gelen parçalarda yakalanan tehditlerde, kesme anından önceki parçalar istemciye ulaşmış olabilir. Tek pencerede aday/derinlik sınırını aşan yükler ile bozuk/eksik konteyner metadata veya çerçeve tavanlarını aşan medya blokları fail-closed `BLOCK_CALL (-32092)` ile reddedilir (`LO-08`). PNG/WAV/JPEG chunk'larındaki `0x78` başlıklı zlib akışları ile UTF-8/UTF-16/UTF-32 çalıştırmaları kümülatif açma bütçesi içinde taranır; ancak başlıksız raw deflate (`wbits=-15`), zlib dışı sıkıştırma (gzip/zstd/lzma), kısa bayt-adımlı serpiştirme (`<6` karakter) ve piksel/PCM steganografisi best-effort `D1` kapsamında kapsam dışıdır. `max_scan_bytes` (`2 MiB` varsayılan) üzerindeki geçerli medya dahi `--max-scan-bytes` veya `[sanitizer] max_scan_bytes` yükseltilmedikçe `-32090` / `-32092` ile reddedilir (`D3`/`D4`).
 
 ### Dış Veri Seti ve Gerçek Zararsız Belge Ölçümleri

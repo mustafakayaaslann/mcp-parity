@@ -773,15 +773,20 @@ async def test_b03_real_server_everything_python_sdk_and_inspector_e2e(
 ) -> None:
     """B-03 optional external-binary E2E: server-everything HTTP+stdio with mcp 2.3.0 SDK, Inspector CLI, and 2026-07-28.
 
-    Requires optional isolated binaries under ``%TEMP%\\realworld`` + ``node``; see
-    ``test_b03_inprocess_sdk_handshake_and_tools_e2e`` for the zero-skip always-on equivalent.
+    Manual setup under ``%TEMP%\\realworld`` (requires ``node`` on PATH):
+      1. ``py -3.12 -m venv "$env:TEMP\\realworld\\mcp-venv"`` && ``"$env:TEMP\\realworld\\mcp-venv\\Scripts\\pip" install mcp mcp-server-fetch httpx``
+      2. ``npm install --prefix "$env:TEMP\\realworld\\npm" @modelcontextprotocol/inspector @modelcontextprotocol/server-filesystem @modelcontextprotocol/server-memory @modelcontextprotocol/server-everything``
+    See ``test_b03_inprocess_sdk_handshake_and_tools_e2e`` for the zero-skip always-on equivalent.
     """
     bins = _realworld_bins()
     se_js = bins["server_everything"]
     mcp_py = bins["mcp_python"]
     npm_root = bins["npm_root"]
     if se_js is None or mcp_py is None or npm_root is None or not shutil.which("node"):
-        pytest.skip("Realworld isolated node/mcp-venv tools not present under %TEMP%\\realworld")
+        pytest.skip(
+            "Realworld isolated node/mcp-venv tools not present under %TEMP%\\realworld "
+            "(see docstring setup steps to populate mcp-venv and npm)"
+        )
 
     monkeypatch.setenv("MCP_PARITY_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("MCP_PARITY_LOCK_KEY", raising=False)

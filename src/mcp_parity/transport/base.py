@@ -3136,6 +3136,22 @@ async def _verify_or_pin_catalog_lock(
             },
         )
         safe_render_schema_drift_diff(telemetry, server_id, list(report.drift_items))
+        mixed_items = [d for d in report.drift_items if d.field == "mixed_script_name"]
+        if mixed_items:
+            flagged_names = ", ".join(repr(d.name) for d in mixed_items)
+            return SchemaDriftError(
+                f"SchemaDriftDetected: Mixed-script or confusable tool name(s) {flagged_names} rejected in {method} for '{server_id}'. "
+                "Remove or rename the tool(s), or set [schema_lock] allow_mixed_script_tool_names = true in your config to allow.",
+                data={
+                    "action": ShieldErrorAction.KILL_CONNECTION.value,
+                    "reason": ShieldErrorReason.SCHEMA_DRIFT_DETECTED.value,
+                    "server_id": server_id,
+                    "changedFields": changed,
+                    "ttlExpired": report.ttl_expired,
+                    "flaggedTools": [d.name for d in mixed_items],
+                    "config_option": "allow_mixed_script_tool_names",
+                },
+            )
         return SchemaDriftError(
             f"SchemaDriftDetected: Cryptographic schema mismatch in {method} for '{server_id}'",
             data={

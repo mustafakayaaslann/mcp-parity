@@ -44,6 +44,7 @@ require_lock_key = false          # Set true (or --require-lock-key) to fail sta
 missing_lockfile_policy = "strict"    # "strict" | "warn" | "tofu" (fail-closed when lockfile missing)
 allow_implicit_tofu = false           # Explicit opt-in (--allow-implicit-tofu); env var ignored
 allow_cross_server_same_name = false  # Set true only if servers intentionally share tool names
+allow_mixed_script_tool_names = false # Set true only if a server legitimately mixes scripts in a tool name
 
 [sanitizer]
 max_decode_depth = 3

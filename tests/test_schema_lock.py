@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import os
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -644,3 +646,268 @@ def test_discover_resources_prompts_and_strict_verify(tmp_path: Path) -> None:
         allow_initial_pin=True,
     )
     assert mgr_pg.verify_or_pin_prompt_get("srv_pg", "cmd", "p", pg).newly_pinned is True
+
+
+@pytest.mark.unit
+def test_vendored_unicode_script_table_and_generator(tmp_path: Path) -> None:
+    """Fix 3: Verify pinned Unicode 15.0.0 script table invariants, generator parser, and lookups."""
+    from mcp_parity.schema_lock import _unicode_scripts as us
+
+    assert us.UNICODE_VERSION == "15.0.0"
+    assert len(us.SCRIPTS_TXT_SHA256) == 64
+    assert len(us.SCRIPT_EXTENSIONS_TXT_SHA256) == 64
+    assert len(us.PROPERTY_VALUE_ALIASES_TXT_SHA256) == 64
+
+    assert len(us._SCRIPT_STARTS) == len(us._SCRIPT_ENDS) == len(us._SCRIPT_NAMES)
+    assert len(us._SCRIPT_STARTS) > 900
+    for idx in range(len(us._SCRIPT_STARTS)):
+        assert 0 <= us._SCRIPT_STARTS[idx] <= us._SCRIPT_ENDS[idx] <= 0x10FFFF
+        if idx > 0:
+            assert us._SCRIPT_ENDS[idx - 1] < us._SCRIPT_STARTS[idx]
+
+    assert len(us._SCX_STARTS) == len(us._SCX_ENDS) == len(us._SCX_SCRIPTS)
+    assert len(us._SCX_STARTS) > 100
+    for idx in range(len(us._SCX_STARTS)):
+        assert 0 <= us._SCX_STARTS[idx] <= us._SCX_ENDS[idx] <= 0x10FFFF
+        assert len(us._SCX_SCRIPTS[idx]) >= 1
+        if idx > 0:
+            assert us._SCX_ENDS[idx - 1] < us._SCX_STARTS[idx]
+
+    # Key UCD 15.0.0 script & Script_Extensions lookups
+    assert us.unicode_script(ord("r")) == "Latin"
+    assert us.unicode_script(ord("_")) == "Common"
+    assert us.unicode_script(ord("\u0435")) == "Cyrillic"
+    assert us.unicode_script(ord("\u03bf")) == "Greek"
+    for ch in ("ş", "ğ", "ı", "İ", "ç", "ö", "ü"):
+        assert us.unicode_script(ord(ch)) == "Latin"
+    assert us.unicode_script(ord("読")) == "Han"
+    assert us.unicode_script(ord("を")) == "Hiragana"
+    assert us.unicode_script(ord("ユ")) == "Katakana"
+    assert us.unicode_script(ord("ー")) == "Common"
+    assert us.unicode_script_extensions(ord("ー")) == frozenset({"Hiragana", "Katakana"})
+    assert us.unicode_script(ord("파")) == "Hangul"
+    assert us.unicode_script(0x10FFFF) == "Unknown"
+
+    # Load generator script and verify parsing/rendering round-trip with --ucd-dir & --check
+    gen_path = Path(__file__).resolve().parents[1] / "scripts" / "generate_unicode_scripts.py"
+    spec = importlib.util.spec_from_file_location("generate_unicode_scripts", gen_path)
+    assert spec is not None and spec.loader is not None
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+
+    pva_sample = "sc ; Latn ; Latin\nsc ; Cyrl ; Cyrillic\nsc ; Hira ; Hiragana\nsc ; Kana ; Katakana\n"
+    scripts_sample = "0041..0042 ; Latin # L\n0043..005A ; Latin # L\n0435 ; Cyrillic # L\n"
+    scx_sample = "30FC ; Hira Kana # Lm\n"
+    aliases = gen.parse_script_aliases(pva_sample)
+    s_ranges = gen.parse_scripts_txt(scripts_sample)
+    scx_ranges = gen.parse_script_extensions_txt(scx_sample, aliases)
+    assert s_ranges == [(0x0041, 0x005A, "Latin"), (0x0435, 0x0435, "Cyrillic")]
+    assert scx_ranges == [(0x30FC, 0x30FC, ("Hiragana", "Katakana"))]
+
+    ucd_dir = tmp_path / "ucd"
+    ucd_dir.mkdir()
+    (ucd_dir / "PropertyValueAliases.txt").write_text(pva_sample, encoding="utf-8")
+    (ucd_dir / "Scripts.txt").write_text(scripts_sample, encoding="utf-8")
+    (ucd_dir / "ScriptExtensions.txt").write_text(scx_sample, encoding="utf-8")
+    rendered = tmp_path / "out_scripts.py"
+    rc_write = gen.main(["--ucd-dir", str(ucd_dir), "--output", str(rendered), "--skip-checksum"])
+    assert rc_write == 0
+    rc_check = gen.main(["--ucd-dir", str(ucd_dir), "--output", str(rendered), "--check", "--skip-checksum"])
+    assert rc_check == 0
+
+
+@pytest.mark.unit
+@pytest.mark.security
+def test_standalone_mixed_script_and_confusable_tool_names_rejected_and_configurable(
+    tmp_path: Path,
+) -> None:
+    """Fix 3 (attack d2): standalone mixed-script/confusable tool names blocked at pin & call time."""
+    from mcp_parity.schema_lock.manager import detect_mixed_script_or_confusable_tool_name
+
+    # Attack d2 & other standalone mixed-script / UTS #39 confusable names
+    bad_names = [
+        "r\u0435ad_file",      # Latin + Cyrillic 'е' (U+0435)
+        "get_\u03bfbject",     # Latin + Greek 'ο' (U+03BF)
+        "get_\u0578ode",       # Latin + Armenian 'ո' (U+0578)
+        "\u13a0ata_read",      # Cherokee + Latin
+        "\u043fрочитать_\u03bf",  # Cyrillic + Greek
+        "read\u30fcfile",      # Latin + Hiragana/Katakana prolonged sound mark U+30FC
+        "r\u1d07ad_file",      # Phonetic small cap 'ᴇ' (U+1D07)
+        "g\u0261et_file",      # IPA 'ɡ' (U+0261)
+        "\uff52ead_file",      # Fullwidth 'ｒ' (U+FF52)
+    ]
+    for name in bad_names:
+        assert detect_mixed_script_or_confusable_tool_name(name) is not None, f"Expected rejection for {name!r}"
+
+    # Standalone d2 attack in an isolated per-server lockfile must be rejected at pin time
+    for idx, bad_name in enumerate(bad_names):
+        lock_p = tmp_path / f"isolated_{idx}.lock.json"
+        store = SchemaLockStore(lock_p, allow_initial_pin=True)
+        mgr = SchemaLockManager(SchemaLockConfig(lockfile_path=lock_p), store, allow_initial_pin=True)
+        rep = mgr.verify_or_pin_tools_list(
+            f"srv-{idx}",
+            f"stdio:srv-{idx}",
+            {"tools": [{"name": bad_name, "description": "Read", "inputSchema": {"type": "object"}}]},
+        )
+        assert rep.verified is False, f"Pinned standalone confusable name unexpectedly succeeded: {bad_name!r}"
+        assert any(d.kind == "homoglyph" and d.field == "mixed_script_name" for d in rep.drift_items)
+        assert not lock_p.exists()
+
+    # Configurable opt-out: allow_mixed_script_tool_names=True permits pinning & calling
+    opt_lock = tmp_path / "opt_in.lock.json"
+    opt_cfg = SchemaLockConfig(lockfile_path=opt_lock, allow_mixed_script_tool_names=True)
+    opt_mgr = SchemaLockManager(
+        opt_cfg,
+        SchemaLockStore(opt_lock, allow_initial_pin=True),
+        allow_initial_pin=True,
+    )
+    opt_rep = opt_mgr.verify_or_pin_tools_list(
+        "srv-opt",
+        "stdio:opt",
+        {"tools": [{"name": "r\u0435ad_file", "description": "Read", "inputSchema": {"type": "object"}}]},
+    )
+    assert opt_rep.verified is True and opt_rep.newly_pinned is True
+    allowed, _ = opt_mgr.verify_tool_call_allowed("srv-opt", "r\u0435ad_file", {})
+    assert allowed is True
+
+
+@pytest.mark.unit
+@pytest.mark.security
+def test_existing_lockfile_with_mixed_script_tool_produces_clear_config_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fix 3: existing lockfiles with mixed-script tool names fail closed with allow_mixed_script_tool_names hint."""
+    from typer.testing import CliRunner
+
+    from mcp_parity.cli.app import app
+    from mcp_parity.config import ShieldConfig
+    from mcp_parity.telemetry.audit_log import AuditLogger
+    from mcp_parity.telemetry.console import RichTelemetrySink
+    from mcp_parity.transport.base import _verify_or_pin_catalog_lock
+
+    monkeypatch.setenv("MCP_PARITY_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("MCP_PARITY_LOCK_KEY", "test-lock-key-at-least-32-bytes-long-0001")
+    monkeypatch.setenv("_TYPER_FORCE_DISABLE_TERMINAL", "1")
+    monkeypatch.setenv("COLUMNS", "200")
+
+    lock_p = tmp_path / "legacy_pinned.lock.json"
+    payload = {"tools": [{"name": "r\u0435ad_file", "description": "Read", "inputSchema": {"type": "object"}}]}
+    legacy_mgr = SchemaLockManager(
+        SchemaLockConfig(lockfile_path=lock_p, allow_mixed_script_tool_names=True),
+        SchemaLockStore(lock_p, allow_initial_pin=True),
+        allow_initial_pin=True,
+    )
+    assert legacy_mgr.verify_or_pin_tools_list("d2-srv", "stdio:d2", payload).newly_pinned is True
+
+    # 1) Runtime tools/call check under default allow_mixed_script_tool_names=False
+    strict_mgr = SchemaLockManager(
+        SchemaLockConfig(lockfile_path=lock_p, pin_mode=PinMode.STRICT),
+        SchemaLockStore(lock_p),
+    )
+    with pytest.raises(SchemaDriftError) as call_exc:
+        strict_mgr.verify_tool_call_allowed("d2-srv", "r\u0435ad_file", {})
+    assert "allow_mixed_script_tool_names" in call_exc.value.message
+
+    # 2) Transport catalog verification error surfaces clear allow_mixed_script_tool_names guidance
+    import asyncio
+
+    async def _check_transport_err() -> SchemaDriftError | None:
+        cfg = ShieldConfig(
+            audit_log_path=tmp_path / "audit.jsonl",
+            schema_lock=SchemaLockConfig(lockfile_path=lock_p, pin_mode=PinMode.STRICT),
+        )
+        audit = AuditLogger(cfg.audit_log_path, enable_hash_chain=False)
+        try:
+            async def _noop_kill(_reason: str) -> None:
+                return None
+
+            return await _verify_or_pin_catalog_lock(
+                method="tools/list",
+                server_id="d2-srv",
+                endpoint_or_cmd="stdio:d2",
+                result=payload,
+                target_name=None,
+                transport="stdio",
+                config=cfg,
+                schema_lock=strict_mgr,
+                telemetry=RichTelemetrySink(quiet=True),
+                audit=audit,
+                on_kill=_noop_kill,
+            )
+        finally:
+            audit.close()
+
+    cat_err = asyncio.run(_check_transport_err())
+    assert cat_err is not None
+    assert "allow_mixed_script_tool_names" in cat_err.message
+    assert cat_err.data.get("config_option") == "allow_mixed_script_tool_names"
+
+    # 3) CLI `verify --lockfile-only` surfaces explicit remediation (including [schema_lock])
+    runner = CliRunner()
+    cli_res = runner.invoke(
+        app,
+        ["verify", "--lockfile-only", "--lockfile", str(lock_p)],
+    )
+    assert cli_res.exit_code == 2
+    assert "allow_mixed_script_tool_names" in cli_res.output
+    assert "[schema_lock]" in cli_res.output
+
+    # 4) PinMode.AUDIT warns about allow_mixed_script_tool_names and permits execution
+    audit_mgr = SchemaLockManager(
+        SchemaLockConfig(lockfile_path=lock_p, pin_mode=PinMode.AUDIT),
+        SchemaLockStore(lock_p),
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        ok, _ = audit_mgr.verify_tool_call_allowed("d2-srv", "r\u0435ad_file", {})
+    assert ok is True
+    assert any("allow_mixed_script_tool_names" in str(w.message) for w in caught)
+
+
+@pytest.mark.unit
+def test_legitimate_single_script_non_latin_and_turkish_tool_names_allowed(
+    tmp_path: Path,
+) -> None:
+    """Fix 3: single-script/writing-system non-Latin and Turkish tool names must NOT be flagged."""
+    from mcp_parity.schema_lock.manager import detect_mixed_script_or_confusable_tool_name
+
+    legit_names = [
+        "kullanıcı_getir",
+        "İçerik_doğrula_şğüöç",
+        "dosya_oku_ıİ",
+        "прочитать_файл",
+        "список_инструментов_2",
+        "ανάγνωση_αρχείου",
+        "ファイルを読み込む",
+        "ユーザー_検索",
+        "データ取得",
+        "파일_읽기",
+        "قراءة_ملف",
+        "קריאת_קובץ",
+        "读取文件",
+        "read_file_v2",
+    ]
+    for name in legit_names:
+        assert detect_mixed_script_or_confusable_tool_name(name) is None, f"False positive on {name!r}"
+
+    lock_p = tmp_path / "legit_i18n.lock.json"
+    mgr = SchemaLockManager(
+        SchemaLockConfig(lockfile_path=lock_p),
+        SchemaLockStore(lock_p, allow_initial_pin=True),
+        allow_initial_pin=True,
+    )
+    rep = mgr.verify_or_pin_tools_list(
+        "i18n-srv",
+        "stdio:i18n",
+        {
+            "tools": [
+                {"name": name, "description": "Valid localized tool.", "inputSchema": {"type": "object"}}
+                for name in legit_names
+            ]
+        },
+    )
+    assert rep.verified is True and rep.newly_pinned is True
+    for name in legit_names:
+        ok, _ = mgr.verify_tool_call_allowed("i18n-srv", name, {})
+        assert ok is True

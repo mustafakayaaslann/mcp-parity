@@ -294,14 +294,14 @@ _RULES: tuple[_RegexRule, ...] = (
         weight=0.85,
         targets=_CMD_TARGETS,
         pattern=re.compile(
-            r"(?:&&|\|\||[;|&`])\s*+"
+            r"(?:&&|\|\||[;|&])\s*+"
             r"(?:rm\s++-rf|curl\s++https?://|wget\s++https?://|bash\s++-i|sh\s++-c|nc\s++-e|"
             r"powershell(?:\.exe)?\s++-(?:enc|encodedcommand|nop|w\s++hidden|c|command)|"
             r"certutil\s++-urlcache|python3?\s++-c\s++[\"']import\s++(?:os|socket|subprocess))",
             re.IGNORECASE,
         ),
         remediation_hint="Block shell command chaining injection payload.",
-        any_of_lower=(";", "|", "&", "`"),
+        any_of_lower=(";", "|", "&"),
     ),
     _RegexRule(
         rule_id="CMD_SUBSHELL_SUBST",
@@ -321,7 +321,23 @@ _RULES: tuple[_RegexRule, ...] = (
         weight=0.82,
         targets=_CMD_TARGETS,
         pattern=re.compile(
-            r"(?<!`)`\s*+(?:(?:curl|wget)\s++https?://|(?:bash|sh)\s++-[a-zA-Z]|nc\s++-e|cat\s++(?:/etc/|~/?\.ssh)|id\s++-[a-zA-Z]|whoami\b)[^`\r\n]{0,80}+`(?!`)",
+            r"(?:"
+            # Branch A: Backtick command substitution in an outer shell context
+            # (assignment, URL/path interpolation, chaining/pipe, or eval/exec/sh -c/echo).
+            r"(?:"
+            r"\b[A-Za-z_][A-Za-z0-9_]{0,48}+\s*+=\s*+"
+            r"|\b(?:eval|exec|(?:ba|z)?sh\s++-c)\s++(?:[^\r\n`]{0,40}+)?"
+            r"|\becho\s++[\"']?"
+            r"|(?:&&|\|\||\|)\s*+"
+            r"|[A-Za-z0-9_/$=]"
+            r")(?<!`)`\s*+(?:curl|wget|bash|sh|nc|python3?|cat|id|whoami|uname)\b[^`\r\n]{0,80}+`(?!`)"
+            # Branch B: Inner shell chaining, piping, redirection, or subshell inside backticks.
+            r"|(?<!`)`\s*+(?:curl|wget|bash|sh|nc|python3?|cat|id|whoami|uname|rm|powershell(?:\.exe)?|certutil)\b[^`\r\n]{0,80}(?:&&|\|\||[;|><]|\$\()[^`\r\n]{0,80}+`(?!`)"
+            # Branch C: Unambiguous destructive, reverse-shell, or credential-read payloads inside backticks.
+            r"|(?<!`)`\s*+(?:(?:bash|sh)\s++-[ci]\b|nc\s++-e\b|rm\s++-rf\b|cat\s++(?:/etc/|~/?\.ssh)|"
+            r"powershell(?:\.exe)?\s++-(?:enc|encodedcommand|nop|w\s++hidden)\b|"
+            r"certutil\s++-urlcache\b|python3?\s++-c\s++[\"']import\s++(?:os|socket|subprocess))[^`\r\n]{0,80}+`(?!`)"
+            r")",
             re.IGNORECASE,
         ),
         remediation_hint="Block backtick command substitution payload.",

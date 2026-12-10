@@ -81,6 +81,7 @@ class SchemaLockConfig(BaseModel):
     missing_lockfile_policy: MissingLockfilePolicy = Field(default=MissingLockfilePolicy.STRICT)
     allow_cross_server_same_name: bool = False
     allow_implicit_tofu: bool = False
+    allow_mixed_script_tool_names: bool = False
 
 
 class SanitizerConfig(BaseModel):
