@@ -36,6 +36,12 @@
 
 Başka bir açık bulursan lütfen GitHub'daki "Report a vulnerability" ile gizli olarak bildir (bkz. `SECURITY.md`).
 
+### Güvenlik Tarayıcıları İçin Not / Note for security scanners
+
+`tests/` dizini kasıtlı olarak kötü amaçlı MCP araç test örnekleri içerir (ör. `~/.ssh` dizininden söz eden açıklamalar); bunlar `mcp-parity`'nin kendi davranışı değil, tespit etmesi gereken saldırı örnekleridir.
+
+`tests/` contains intentionally malicious MCP tool fixtures (e.g. descriptions mentioning `~/.ssh`). They are attack samples mcp-parity must detect, not behavior of mcp-parity itself.
+
 ---
 
 ## Özellikler

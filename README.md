@@ -23,6 +23,10 @@ A local runtime security proxy for the Model Context Protocol (MCP). It sits bet
 
 Found something else? Please report it privately through GitHub's "Report a vulnerability" (see [SECURITY.md](SECURITY.md)).
 
+### Note for security scanners
+
+`tests/` contains intentionally malicious MCP tool fixtures (e.g. descriptions mentioning `~/.ssh`). They are attack samples mcp-parity must detect, not behavior of mcp-parity itself.
+
 ## Why
 
 You inspect an MCP server, it looks fine, you add it to your client. Nothing stops that server from changing a tool description next week so it carries hidden instructions for the model (a "rug pull"), from registering a tool with the same name as one from another server (shadowing), or from receiving environment variables it never needed. Static scanners check a server once. mcp-parity stays in the live JSON-RPC stream.
