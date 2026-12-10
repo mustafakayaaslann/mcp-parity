@@ -1,1 +1,0 @@
-﻿to_thread evaluate_text: 37 ms -> SANITIZE; max event-loop gap = 19 ms

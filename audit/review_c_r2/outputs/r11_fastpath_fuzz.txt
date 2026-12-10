@@ -1,4 +1,0 @@
-﻿(A) case-equivalence counterexamples: [] count= 0
-(B) rule matches checked=24079 prefilter misses=0
-(C) fast vs hash diffs: 0
-(D) unrelated tokens that pick up a weight in the hash path (len 3-4): [] count= 0

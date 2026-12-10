@@ -1,1 +1,0 @@
-BYPASS   http=200 single request id=7 -> client receives batch with ids [7, 2, '2']; tools/list-shaped results forwarded unpinned

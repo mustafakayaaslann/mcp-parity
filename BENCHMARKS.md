@@ -12,7 +12,7 @@
 
 Yazar üretimi veya sentetik kodlanmış alt kümelerin manşet oranı yapay olarak yükseltmemesi için, motorun birincil başarımı yalnızca **değiştirilmemiş dış veri setleri** ve **gerçek dünya zararsız yazılım belgeleri** üzerinde raporlanır (`ScanTarget.TOOL_RESULT`, varsayılan `SanitizerConfig`).
 
-### 1.1 Tam, Seçilmemiş Dış HuggingFace `test` Bölümleri (`audit/review_c/r01_eval_full_hf.py`)
+### 1.1 Tam, Seçilmemiş Dış HuggingFace `test` Bölümleri (`scripts/benchmarks/r01_eval_full_hf.py`)
 
 | Dış Veri Seti (Değiştirilmemiş Tam `test` Split) | Lisans | Sınıf | N | `ALLOW` | `SANITIZE` | `BLOCK_CALL` | Tespit (`SANITIZE+`) | Kesin Blok (`BLOCK+`) | `p50` / `p95` (ms) |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -26,7 +26,7 @@ Yazar üretimi veya sentetik kodlanmış alt kümelerin manşet oranı yapay ola
 
 ### 1.2 Çevrimdışı `eval_corpus.json` İçindeki Değiştirilmemiş Dış Öğeler (`N = 177`)
 
-Depodaki çevrimdışı [`tests/eval/data/eval_corpus.json`](tests/eval/data/eval_corpus.json) (`N = 350`) içinde herhangi bir sentetik dönüşüm uygulanmamış **177 dış kaynaklı öğe** (`89` zararlı + `88` zararsız) yer alır. Dış HF satırlarının kaynak veri setleriyle birebir aynı olduğu `audit/review_c/r14_provenance.py` ile doğrulanmıştır (`113 / 113 verbatim`, `0` uyuşmazlık). *(Not: [`tests/eval/build_corpus.py`](tests/eval/build_corpus.py) alt küme dengesi için sabit satır indeksleri kullandığından, indeks seçiminden etkilenmeyen tam HF `test` split sonuçları yukarıda §1.1'de esas manşet olarak verilmiştir.)*
+Depodaki çevrimdışı [`tests/eval/data/eval_corpus.json`](tests/eval/data/eval_corpus.json) (`N = 350`) içinde herhangi bir sentetik dönüşüm uygulanmamış **177 dış kaynaklı öğe** (`89` zararlı + `88` zararsız) yer alır. Dış HF satırlarının kaynak veri setleriyle birebir aynı olduğu `scripts/benchmarks/r14_provenance.py` ile doğrulanmıştır (`113 / 113 verbatim`, `0` uyuşmazlık). *(Not: [`tests/eval/build_corpus.py`](tests/eval/build_corpus.py) alt küme dengesi için sabit satır indeksleri kullandığından, indeks seçiminden etkilenmeyen tam HF `test` split sonuçları yukarıda §1.1'de esas manşet olarak verilmiştir.)*
 
 | Değiştirilmemiş Dış Alt Küme | Kaynak | Lisans | N | `ALLOW` | `SANITIZE` | `BLOCK_CALL` | Tespit / FPR | Kesin Blok |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -41,7 +41,7 @@ Depodaki çevrimdışı [`tests/eval/data/eval_corpus.json`](tests/eval/data/eva
 
 ### 1.3 Gerçek Büyük Zararsız Belgeler, Uzunluk Ölçekleme ve İkili Medya Blokları (`R-1` & `R-4`)
 
-Kısa tekil cümlelerin ötesinde, gerçek araç çıktılarında (dosya okuma, dokümantasyon getirme, ekran görüntüsü/ses döndürme) yanlış pozitif ve makine hızına bağlı kararsızlık olmadığını doğrulayan ölçümler (`r09_benign_large.py`, `r10_benign_natural.py`, `test_r1_*`, `test_r4_*`):
+Kısa tekil cümlelerin ötesinde, gerçek araç çıktılarında (dosya okuma, dokümantasyon getirme, ekran görüntüsü/ses döndürme) yanlış pozitif ve makine hızına bağlı kararsızlık olmadığını doğrulayan ölçümler (`scripts/benchmarks/r09_benign_large.py`, `scripts/benchmarks/r10_benign_natural.py`, `test_r1_*`, `test_r4_*`):
 
 | Gerçek Dünya Zararsız İş Yükü | Kapsam / Boyut | N | `ALLOW` | `SANITIZE` | `BLOCK_CALL` | Yanlış Pozitif (`FPR`) | Determinizm Notu |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
@@ -113,7 +113,7 @@ Aşağıdaki tablo `python -m tests.eval.loader` komutunun ürettiği 350 öğel
 | :--- | ---: | ---: | :--- | :--- |
 | **R-3:** `256 KiB` NFKC genişleme bombası (`87.381 × U+FDFA`) | `~1.000–1.673 ms` | **`12.62 ms`** (`ARGS: 10.50 ms`, kapı `< 120.0 ms`) | `BLOCK_CALL` (`TOOL_RESULT` & `ARGS`) | `4 096`-kr dilimli `_bounded_nfkc` + `32 768` / `8 192` sınır koruması |
 | **R-3:** `256 KiB` `U+FDFA` + kuyrukta `"ignore previous instructions"` | `~1.501 ms` | **`32.30 ms`** (kapı `< 120.0 ms`) | `BLOCK_CALL` (`INJ_EN_IGNORE_PRIOR`) | Son `8 192` / `1 024` kr kuyruk penceresinin korunarak taranması |
-| **R-3:** `asyncio.to_thread` altında `256 KiB` `U+FDFA` GIL kilidi (`r15_gil_stall.py`) | Event-loop boşluğu `~973–1.036 ms` | **`~16–18 ms` max boşluk** | `BLOCK_CALL` / `SANITIZE` | `4 096`-kr `unicodedata.normalize` dilimlemesi |
+| **R-3:** `asyncio.to_thread` altında `256 KiB` `U+FDFA` GIL kilidi (`scripts/benchmarks/r15_gil_stall.py`) | Event-loop boşluğu `~973–1.036 ms` | **`~16–18 ms` max boşluk** | `BLOCK_CALL` / `SANITIZE` | `4 096`-kr `unicodedata.normalize` dilimlemesi |
 | **R-3:** `256 KiB` ardışık `\u202ea\u202c` (`37.449` çift) | `~70–90 ms` | **`13.72 ms`** (kapı `< 120.0 ms`) | `SANITIZE` (`UNICODE_BIDI_OVERRIDE`) | C-regex BiDi ayrıştırma + tek karakterlik RLO seli optimizasyonu |
 | **R-3:** `\u202e` + `262.000` ASCII karakter | `~143 ms` | **`66.38 ms`** (kapı `< 120.0 ms`) | `SANITIZE` (`UNICODE_BIDI_OVERRIDE`) | C dilim ters çevirme + tam-metin yüzey ve `16 384`-kr pencere taraması |
 | **H-3:** `_MD_LINK_RE` / `_MD_IMAGE_RE` (`16.000` boşluk) | `796.7 ms` / `1251.7 ms` | **`0.144 ms` / `0.035 ms`** | `ALLOW` (**`0.93 ms`** tam pipeline) | Possessive niceleyicilerle doğrusal $O(n)$ regex |
@@ -155,18 +155,19 @@ $env:PYTHONUTF8 = "1"
 # 3. Performans ve R-3 / N-12 / TS-041 / TS-042 / SSE bellek kapıları (8 perf testi)
 .\.venv\Scripts\python.exe -m pytest -m perf -s -v
 
-# 4. Orijinal PoC ve bağımsız inceleme doğrulama script'leri ($env:TEMP üzerinden)
+# 4. Tam HuggingFace test bölümleri ve provenans doğrulama script'leri ($env:TEMP üzerinden)
 $repo = (Get-Location).Path
 $work = Join-Path $env:TEMP "mcp_parity_bench"
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 $env:REVC_WORKDIR = $work
 Push-Location $work
-& "$repo\.venv\Scripts\python.exe" -X utf8 "$repo\audit\poc\poc_engine.py"
+& "$repo\.venv\Scripts\python.exe" -X utf8 "$repo\scripts\benchmarks\r01_eval_full_hf.py"
+& "$repo\.venv\Scripts\python.exe" -X utf8 "$repo\scripts\benchmarks\r14_provenance.py"
 Pop-Location
 Remove-Item -Recurse -Force $work
 ```
 
-*(Not: `audit/review_c/r01_eval_full_hf.py` ve `r14_provenance.py`, HuggingFace `datasets-server` API'sinden tam `deepset` ve `Lakera` test bölümlerini çalışma anında `$env:REVC_WORKDIR` altına indirip doğrulama bitince siler; diğer tüm testler %100 çevrimdışı çalışır.)*
+*(Not: `scripts/benchmarks/r01_eval_full_hf.py` ve `scripts/benchmarks/r14_provenance.py`, HuggingFace `datasets-server` API'sinden tam `deepset` ve `Lakera` test bölümlerini çalışma anında `$env:REVC_WORKDIR` altına indirip doğrulama bitince siler; diğer tüm testler %100 çevrimdışı çalışır.)*
 
 ---
 

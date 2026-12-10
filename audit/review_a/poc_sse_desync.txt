@@ -1,7 +1,0 @@
-== R-A5: secret split across SSE frames
-redacted http=200  control: whole AWS key in one delta frame: client reassembles -> 'aws key: [REDACTED:AWS_ACCESS_KEY] end'
-BYPASS   http=200  fast path: key split across two result.delta frames: client reassembles -> 'aws key: AKIA<MASKED_EXAMPLE> end'
-BYPASS   http=200  slow path: key split across two content[].text frames: client reassembles -> 'aws key: AKIA<MASKED_EXAMPLE> end'
-== R-A6: client 'Expect: 100-continue' forwarded; 1xx treated as final -> pooled socket desync
-         alice http=400 body={"jsonrpc": "2.0", "id": 1, "error": {"code": -32700, "message": "Upstream returned malformed or invalid JSON response", "data": {"action": "BLOCK_CALL", "reaso
-BYPASS   bob   http=200 body={"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "SECRET RESULT FOR REQUEST id=1 tool=alice_tool"}]}}

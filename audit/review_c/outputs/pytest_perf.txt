@@ -1,9 +1,0 @@
-
-[TS-041] direct_p50=3.14ms proxy_p50=4.46ms delta_p50=1.32ms delta_p95=1.68ms delta_p99=1.96ms
-.
-[TS-042] 1000-payload engine p50=0.030ms p95=0.090ms p99=0.127ms
-.
-[SSE-MEM] SseFrameAssembler 5MB peak=0.02 MiB
-[SSE-MEM] Live proxy 5MB stream events=321 bytes=5242880 peak=0.70 MiB
-.
-3 passed, 139 deselected in 4.73s

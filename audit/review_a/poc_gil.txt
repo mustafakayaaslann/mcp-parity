@@ -1,1 +1,0 @@
-scan=1.72s verdict=ALLOW heartbeat ticks=3 max_gap=1693 ms
