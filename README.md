@@ -17,7 +17,8 @@ A local runtime security proxy for the Model Context Protocol (MCP). It sits bet
 - If the optional ONNX classifier is enabled but cannot be loaded, it may be skipped silently.
 - Some background audit anchor write errors may not mark the log as degraded.
 - `requestState` binding for multi-round-trip requests is enforced on the HTTP proxy, not on the stdio wrapper.
-- The text scanner is best-effort. It misses paraphrased prompt injections and anything outside English and Turkish (numbers below).
+- The text scanner is best-effort. It misses paraphrased prompt injections (`b2`), plain-prose description steering (`c2b`), and anything outside English and Turkish (numbers below).
+- Code-only server rug-pulls that alter backend behavior without changing `tools/list` schemas or wire responses (`a2`) are outside protocol-boundary visibility.
 - Live detection of a same-size external edit to the audit log can miss the change on Windows when the edit lands within the filesystem's timestamp resolution. `mcp-parity audit --verify-chain` still detects it because every entry is HMAC-chained.
 
 Found something else? Please report it privately through GitHub's "Report a vulnerability" (see [SECURITY.md](SECURITY.md)).
@@ -111,8 +112,7 @@ See `mcp-parity <command> --help` and [mcp-parity.example.toml](mcp-parity.examp
 - **In scope:** a malicious or compromised MCP server, poisoned tool output, schema changes after pinning, cross-server name collisions, secret exfiltration through tool traffic, and network attackers against the HTTP proxy.
 - **Out of scope:** an attacker running as the same OS user. Such a process can read the local key file, edit the client config, or roll back state. Use operator keys from the environment and ship audit logs to an external system if this matters to you.
 - **Without inbound auth** (`require_inbound_auth = false`) the HTTP proxy assumes a single local user. Do not expose it on a shared network.
-- An MCP server runs with your user's permissions. mcp-parity controls what passes through the protocol; it is not a sandbox for what the server does on your disk or network.
-- Known false positive: inline backtick examples in tool output, such as `` `curl https://...` ``, are blocked on purpose.
+- An MCP server runs with your user's permissions. mcp-parity controls what passes through the protocol (including blocking standalone UTS #39 mixed-script tool names by default, configurable via `[schema_lock] allow_mixed_script_tool_names`); it is not a sandbox for what the server does on your disk or network, so code-only rug-pulls with unchanged schemas (`a2`) and plain-prose poisoning without trigger syntax (`b2`/`c2b`) remain out of reach.
 
 ## How this was built
 
