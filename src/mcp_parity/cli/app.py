@@ -18,7 +18,7 @@ import sys
 import threading
 import urllib.parse
 import warnings
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,6 +77,7 @@ from mcp_parity.schema_lock.manager import (
     DriftItem,
     SchemaLockManager,
     _confusable_skeleton,
+    detect_mixed_script_or_confusable_tool_name,
     format_pin_command_hint,
     sha256_jcs,
 )
@@ -2959,6 +2960,17 @@ def cmd_wrap(
     _warn_and_audit_dangerous_env(cfg, audit=audit, server_id=server_id, transport="stdio")
     # --- [E] bitiş ---
 
+    if (
+        loaded_doc is not None
+        and server_id in loaded_doc.servers
+        and not cfg.schema_lock.allow_mixed_script_tool_names
+        and cfg.schema_lock.pin_mode != PinMode.AUDIT
+        and not telemetry.console.quiet
+    ):
+        flagged_doc_tools = _find_doc_mixed_script_tools(loaded_doc, server_id=server_id)
+        if flagged_doc_tools:
+            _print_mixed_script_remediation(telemetry, flagged_doc_tools, warning_only=True)
+
     if needs_explicit_pin and not telemetry.console.quiet:
         telemetry.console.print(
             f"[yellow]Setup required: server '{server_id}' is not pinned in "
@@ -3230,6 +3242,17 @@ def cmd_proxy(
     # --- [E] başlangıç ---
     _warn_and_audit_dangerous_env(cfg, audit=audit, server_id=server_id, transport="http")
     # --- [E] bitiş ---
+
+    if (
+        loaded_doc is not None
+        and server_id in loaded_doc.servers
+        and not cfg.schema_lock.allow_mixed_script_tool_names
+        and cfg.schema_lock.pin_mode != PinMode.AUDIT
+        and not telemetry.console.quiet
+    ):
+        flagged_doc_tools = _find_doc_mixed_script_tools(loaded_doc, server_id=server_id)
+        if flagged_doc_tools:
+            _print_mixed_script_remediation(telemetry, flagged_doc_tools, warning_only=True)
 
     if needs_explicit_pin and not telemetry.console.quiet:
         telemetry.console.print(
@@ -3578,6 +3601,55 @@ def _scan_fetched_catalogs_or_exit(
             raise typer.Exit(code=3)
 
 
+def _find_doc_mixed_script_tools(
+    doc: Any,
+    *,
+    server_id: str | None = None,
+) -> list[tuple[str, str, str]]:
+    """Return (server_id, tool_name, reason) for mixed-script/confusable tools in a lockfile."""
+    if doc is None or not getattr(doc, "servers", None):
+        return []
+    target_sids = [server_id] if (server_id is not None and server_id in doc.servers) else list(doc.servers.keys())
+    found: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for sid in target_sids:
+        entry = doc.servers.get(sid)
+        if entry is None:
+            continue
+        names: list[str] = list((getattr(entry, "tools", None) or {}).keys())
+        for era_pin in (getattr(entry, "protocol_variants", None) or {}).values():
+            names.extend((getattr(era_pin, "tools", None) or {}).keys())
+            names.extend((getattr(era_pin, "optional_tools", None) or {}).keys())
+        for tname in names:
+            if (sid, tname) in seen:
+                continue
+            reason = detect_mixed_script_or_confusable_tool_name(tname)
+            if reason is not None:
+                seen.add((sid, tname))
+                found.append((sid, tname, reason))
+    return found
+
+
+def _print_mixed_script_remediation(
+    telemetry: RichTelemetrySink,
+    items: Sequence[tuple[str, str, str]],
+    *,
+    warning_only: bool = False,
+) -> None:
+    color = "yellow" if warning_only else "red"
+    detail = "; ".join(f"{sid}:{tname!r} ({reason})" for sid, tname, reason in items)
+    prefix = (
+        "Mixed-script or confusable pinned tool name(s) will be rejected at runtime"
+        if warning_only
+        else "Mixed-script or confusable tool name(s) rejected"
+    )
+    msg = (
+        f"{prefix}: {detail}. "
+        "Remove or rename the tool(s), or set [schema_lock] allow_mixed_script_tool_names = true in your config to allow."
+    )
+    telemetry.console.print(f"[{color}]{escape_rich_markup(msg)}[/{color}]")
+
+
 def _verify_catalogs_or_exit(
     manager: SchemaLockManager,
     *,
@@ -3607,6 +3679,13 @@ def _verify_catalogs_or_exit(
             rep = fn(server_id, target, payload, **extra_kw)
             if not rep.verified:
                 telemetry.render_schema_drift_diff(server_id, list(rep.drift_items))
+                mixed_items = [
+                    (server_id, d.name, detect_mixed_script_or_confusable_tool_name(d.name) or "mixed-script identifier")
+                    for d in rep.drift_items
+                    if d.field == "mixed_script_name"
+                ]
+                if mixed_items:
+                    _print_mixed_script_remediation(telemetry, mixed_items)
                 raise typer.Exit(code=2)
     except SchemaDriftError as exc:
         telemetry.console.print(f"[red]Schema lock error: {_redact_url_for_display(exc.message)}[/red]")
@@ -3637,6 +3716,13 @@ def _pin_variants_or_exit(
         )
         if not rep.verified:
             telemetry.render_schema_drift_diff(server_id, list(rep.drift_items))
+            mixed_items = [
+                (server_id, d.name, detect_mixed_script_or_confusable_tool_name(d.name) or "mixed-script identifier")
+                for d in rep.drift_items
+                if d.field == "mixed_script_name"
+            ]
+            if mixed_items:
+                _print_mixed_script_remediation(telemetry, mixed_items)
             raise typer.Exit(code=2)
     except SchemaDriftError as exc:
         telemetry.console.print(f"[red]Schema lock error: {_redact_url_for_display(exc.message)}[/red]")
@@ -3982,6 +4068,12 @@ def cmd_verify(
                 f"[red]Signed lockfile '{cfg.schema_lock.lockfile_path}' contains no pinned servers.[/red]"
             )
             raise typer.Exit(code=1)
+        if not cfg.schema_lock.allow_mixed_script_tool_names and cfg.schema_lock.pin_mode != PinMode.AUDIT:
+            scope_sid = None if (server_id == "default" and "default" not in doc.servers) else server_id
+            flagged = _find_doc_mixed_script_tools(doc, server_id=scope_sid)
+            if flagged:
+                _print_mixed_script_remediation(telemetry, flagged)
+                raise typer.Exit(code=2)
         telemetry.console.print(
             f"[green]Verified signed lockfile '{cfg.schema_lock.lockfile_path}' "
             f"(generation={doc.generation}, servers={len(doc.servers)}).[/green]"
@@ -5209,6 +5301,37 @@ def _pin_config_guard_targets_or_exit(
         fetched_by_target.append(
             (target_info, discover_res, tools_res, resources_res, prompts_res, distinct_variants, fetched_opt_tools)
         )
+
+    # Check standalone mixed-script/confusable tool names across all targets before writing any lockfile
+    if not cfg.schema_lock.allow_mixed_script_tool_names:
+        for ti, names_i in all_target_tools:
+            if ti.already_guarded:
+                continue
+            mixed_drifts: list[DriftItem] = []
+            mixed_items: list[tuple[str, str, str]] = []
+            for ni in names_i:
+                reason = detect_mixed_script_or_confusable_tool_name(ni)
+                if reason is not None:
+                    skel = _confusable_skeleton(ni)
+                    mixed_items.append((ti.server_id, ni, reason))
+                    mixed_drifts.append(
+                        DriftItem(
+                            kind="homoglyph",
+                            name=ni,
+                            field="mixed_script_name",
+                            expected_sha256=sha256_jcs(skel),
+                            actual_sha256=sha256_jcs(ni),
+                            expected_preview=(
+                                f"{skel} ({reason}; set [schema_lock] "
+                                "allow_mixed_script_tool_names = true to allow)"
+                            ),
+                            actual_preview=ni,
+                        )
+                    )
+            if mixed_drifts:
+                telemetry.render_schema_drift_diff(ti.server_id, mixed_drifts)
+                _print_mixed_script_remediation(telemetry, mixed_items)
+                raise typer.Exit(code=2)
 
     # --- [E] başlangıç ---
     # K8 / SL-08: Enforce cross-server shadowing and homoglyph detection across ALL servers in the same client config,

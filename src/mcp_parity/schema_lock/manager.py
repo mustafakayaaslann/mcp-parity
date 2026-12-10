@@ -23,6 +23,7 @@ from mcp_parity.config import MissingLockfilePolicy, PinMode, SchemaLockConfig
 from mcp_parity.errors import PolicyViolationError, SchemaDriftError
 from mcp_parity.protocol.headers import LEGACY_HANDSHAKE_VERSIONS, LEGACY_PROTOCOL_VERSION
 from mcp_parity.schema_lock._filelock import safe_compare_digest
+from mcp_parity.schema_lock._unicode_scripts import unicode_script_extensions
 from mcp_parity.schema_lock.canonical import canonicalize_jcs, sha256_jcs
 from mcp_parity.schema_lock.lockfile import (
     LockfileDocument,
@@ -263,6 +264,61 @@ def _strip_invisible_chars(text: str) -> str:
             continue
         chars.append(ch)
     return "".join(chars)
+
+
+_CONFUSABLE_TECHNICAL_CODEPOINTS = frozenset(
+    {0x017F, 0x0237, 0x212A, 0x212B, 0xA730, 0xA731}
+)
+_CONFUSABLE_PUNCT_CODEPOINTS = frozenset({0x2044, 0x2212, 0x2215})
+_UTS39_NON_LATIN_WRITING_PROFILES: tuple[frozenset[str], ...] = (
+    frozenset({"Han", "Hiragana", "Katakana"}),
+    frozenset({"Han", "Hangul"}),
+    frozenset({"Han", "Bopomofo"}),
+)
+
+
+def detect_mixed_script_or_confusable_tool_name(name: str) -> str | None:
+    """Detect UTS #39 mixed-script or restricted-confusable standalone tool names."""
+    if _strip_invisible_chars(name) != name:
+        return "contains invisible/format characters"
+
+    cleaned = unicodedata.normalize("NFC", name)
+    char_scx_sets: list[frozenset[str]] = []
+
+    for ch in cleaned:
+        cp = ord(ch)
+        if (
+            (0x0250 <= cp <= 0x02AF)
+            or (0x1D00 <= cp <= 0x1DBF)
+            or (cp in _CONFUSABLE_TECHNICAL_CODEPOINTS)
+            or (0x1D400 <= cp <= 0x1D7FF)
+            or (0xFF00 <= cp <= 0xFFEF)
+            or (0x2010 <= cp <= 0x2015)
+            or (cp in _CONFUSABLE_PUNCT_CODEPOINTS)
+        ):
+            return f"contains UTS #39 restricted confusable character U+{cp:04X} ({ch!r})"
+
+        scx = unicode_script_extensions(cp)
+        if "Unknown" in scx:
+            return f"contains unassigned/unknown-script character U+{cp:04X}"
+        if "Common" in scx or "Inherited" in scx:
+            continue
+        char_scx_sets.append(scx)
+
+    if not char_scx_sets:
+        return None
+
+    candidate_profiles = tuple(frozenset({s}) for s in char_scx_sets[0]) + _UTS39_NON_LATIN_WRITING_PROFILES
+    if any(all(bool(scx & profile) for scx in char_scx_sets) for profile in candidate_profiles):
+        return None
+
+    scripts_summary = sorted(
+        {
+            next(iter(scx)) if len(scx) == 1 else "/".join(sorted(scx))
+            for scx in char_scx_sets
+        }
+    )
+    return f"mixed-script identifier ({' + '.join(scripts_summary)})"
 
 
 def _confusable_skeleton(name: str) -> str:
@@ -1186,6 +1242,23 @@ class SchemaLockManager:
                         actual_preview=raw_name,
                     )
                 )
+            if not self._config.allow_mixed_script_tool_names:
+                mixed_reason = detect_mixed_script_or_confusable_tool_name(stripped)
+                if mixed_reason is not None:
+                    items.append(
+                        DriftItem(
+                            kind="homoglyph",
+                            name=raw_name,
+                            field="mixed_script_name",
+                            expected_sha256=sha256_jcs(skeleton),
+                            actual_sha256=sha256_jcs(raw_name),
+                            expected_preview=(
+                                f"{skeleton} ({mixed_reason}; set [schema_lock] "
+                                "allow_mixed_script_tool_names = true to allow)"
+                            ),
+                            actual_preview=raw_name,
+                        )
+                    )
             existing = seen_skeletons.get(skeleton)
             if existing is None:
                 seen_skeletons[skeleton] = raw_name
@@ -2613,6 +2686,21 @@ class SchemaLockManager:
                 )
                 if not rep.verified:
                     drift_summary = [f"{d.kind}:{d.name}:{d.field}" for d in rep.drift_items]
+                    mixed_items = [d for d in rep.drift_items if d.field == "mixed_script_name"]
+                    if mixed_items:
+                        flagged_names = ", ".join(repr(d.name) for d in mixed_items)
+                        raise SchemaDriftError(
+                            f"Mixed-script or confusable tool name(s) {flagged_names} rejected for server '{server_id}'. "
+                            "Remove or rename the tool(s), or set [schema_lock] allow_mixed_script_tool_names = true in your config to allow.",
+                            data={
+                                "action": "KILL_CONNECTION",
+                                "server_id": server_id,
+                                "tool": tool_name,
+                                "reason": "mixed_script_tool_name",
+                                "drift_items": drift_summary,
+                                "config_option": "allow_mixed_script_tool_names",
+                            },
+                        )
                     raise SchemaDriftError(
                         f"Auto-discovery schema verification failed for server '{server_id}'",
                         data={
@@ -2659,6 +2747,30 @@ class SchemaLockManager:
                     },
                 )
 
+        if not self._config.allow_mixed_script_tool_names:
+            mixed_reason = detect_mixed_script_or_confusable_tool_name(tool_name)
+            if mixed_reason is not None:
+                if self._config.pin_mode == PinMode.AUDIT:
+                    warnings.warn(
+                        f"SECURITY WARNING: Tool '{tool_name}' on server '{server_id}' has {mixed_reason}; "
+                        "allowing in audit mode. Set [schema_lock] allow_mixed_script_tool_names = true to permit in strict/tofu mode.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                else:
+                    raise SchemaDriftError(
+                        f"Mixed-script or confusable pinned tool name {tool_name!r} rejected on server '{server_id}' "
+                        f"({mixed_reason}). Remove or rename the tool, or set [schema_lock] allow_mixed_script_tool_names = true in your config to allow it.",
+                        data={
+                            "action": "KILL_CONNECTION",
+                            "reason": "mixed_script_tool_name",
+                            "server_id": server_id,
+                            "tool": tool_name,
+                            "detail": mixed_reason,
+                            "config_option": "allow_mixed_script_tool_names",
+                        },
+                    )
+
         if (
             self._config.pin_mode in (PinMode.TOFU, PinMode.STRICT)
             and self._config.enforce_argument_schema
@@ -2686,5 +2798,6 @@ __all__ = [
     "DriftItem",
     "SchemaLockManager",
     "VerificationReport",
+    "detect_mixed_script_or_confusable_tool_name",
     "format_pin_command_hint",
 ]
