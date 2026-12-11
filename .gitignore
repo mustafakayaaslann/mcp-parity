@@ -14,3 +14,15 @@ revb_*/
 reva_tmp_*/
 revint_*/
 revc_*/
+
+# Real-world experiment runtime artifacts & private triage notes
+experiments/realworld/.venv
+experiments/realworld/.npm
+experiments/realworld/.state
+experiments/realworld/.sandbox
+experiments/realworld/.vm
+experiments/realworld/.scan-*
+experiments/realworld/.playwright-mcp
+experiments/realworld/PRIVATE_disclosure_candidates.md
+*.iso
+

@@ -1,0 +1,95 @@
+#cloud-config
+autoinstall:
+  version: 1
+  apt:
+    fallback: offline-install
+  locale: @@VBOX_INSERT_LOCALE@@
+  keyboard:
+    layout: us
+  shutdown: reboot
+  storage:
+    layout:
+      name: direct
+    swap:
+      size: 0
+@@VBOX_COND_HAS_PROXY@@
+  proxy: @@VBOX_INSERT_PROXY@@
+@@VBOX_COND_END@@
+  packages:
+    - build-essential
+    - linux-headers-generic
+    - perl
+    - make
+    - dkms
+    - bzip2
+    - xz-utils
+    - git
+    - curl
+    - ca-certificates
+    - python3
+    - python3-venv
+    - python3-pip
+  identity:
+    hostname: '@@VBOX_INSERT_HOSTNAME_WITHOUT_DOMAIN@@'
+    username: '@@VBOX_INSERT_USER_LOGIN@@'
+    realname: '@@VBOX_INSERT_USER_FULL_NAME@@'
+    password: '@@VBOX_INSERT_USER_PASSWORD_SHACRYPT512@@'
+  user-data:
+@@VBOX_COND_IS_RTC_USING_UTC@@
+    timezone: Etc/UTC
+@@VBOX_COND_ELSE@@
+    timezone: @@VBOX_INSERT_TIME_ZONE_UX@@
+@@VBOX_COND_END@@
+    ntp:
+      enabled: false
+  late-commands:
+    - curtin in-target --target=/target -- sh -c "printf '%s\n' '@@VBOX_INSERT_USER_LOGIN@@ ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-vboxuser && chmod 0440 /etc/sudoers.d/90-vboxuser"
+    - |
+      sh -c '
+        mkdir -p /mnt/vboxprobe
+        for dev in /dev/sr0 /dev/sr1 /dev/sr2 /dev/sr3; do
+          [ -b "$dev" ] || continue
+          if mount -o ro "$dev" /mnt/vboxprobe 2>/dev/null; then
+            for cand in /mnt/vboxprobe/VBoxLinuxAdditions.run /mnt/vboxprobe/vboxadditions/VBoxLinuxAdditions.run; do
+              if [ -f "$cand" ]; then
+                cp "$cand" /target/root/VBoxLinuxAdditions.run
+                chmod +x /target/root/VBoxLinuxAdditions.run
+                echo "Copied $cand from $dev" >> /target/var/log/vbox-ga-late.log
+              fi
+            done
+            umount /mnt/vboxprobe || true
+          fi
+        done
+        rmdir /mnt/vboxprobe || true
+      '
+    - |
+      cat <<'EOF' > /target/usr/local/sbin/vboxga-firstboot.sh
+      #!/bin/sh
+      if ! pgrep -x VBoxService >/dev/null 2>&1; then
+        if [ -x /root/VBoxLinuxAdditions.run ]; then
+          /root/VBoxLinuxAdditions.run --nox11 >> /var/log/vbox-ga-firstboot.log 2>&1 || true
+          systemctl daemon-reload || true
+          systemctl enable vboxadd-service || true
+          systemctl start vboxadd-service || true
+        fi
+      fi
+      exit 0
+      EOF
+      chmod +x /target/usr/local/sbin/vboxga-firstboot.sh
+    - |
+      cat <<'EOF' > /target/etc/systemd/system/vboxga-firstboot.service
+      [Unit]
+      Description=Install VirtualBox Guest Additions on first boot if needed
+      After=multi-user.target
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/vboxga-firstboot.sh
+      RemainAfterExit=yes
+
+      [Install]
+      WantedBy=multi-user.target
+      EOF
+      mkdir -p /target/etc/systemd/system/multi-user.target.wants
+      ln -sf /etc/systemd/system/vboxga-firstboot.service /target/etc/systemd/system/multi-user.target.wants/vboxga-firstboot.service
+    - curtin in-target --target=/target -- sh -c "if [ -x /root/VBoxLinuxAdditions.run ]; then /root/VBoxLinuxAdditions.run --nox11 >> /var/log/vbox-ga-late.log 2>&1 || true; fi"
