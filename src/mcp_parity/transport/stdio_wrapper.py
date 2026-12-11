@@ -1356,6 +1356,70 @@ class StdioShieldWrapper:
 
         return True
 
+    async def _handle_resources_or_subscriptions_outbound(
+        self,
+        req_id: JsonRpcId,
+        method: str,
+        raw_obj: dict[str, Any],
+        params: dict[str, Any],
+    ) -> bool:
+        """Scan resources/read and subscriptions/listen outbound parameters."""
+        if method == "resources/read":
+            res_uri = params.get("uri")
+            tname = str(res_uri) if isinstance(res_uri, str) else None
+            if res_uri is not None:
+                ok_u, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    res_uri,
+                    target_label="RESOURCE_READ_URI",
+                    tool_name=tname,
+                    escalate_sanitize_to_block=True,
+                )
+                if not ok_u:
+                    return False
+            if "requestState" in params and params["requestState"] is not None:
+                ok_rs, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["requestState"],
+                    target_label="MRTR_REQUEST_STATE",
+                    tool_name=tname,
+                    dlp_only=True,
+                )
+                if not ok_rs:
+                    return False
+            if "inputResponses" in params and params["inputResponses"] is not None:
+                ok_ir, san_ir, mod_ir = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["inputResponses"],
+                    target_label="MRTR_INPUT_RESPONSES",
+                    tool_name=tname,
+                )
+                if not ok_ir:
+                    return False
+                if mod_ir:
+                    if not isinstance(raw_obj.get("params"), dict):
+                        raw_obj["params"] = {}
+                    raw_obj["params"]["inputResponses"] = san_ir
+            return True
+
+        if method == "subscriptions/listen":
+            if "notifications" in params and params["notifications"] is not None:
+                ok_n, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["notifications"],
+                    target_label="SUBSCRIPTIONS_LISTEN",
+                    escalate_sanitize_to_block=True,
+                )
+                if not ok_n:
+                    return False
+            return True
+
+        return True
+
     def _sanitize_tools_catalog_sync(
         self, server_id: str, discovered: dict[str, Any]
     ) -> dict[str, Any]:
@@ -2278,6 +2342,18 @@ class StdioShieldWrapper:
                         self.config.sanitizer.scan_extended_outbound
                         and method in {"prompts/get", "completion/complete"}
                         and not await self._handle_prompts_or_completion_outbound(
+                            req_id, method, raw_obj, params
+                        )
+                    ):
+                        if not self._killed and getattr(self.audit, "audit_degraded", False):
+                            await self._fail_closed_audit_degraded(drain_pending=True)
+                        if self._killed and not getattr(client_reader, "_buffer", None):
+                            break
+                        continue
+                    elif (
+                        self.config.sanitizer.scan_extended_outbound
+                        and method in {"resources/read", "subscriptions/listen"}
+                        and not await self._handle_resources_or_subscriptions_outbound(
                             req_id, method, raw_obj, params
                         )
                     ):

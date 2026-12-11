@@ -5301,6 +5301,92 @@ class StreamableHttpProxy:
                             mutable_obj["params"]["context"] = san_ctx
                             req_modified = True
 
+            elif (
+                self.config.sanitizer.scan_extended_outbound
+                and isinstance(envelope, JsonRpcRequest)
+                and req_method in {"resources/read", "subscriptions/listen"}
+            ):
+                if req_method == "resources/read":
+                    if "requestState" in params and params["requestState"] is not None:
+                        try:
+                            unwrapped = self.auth_guard.unwrap_and_verify_mrtr_state(
+                                self.server_id,
+                                target_name or "resources/read",
+                                str(params["requestState"]),
+                                session_id=f"{spoken_version}:{parsed_headers.mcp_session_id or '__stateless__'}",
+                                principal_key=req_principal_key,
+                            )
+                            if mutable_obj is None:
+                                mutable_obj = envelope.model_dump(exclude_unset=True)
+                            mutable_obj["params"]["requestState"] = unwrapped
+                            req_modified = True
+                        except TokenPassthroughError as exc:
+                            await self._audit(
+                                event_type="AUTH_BLOCK",
+                                action="BLOCK_CALL",
+                                error_code=int(exc.code),
+                                details=exc.data,
+                            )
+                            return _json_error_response(exc, req_id)
+
+                    if "uri" in params and params["uri"] is not None:
+                        _, _, uri_err = await self._scan_http_outbound_field(
+                            params["uri"],
+                            method="resources/read",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="RESOURCE_READ_URI",
+                            escalate_sanitize_to_block=True,
+                        )
+                        if uri_err is not None:
+                            return uri_err
+
+                    if "requestState" in params and params["requestState"] is not None:
+                        rs_val = (
+                            mutable_obj["params"]["requestState"]
+                            if mutable_obj is not None
+                            else params["requestState"]
+                        )
+                        _, _, rrs_err = await self._scan_http_outbound_field(
+                            rs_val,
+                            method="resources/read",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="MRTR_REQUEST_STATE",
+                            dlp_only=True,
+                        )
+                        if rrs_err is not None:
+                            return rrs_err
+
+                    if "inputResponses" in params and params["inputResponses"] is not None:
+                        san_rir, rir_mod, rir_err = await self._scan_http_outbound_field(
+                            params["inputResponses"],
+                            method="resources/read",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="MRTR_INPUT_RESPONSES",
+                        )
+                        if rir_err is not None:
+                            return rir_err
+                        if rir_mod:
+                            if mutable_obj is None:
+                                mutable_obj = envelope.model_dump(exclude_unset=True)
+                            mutable_obj["params"]["inputResponses"] = san_rir
+                            req_modified = True
+
+                elif req_method == "subscriptions/listen":
+                    if "notifications" in params and params["notifications"] is not None:
+                        _, _, sub_err = await self._scan_http_outbound_field(
+                            params["notifications"],
+                            method="subscriptions/listen",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="SUBSCRIPTIONS_LISTEN",
+                            escalate_sanitize_to_block=True,
+                        )
+                        if sub_err is not None:
+                            return sub_err
+
         if self._tripped:
             return _json_error_response(self._halted_error(), req_id)
 

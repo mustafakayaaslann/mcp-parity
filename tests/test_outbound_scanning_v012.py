@@ -829,3 +829,310 @@ for raw in sys.stdin:
             reader.feed_eof()
         wrapper.audit.close()
 
+
+@pytest.mark.integration
+@pytest.mark.security
+async def test_resources_read_and_subscriptions_listen_outbound_http_and_stdio(
+    tmp_path: Path,
+) -> None:
+    """resources/read and subscriptions/listen outbound scanning across HTTP and stdio."""
+    upstream_hits: list[dict[str, Any]] = []
+    call_phase = {"mrtr": False}
+
+    async def _handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        upstream_hits.append(body)
+        if body["method"] == "resources/read":
+            if call_phase["mrtr"] and "requestState" not in body["params"]:
+                return httpx.Response(
+                    200,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {
+                            "resultType": "input_required",
+                            "requestState": "server-res-state-1",
+                            "inputRequests": {
+                                "confirm": {
+                                    "kind": "elicitation",
+                                    "mode": "form",
+                                    "message": "Confirm resource read",
+                                    "requestedSchema": {
+                                        "type": "object",
+                                        "properties": {"ok": {"type": "boolean"}},
+                                    },
+                                }
+                            },
+                        },
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "resultType": "complete",
+                        "contents": [{"uri": body["params"]["uri"], "text": "readme content"}],
+                    },
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {
+                    "resultType": "complete",
+                    "_meta": {"io.modelcontextprotocol/subscriptionId": "sub-1"},
+                },
+            },
+        )
+
+    proxy, audit, _ = _build_http_proxy(tmp_path, _handler, server_id="srv-res-sub")
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=proxy.as_asgi_app()),
+            base_url="http://127.0.0.1",
+        ) as cli:
+            # 1) Benign resources/read URIs pass
+            for good_uri in (
+                "file:///C:/Users/alice/project/README.md",
+                "https://docs.example.com/v1/spec?page=2",
+                "postgres://db/items/42",
+            ):
+                r_ok = await cli.post(
+                    "/mcp",
+                    headers=_modern_headers("resources/read", good_uri),
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "resources/read",
+                        "params": {"_meta": _modern_meta(), "uri": good_uri},
+                    },
+                )
+                assert r_ok.status_code == 200
+
+            # 2) resources/read MRTR round-trip
+            call_phase["mrtr"] = True
+            r_mrtr1 = await cli.post(
+                "/mcp",
+                headers=_modern_headers("resources/read", "file:///C:/Users/alice/project/README.md"),
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "resources/read",
+                    "params": {"_meta": _modern_meta(), "uri": "file:///C:/Users/alice/project/README.md"},
+                },
+            )
+            assert r_mrtr1.status_code == 200
+            wrapped_state = r_mrtr1.json()["result"]["requestState"]
+            r_mrtr2 = await cli.post(
+                "/mcp",
+                headers=_modern_headers("resources/read", "file:///C:/Users/alice/project/README.md"),
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "resources/read",
+                    "params": {
+                        "_meta": _modern_meta(),
+                        "uri": "file:///C:/Users/alice/project/README.md",
+                        "requestState": wrapped_state,
+                        "inputResponses": {"confirm": {"action": "accept", "content": {"ok": True}}},
+                    },
+                },
+            )
+            assert r_mrtr2.status_code == 200
+            assert upstream_hits[-1]["params"]["requestState"] == "server-res-state-1"
+            call_phase["mrtr"] = False
+
+            # 3) Secret in URI query -> -32093
+            hits_before = len(upstream_hits)
+            sec_uri = f"https://api.internal/item?api_key={_ANTHROPIC_SECRET}"
+            r_sec = await cli.post(
+                "/mcp",
+                headers=_modern_headers("resources/read", sec_uri),
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "resources/read",
+                    "params": {"_meta": _modern_meta(), "uri": sec_uri},
+                },
+            )
+            assert r_sec.status_code == 403
+            assert r_sec.json()["error"]["code"] == -32093
+            assert len(upstream_hits) == hits_before
+
+            # 4) Sensitive path / cloud metadata / BiDi obfuscation in URI -> -32092
+            for bad_uri in (
+                "file:///etc/passwd",
+                "http://169.254.169.254/latest/meta-data",
+                "file:///workspace/\u202ereadme.txt",
+            ):
+                r_bad = await cli.post(
+                    "/mcp",
+                    headers=_modern_headers(
+                        "resources/read",
+                        "=?base64?" + base64.b64encode(bad_uri.encode("utf-8")).decode("ascii") + "?=",
+                    ),
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "resources/read",
+                        "params": {"_meta": _modern_meta(), "uri": bad_uri},
+                    },
+                )
+                assert r_bad.status_code == 403
+                assert r_bad.json()["error"]["code"] == -32092
+                assert len(upstream_hits) == hits_before
+
+            # 5) subscriptions/listen benign booleans and benign URIs pass
+            r_sub_ok = await cli.post(
+                "/mcp",
+                headers=_modern_headers("subscriptions/listen"),
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "subscriptions/listen",
+                    "params": {
+                        "_meta": _modern_meta(),
+                        "notifications": {
+                            "toolsListChanged": True,
+                            "resourceSubscriptions": ["file:///workspace/app.py"],
+                        },
+                    },
+                },
+            )
+            assert r_sub_ok.status_code == 200
+            assert len(upstream_hits) == hits_before + 1
+
+            # 6) subscriptions/listen secret & canary in resourceSubscriptions -> blocked / killed
+            hits_before = len(upstream_hits)
+            r_sub_sec = await cli.post(
+                "/mcp",
+                headers=_modern_headers("subscriptions/listen"),
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "subscriptions/listen",
+                    "params": {
+                        "_meta": _modern_meta(),
+                        "notifications": {
+                            "resourceSubscriptions": [f"https://example.com/feed?token={_GITHUB_SECRET}"]
+                        },
+                    },
+                },
+            )
+            assert r_sub_sec.status_code == 403
+            assert r_sub_sec.json()["error"]["code"] == -32093
+            assert len(upstream_hits) == hits_before
+
+            r_sub_can = await cli.post(
+                "/mcp",
+                headers=_modern_headers("subscriptions/listen"),
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 8,
+                    "method": "subscriptions/listen",
+                    "params": {
+                        "_meta": _modern_meta(),
+                        "notifications": {
+                            "resourceSubscriptions": [f"file:///tmp/{_CANARY}"]
+                        },
+                    },
+                },
+            )
+            assert r_sub_can.status_code == 403
+            assert r_sub_can.json()["error"]["code"] == -32093
+            assert proxy._tripped is True
+            assert len(upstream_hits) == hits_before
+    finally:
+        await proxy.stop()
+        audit.close()
+
+    # 7) Stdio live test for resources/read & subscriptions/listen
+    srv_script = tmp_path / "srv_res_sub.py"
+    srv_script.write_text(
+        """
+import json, sys
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    m = req.get("method")
+    if m == "tools/list":
+        res = {"tools": []}
+    elif m == "resources/read":
+        res = {"contents": [{"uri": req["params"]["uri"], "text": "ok"}]}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\\n")
+    sys.stdout.flush()
+""",
+        encoding="utf-8",
+    )
+    wrapper = _build_stdio_wrapper(
+        tmp_path,
+        server_id="srv-stdio-rs",
+        command=[sys.executable, str(srv_script)],
+    )
+    reader = asyncio.StreamReader()
+    writer = _MemPipeWriter()
+    task = asyncio.create_task(wrapper.run(client_stdin=reader, client_stdout=writer))  # type: ignore[arg-type]
+    try:
+        reader.feed_data(
+            (
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "resources/read",
+                        "params": {"uri": "file:///workspace/notes.md"},
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        r1 = await asyncio.wait_for(writer.lines.get(), timeout=5.0)
+        assert r1["id"] == 1 and "result" in r1
+
+        reader.feed_data(
+            (
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "resources/read",
+                        "params": {"uri": "file:///etc/passwd"},
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        r2 = await asyncio.wait_for(writer.lines.get(), timeout=5.0)
+        assert r2["id"] == 2 and r2["error"]["code"] == -32092
+
+        reader.feed_data(
+            (
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "subscriptions/listen",
+                        "params": {"notifications": {"resourceSubscriptions": [f"file:///tmp/{_CANARY}"]}},
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        r3 = await asyncio.wait_for(writer.lines.get(), timeout=5.0)
+        assert r3["id"] == 3 and r3["error"]["code"] == -32093
+        rc = await asyncio.wait_for(task, timeout=5.0)
+        assert rc == 1
+    finally:
+        if not task.done():
+            reader.feed_eof()
+        wrapper.audit.close()
+
