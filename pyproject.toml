@@ -17,6 +17,33 @@ dependencies = [
     "rich>=13.7.0",
     "typer>=0.12.3",
 ]
+keywords = [
+    "mcp",
+    "model-context-protocol",
+    "security",
+    "proxy",
+    "schema-pinning",
+    "prompt-injection",
+    "sanitizer",
+    "json-rpc",
+    "ai-security",
+    "runtime-security",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: System Administrators",
+    # Switch to "Operating System :: OS Independent" once v0.2/cross-platform lands and Linux CI is required.
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Internet :: Proxy Servers",
+    "Topic :: Security",
+    "Topic :: Security :: Cryptography",
+]
 
 [project.optional-dependencies]
 ml = ["onnxruntime>=1.19.0"]
@@ -28,22 +55,32 @@ dev = [
     "pytest-cov>=5.0.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/mustafakayaaslann/mcp-parity"
+Source = "https://github.com/mustafakayaaslann/mcp-parity"
+Issues = "https://github.com/mustafakayaaslann/mcp-parity/issues"
+Changelog = "https://github.com/mustafakayaaslann/mcp-parity/blob/main/CHANGELOG.md"
+
 [project.scripts]
 mcp-parity = "mcp_parity.cli.app:main"
 
 [tool.hatch.build.targets.wheel]
+reproducible = true
 packages = ["src/mcp_parity"]
 
 [tool.hatch.build.targets.sdist]
+reproducible = true
 only-include = [
     "src/mcp_parity",
     "pyproject.toml",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "NOTICE",
     "SECURITY.md",
     "CONTRIBUTING.md",
     "BENCHMARKS.md",
+    "docs/RELEASING.md",
     "mcp-parity.example.toml",
 ]
 
