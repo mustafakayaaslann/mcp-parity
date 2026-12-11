@@ -21,6 +21,7 @@ from typing import Any
 
 from rich.markup import escape as escape_rich_markup
 
+from mcp_parity import __version__
 from mcp_parity.config import PinMode, ShieldConfig
 from mcp_parity.engine.models import EngineVerdict, RiskAction, ScanTarget
 from mcp_parity.engine.pipeline import SanitizerPipeline
@@ -1722,7 +1723,7 @@ class StdioShieldWrapper:
                     "io.modelcontextprotocol/clientCapabilities": {},
                     "io.modelcontextprotocol/clientInfo": {
                         "name": "mcp-parity",
-                        "version": "0.1.0",
+                        "version": __version__,
                     },
                 }
             }

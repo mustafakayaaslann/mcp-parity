@@ -20,6 +20,7 @@ from typing import Any
 
 import httpx
 
+from mcp_parity import __version__
 from mcp_parity.auth.ssrf_guard import PinnedResolution, PinningHttpxTransport, SsrfGuard
 from mcp_parity.auth.token_guard import TokenAndAuthGuard
 from mcp_parity.config import PinMode, ShieldConfig
@@ -233,7 +234,7 @@ def _build_modern_meta(protocol_version: str = MODERN_PROTOCOL_VERSION) -> dict[
     return {
         "io.modelcontextprotocol/protocolVersion": protocol_version,
         "io.modelcontextprotocol/clientCapabilities": {},
-        "io.modelcontextprotocol/clientInfo": {"name": "mcp-parity", "version": "0.1.0"},
+        "io.modelcontextprotocol/clientInfo": {"name": "mcp-parity", "version": __version__},
     }
 
 

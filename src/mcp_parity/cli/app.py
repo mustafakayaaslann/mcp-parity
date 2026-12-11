@@ -26,6 +26,8 @@ from typing import Any
 
 import httpx
 import typer
+
+from mcp_parity import __version__
 from rich.console import Console
 from rich.markup import escape as escape_rich_markup
 from rich.table import Table
@@ -683,7 +685,7 @@ def _build_modern_meta(proto_ver: str = MCP_PROTOCOL_VERSION) -> dict[str, Any]:
     return {
         "io.modelcontextprotocol/protocolVersion": proto_ver,
         "io.modelcontextprotocol/clientCapabilities": {},
-        "io.modelcontextprotocol/clientInfo": {"name": "mcp-parity", "version": "0.1.0"},
+        "io.modelcontextprotocol/clientInfo": {"name": "mcp-parity", "version": __version__},
     }
 
 
@@ -979,7 +981,7 @@ async def _fetch_schemas_http(
                         "params": {
                             "protocolVersion": LEGACY_PROTOCOL_VERSION,
                             "capabilities": {},
-                            "clientInfo": {"name": "mcp-parity", "version": "0.1.0"},
+                            "clientInfo": {"name": "mcp-parity", "version": __version__},
                         },
                     },
                 )
@@ -1096,7 +1098,7 @@ async def _fetch_schemas_http(
                             "params": {
                                 "protocolVersion": LEGACY_PROTOCOL_VERSION,
                                 "capabilities": _FULL_LEGACY_PROBE_CAPABILITIES,
-                                "clientInfo": {"name": "mcp-parity", "version": "0.1.0"},
+                                "clientInfo": {"name": "mcp-parity", "version": __version__},
                             },
                         },
                     )
@@ -1287,7 +1289,7 @@ async def _fetch_schemas_stdio(
                         base_params={
                             "protocolVersion": LEGACY_PROTOCOL_VERSION,
                             "capabilities": capabilities if capabilities is not None else {},
-                            "clientInfo": {"name": "mcp-parity", "version": "0.1.0"},
+                            "clientInfo": {"name": "mcp-parity", "version": __version__},
                         },
                     )
                     if init_err or init_res is None:
@@ -2361,7 +2363,7 @@ async def _run_http_stdio_bridge(
                                         else {},
                                         "clientInfo": req_params.get("clientInfo")
                                         if isinstance(req_params.get("clientInfo"), dict)
-                                        else {"name": "mcp-parity", "version": "1.0"},
+                                        else {"name": "mcp-parity", "version": __version__},
                                     },
                                 }
                             )
