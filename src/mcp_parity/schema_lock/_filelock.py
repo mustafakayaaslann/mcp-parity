@@ -17,7 +17,6 @@ import os
 import re
 import secrets
 import sys
-import tempfile
 import threading
 import time
 import warnings
@@ -256,14 +255,21 @@ def atomic_write_bytes(path: Path, payload: bytes, *, sync: bool = True) -> None
     resolved.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=resolved.parent,
-            prefix=f".{resolved.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp_fh:
-            tmp_path = Path(tmp_fh.name)
+        for attempt in range(8):
+            candidate = resolved.parent / f".{resolved.name}.{secrets.token_hex(6)}.tmp"
+            try:
+                tmp_fd = os.open(
+                    str(candidate),
+                    os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0),
+                    0o600,
+                )
+                tmp_path = candidate
+                break
+            except FileExistsError:
+                if attempt == 7:
+                    raise
+        assert tmp_path is not None
+        with os.fdopen(tmp_fd, "wb") as tmp_fh:
             tmp_fh.write(payload)
             tmp_fh.flush()
             if sync:
@@ -293,26 +299,12 @@ def get_state_dir() -> Path:
 
 
 def get_or_create_local_anchor_key(
-    *, fail_closed: bool = False, state_dir: Path | None = None
+    *, fail_closed: bool = True, state_dir: Path | None = None
 ) -> bytes:
     """Return a persistent 32-byte user-scoped HMAC key for local anchor/audit integrity."""
     global _FALLBACK_KEY, _CACHED_ANCHOR_KEY
     resolved_dir = state_dir if state_dir is not None else get_state_dir()
     key_path = resolved_dir / "integrity.key"
-
-    if exclusive_file_lock is _DEFAULT_EXCLUSIVE_FILE_LOCK:
-        with contextlib.suppress(OSError):
-            st = key_path.stat()
-            norm_key_path = normalize_anchor_path(key_path)
-            with _FALLBACK_KEY_LOCK:
-                cached = _CACHED_ANCHOR_KEY
-                if (
-                    cached is not None
-                    and cached[0] == norm_key_path
-                    and cached[1] == st.st_mtime_ns
-                    and cached[2] == st.st_size
-                ):
-                    return cached[3]
 
     try:
         with exclusive_file_lock(key_path):
@@ -326,9 +318,24 @@ def get_or_create_local_anchor_key(
                         raise ValueError("integrity key decoded length != 32 bytes")
                 except (UnicodeDecodeError, ValueError) as exc:
                     raise SchemaDriftError(
-                        f"Corrupt local integrity key file '{key_path}': {exc}",
+                        f"Corrupt local integrity key file '{key_path}': {exc}. "
+                        f"Fix permissions or restore/remove '{key_path}' and re-pin "
+                        f"(or point MCP_PARITY_STATE_DIR to a writable directory), "
+                        f"or set MCP_PARITY_LOCK_KEY (>=32 bytes).",
                         data={"path": str(key_path), "reason": "corrupt_integrity_key"},
                     ) from exc
+                if fail_closed:
+                    probe_path = key_path.parent / f".integrity.probe.{secrets.token_hex(8)}.tmp"
+                    probe_fd = os.open(
+                        str(probe_path),
+                        os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0),
+                        0o600,
+                    )
+                    try:
+                        os.close(probe_fd)
+                    finally:
+                        with contextlib.suppress(OSError):
+                            probe_path.unlink(missing_ok=True)
                 with contextlib.suppress(OSError):
                     st_loaded = key_path.stat()
                     norm_loaded = normalize_anchor_path(key_path)
@@ -359,7 +366,10 @@ def get_or_create_local_anchor_key(
     except (OSError, TimeoutError) as exc:
         if fail_closed:
             raise SchemaDriftError(
-                f"Unable to access or persist local integrity key '{key_path}': {exc}",
+                f"Unable to access or persist local integrity key '{key_path}': {exc}. "
+                f"Fix permissions on '{resolved_dir}' and '{key_path}' "
+                f"(or point MCP_PARITY_STATE_DIR to a writable directory), "
+                f"or set MCP_PARITY_LOCK_KEY (>=32 bytes).",
                 data={"path": str(key_path), "reason": "integrity_key_io_error"},
             ) from exc
         warn_msg = (
@@ -386,7 +396,7 @@ def _compute_subsystem_init_mac(root_key: bytes, subsystem: str) -> str:
 
 
 def record_integrity_subsystem_init(
-    subsystem: str, *, fail_closed: bool = False, state_dir: Path | None = None
+    subsystem: str, *, fail_closed: bool = True, state_dir: Path | None = None
 ) -> None:
     """Persist an authenticated initialization marker for ``subsystem`` inside ``integrity.key``."""
     global _CACHED_ANCHOR_KEY
@@ -429,7 +439,10 @@ def record_integrity_subsystem_init(
     except (OSError, TimeoutError) as exc:
         if fail_closed:
             raise SchemaDriftError(
-                f"Unable to record initialization marker in '{key_path}': {exc}",
+                f"Unable to record initialization marker in '{key_path}': {exc}. "
+                f"Fix permissions on '{resolved_dir}' and '{key_path}' "
+                f"(or point MCP_PARITY_STATE_DIR to a writable directory), "
+                f"or set MCP_PARITY_LOCK_KEY (>=32 bytes).",
                 data={"path": str(key_path), "reason": "integrity_key_io_error"},
             ) from exc
 

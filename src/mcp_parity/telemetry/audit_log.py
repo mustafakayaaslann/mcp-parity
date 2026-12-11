@@ -608,6 +608,8 @@ class AuditLogger:
                 if self._configured_key is None:
                     self._get_effective_key()
                 state_dir = self._refresh_state_dir_cache()
+                if verify_on_init:
+                    self._get_external_anchor_key(state_dir=state_dir)
                 sentinel_p = state_dir / ".audit_registry.init"
                 anchors_p = state_dir / "audit_anchors.json"
                 if sentinel_p.exists():
@@ -956,7 +958,7 @@ class AuditLogger:
             return self._configured_key
         state_dir = self._refresh_state_dir_cache()
         if self._derived_key is None:
-            root_key = get_or_create_local_anchor_key(state_dir=state_dir)
+            root_key = get_or_create_local_anchor_key(fail_closed=True, state_dir=state_dir)
             self._derived_key = derive_domain_key(root_key, _AUDIT_CHAIN_DOMAIN)
             if self._cached_ext_anchor_key is None:
                 self._cached_ext_anchor_key = derive_domain_key(root_key, _AUDIT_ANCHOR_DOMAIN)
@@ -974,7 +976,7 @@ class AuditLogger:
             self._sentinel_verified_dir = None
             self._res.close_wal_fds()
         if self._cached_ext_anchor_key is None:
-            root_key = get_or_create_local_anchor_key(state_dir=target_dir)
+            root_key = get_or_create_local_anchor_key(fail_closed=True, state_dir=target_dir)
             self._cached_ext_anchor_key = derive_domain_key(root_key, _AUDIT_ANCHOR_DOMAIN)
             if self._configured_key is None and self._derived_key is None:
                 self._derived_key = derive_domain_key(root_key, _AUDIT_CHAIN_DOMAIN)
@@ -990,7 +992,10 @@ class AuditLogger:
 
     @staticmethod
     def _external_anchor_key() -> bytes:
-        return derive_domain_key(get_or_create_local_anchor_key(), _AUDIT_ANCHOR_DOMAIN)
+        return derive_domain_key(
+            get_or_create_local_anchor_key(fail_closed=True),
+            _AUDIT_ANCHOR_DOMAIN,
+        )
 
     @staticmethod
     def _compute_sentinel_mac(anchor_key: bytes) -> str:
@@ -1017,45 +1022,57 @@ class AuditLogger:
         payload = (
             json.dumps(head_doc, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
         ).encode("utf-8")
-        if not self._parent_ensured:
-            self._head_path.parent.mkdir(parents=True, exist_ok=True)
-            self._parent_ensured = True
+        try:
+            if not self._parent_ensured:
+                self._head_path.parent.mkdir(parents=True, exist_ok=True)
+                self._parent_ensured = True
 
-        if exclusive_file_lock is _DEFAULT_EXCLUSIVE_FILE_LOCK:
-            hfd = self._res.head_fd
-            if hfd is not None:
-                try:
-                    if os.stat(self._head_path_str).st_ino != os.fstat(hfd).st_ino:
+            if exclusive_file_lock is _DEFAULT_EXCLUSIVE_FILE_LOCK:
+                hfd = self._res.head_fd
+                if hfd is not None:
+                    try:
+                        if os.stat(self._head_path_str).st_ino != os.fstat(hfd).st_ino:
+                            hfd = None
+                    except OSError:
                         hfd = None
-                except OSError:
-                    hfd = None
-            if hfd is None:
-                if self._res.head_fd is not None:
-                    with contextlib.suppress(OSError):
-                        os.close(self._res.head_fd)
-                    self._res.head_fd = None
-                hfd = _open_shared_fd(self._head_path_str)
-                self._res.head_fd = hfd
-            os.lseek(hfd, 0, os.SEEK_SET)
-            view = memoryview(payload)
-            while view:
-                written = os.write(hfd, view)
-                view = view[written:]
-            os.ftruncate(hfd, len(payload))
-            if sync_disk:
-                _fsync_strict(hfd)
-        else:
-            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
-            hfd = os.open(self._head_path_str, flags, 0o600)
-            try:
+                if hfd is None:
+                    if self._res.head_fd is not None:
+                        with contextlib.suppress(OSError):
+                            os.close(self._res.head_fd)
+                        self._res.head_fd = None
+                    hfd = _open_shared_fd(self._head_path_str)
+                    self._res.head_fd = hfd
+                os.lseek(hfd, 0, os.SEEK_SET)
                 view = memoryview(payload)
                 while view:
                     written = os.write(hfd, view)
                     view = view[written:]
+                os.ftruncate(hfd, len(payload))
                 if sync_disk:
                     _fsync_strict(hfd)
-            finally:
-                os.close(hfd)
+            else:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+                hfd = os.open(self._head_path_str, flags, 0o600)
+                try:
+                    view = memoryview(payload)
+                    while view:
+                        written = os.write(hfd, view)
+                        view = view[written:]
+                    if sync_disk:
+                        _fsync_strict(hfd)
+                finally:
+                    os.close(hfd)
+        except OSError as exc:
+            if self._res.head_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(self._res.head_fd)
+                self._res.head_fd = None
+            self._cached_head_bytes = None
+            self._cached_corrupt = True
+            self._mark_degraded(
+                f"Audit persistence failed writing .head sidecar anchor '{self._head_path}': {exc}"
+            )
+            raise
 
         if update_external_anchor:
             self._upsert_external_anchor_locked(
@@ -1068,7 +1085,7 @@ class AuditLogger:
     ) -> None:
         if self._sentinel_verified_dir == state_dir and sentinel_path.exists():
             return
-        record_integrity_subsystem_init("audit", fail_closed=False, state_dir=state_dir)
+        record_integrity_subsystem_init("audit", fail_closed=True, state_dir=state_dir)
         expected_mac = self._compute_sentinel_mac(anchor_key)
         if sentinel_path.exists():
             try:
@@ -1543,68 +1560,93 @@ class AuditLogger:
             return
         anchors_path = state_dir / "audit_anchors.json"
         sentinel_path = state_dir / ".audit_registry.init"
-        with exclusive_file_lock(anchors_path):
-            if self._rotation_epoch != expected_epoch or self._audit_degraded:
-                return
-            if not self.log_path.exists() or not self._head_path.exists():
-                return
-            if snap_log_ino is not None:
-                try:
-                    if os.stat(self._log_path_str).st_ino != snap_log_ino:
-                        return
-                except OSError:
+        try:
+            with exclusive_file_lock(anchors_path):
+                if self._rotation_epoch != expected_epoch or self._audit_degraded:
                     return
-            try:
-                head_obj = json.loads(self._head_path.read_text(encoding="utf-8"))
-            except Exception:
-                return
-            if isinstance(head_obj, dict):
-                cur_head_seq = head_obj.get("seq")
-                cur_head_hash = head_obj.get("head_hash")
-                if isinstance(cur_head_seq, int) and (
-                    cur_head_seq < seq
-                    or (cur_head_seq == seq and cur_head_hash != head_hash)
+                if not self.log_path.exists():
+                    return
+                if snap_log_ino is not None:
+                    try:
+                        if os.stat(self._log_path_str).st_ino != snap_log_ino:
+                            return
+                    except OSError:
+                        return
+                if not self._head_path.exists():
+                    if not self._has_rotate_intent():
+                        self._mark_degraded(
+                            f"Background .head sidecar anchor verification failed: missing '{self._head_path}'"
+                        )
+                    return
+                try:
+                    head_obj = json.loads(self._head_path.read_text(encoding="utf-8"))
+                except Exception as exc:
+                    if (
+                        self._rotation_epoch == expected_epoch
+                        and self.log_path.exists()
+                        and not self._has_rotate_intent()
+                    ):
+                        still_same_log = True
+                        if snap_log_ino is not None:
+                            try:
+                                still_same_log = os.stat(self._log_path_str).st_ino == snap_log_ino
+                            except OSError:
+                                still_same_log = False
+                        if still_same_log:
+                            self._mark_degraded(
+                                f"Background .head sidecar anchor verification failed for '{self._head_path}': {exc}"
+                            )
+                    return
+                if isinstance(head_obj, dict):
+                    cur_head_seq = head_obj.get("seq")
+                    cur_head_hash = head_obj.get("head_hash")
+                    if isinstance(cur_head_seq, int) and (
+                        cur_head_seq < seq
+                        or (cur_head_seq == seq and cur_head_hash != head_hash)
+                    ):
+                        return
+                try:
+                    anchors = self._read_external_anchors_locked(anchors_path, anchor_key)
+                except Exception as exc:
+                    self._cached_anchors_state = None
+                    self._mark_degraded(f"External audit anchor integrity error: {exc}")
+                    return
+
+                wal_path = state_dir / "audit_anchors.wal"
+                wal_has_data = False
+                if wal_path.exists():
+                    with contextlib.suppress(OSError):
+                        wal_has_data = wal_path.stat().st_size > 0
+                existing = anchors.get(resolved_path)
+                if (
+                    not wal_has_data
+                    and isinstance(existing, dict)
+                    and isinstance(existing.get("seq"), int)
+                    and existing["seq"] > seq
                 ):
                     return
-            try:
-                anchors = self._read_external_anchors_locked(anchors_path, anchor_key)
-            except Exception as exc:
-                self._cached_anchors_state = None
-                self._mark_degraded(f"External audit anchor integrity error: {exc}")
-                return
 
-            wal_path = state_dir / "audit_anchors.wal"
-            wal_has_data = False
-            if wal_path.exists():
-                with contextlib.suppress(OSError):
-                    wal_has_data = wal_path.stat().st_size > 0
-            existing = anchors.get(resolved_path)
-            if (
-                not wal_has_data
-                and isinstance(existing, dict)
-                and isinstance(existing.get("seq"), int)
-                and existing["seq"] > seq
-            ):
-                return
+                if not (
+                    isinstance(existing, dict)
+                    and isinstance(existing.get("seq"), int)
+                    and existing["seq"] > seq
+                ):
+                    anchors[resolved_path] = {"seq": seq, "head_hash": head_hash}
 
-            if not (
-                isinstance(existing, dict)
-                and isinstance(existing.get("seq"), int)
-                and existing["seq"] > seq
-            ):
-                anchors[resolved_path] = {"seq": seq, "head_hash": head_hash}
-
-            try:
-                self._compact_wal_and_write_anchors_locked(
-                    state_dir=state_dir,
-                    anchors=anchors,
-                    anchor_key=anchor_key,
-                    anchors_path=anchors_path,
-                    sentinel_path=sentinel_path,
-                    sync=sync,
-                )
-            except Exception as exc:
-                self._cached_anchors_state = None
+                try:
+                    self._compact_wal_and_write_anchors_locked(
+                        state_dir=state_dir,
+                        anchors=anchors,
+                        anchor_key=anchor_key,
+                        anchors_path=anchors_path,
+                        sentinel_path=sentinel_path,
+                        sync=sync,
+                    )
+                except Exception as exc:
+                    self._cached_anchors_state = None
+                    self._mark_degraded(f"External audit anchor integrity error: {exc}")
+        except Exception as exc:
+            if self._rotation_epoch == expected_epoch and not self._audit_degraded:
                 self._mark_degraded(f"External audit anchor integrity error: {exc}")
 
     def _check_external_anchor_locked(
@@ -2181,30 +2223,34 @@ class AuditLogger:
     def _on_bg_flush_timer(
         self, expected_state_dir: Path | None, expected_state_env: str | None
     ) -> None:
-        with self._res.timer_lock:
-            self._res.flush_timer = None
-        if not self.enable_hash_chain or self._audit_degraded or self._cached_corrupt:
-            return
-        if _BACKGROUND_FLUSH_INTERVAL_SEC >= 0.030:
-            now_m = time.monotonic()
-            if (
-                (self._pending_fsync or self._pending_anchor_sync)
-                and (now_m - self._last_write_mono < 0.030)
-                and (self._pending_flush_since_mono > 0.0)
-                and (now_m - self._pending_flush_since_mono < 0.250)
-            ):
-                with self._res.timer_lock:
-                    if self._res.flush_timer is None:
-                        timer = threading.Timer(
-                            0.04,
-                            self._on_bg_flush_timer,
-                            args=(expected_state_dir, expected_state_env),
-                        )
-                        timer.daemon = True
-                        self._res.flush_timer = timer
-                        timer.start()
+        try:
+            with self._res.timer_lock:
+                self._res.flush_timer = None
+            if not self.enable_hash_chain or self._audit_degraded or self._cached_corrupt:
                 return
-        self._run_background_flush(expected_state_dir, expected_state_env)
+            if _BACKGROUND_FLUSH_INTERVAL_SEC >= 0.030:
+                now_m = time.monotonic()
+                if (
+                    (self._pending_fsync or self._pending_anchor_sync)
+                    and (now_m - self._last_write_mono < 0.030)
+                    and (self._pending_flush_since_mono > 0.0)
+                    and (now_m - self._pending_flush_since_mono < 0.250)
+                ):
+                    with self._res.timer_lock:
+                        if self._res.flush_timer is None:
+                            timer = threading.Timer(
+                                0.04,
+                                self._on_bg_flush_timer,
+                                args=(expected_state_dir, expected_state_env),
+                            )
+                            timer.daemon = True
+                            self._res.flush_timer = timer
+                            timer.start()
+                    return
+            self._run_background_flush(expected_state_dir, expected_state_env)
+        except Exception as exc:
+            if not self._audit_degraded:
+                self._mark_degraded(f"Audit background flush timer failed: {exc}")
 
     def _run_background_flush(
         self, expected_state_dir: Path | None, expected_state_env: str | None
@@ -2216,17 +2262,17 @@ class AuditLogger:
         cur_env = os.environ.get("MCP_PARITY_STATE_DIR", "").strip()
         if expected_state_env is not None and cur_env != expected_state_env:
             return
-        if not self.log_path.exists() or not self._head_path.exists():
+        if not self.log_path.exists():
             return
         if expected_state_dir is not None and not expected_state_dir.exists():
             return
-        with contextlib.suppress(Exception):
+        snap_epoch = self._rotation_epoch
+        try:
             with self._flush_lock:
                 need_fsync = False
                 need_anchor = False
                 snap_seq = 0
                 snap_hash = ""
-                snap_epoch = 0
                 snap_log_ino: int | None = None
                 state_dir: Path | None = None
                 resolved_path = ""
@@ -2235,7 +2281,8 @@ class AuditLogger:
                 head_path_str = self._head_path_str
                 use_shared_fsync = exclusive_file_lock is _DEFAULT_EXCLUSIVE_FILE_LOCK
                 with self._thread_lock:
-                    if not self.log_path.exists() or not self._head_path.exists():
+                    had_pending = self._pending_fsync or self._pending_anchor_sync
+                    if not self.log_path.exists():
                         self._pending_fsync = False
                         self._pending_anchor_sync = False
                         self._pending_flush_since_mono = 0.0
@@ -2243,11 +2290,32 @@ class AuditLogger:
                         return
                     try:
                         snap_log_ino = os.stat(log_path_str).st_ino
-                    except OSError:
+                    except FileNotFoundError:
                         self._pending_fsync = False
                         self._pending_anchor_sync = False
                         self._pending_flush_since_mono = 0.0
                         self._res.close_data_fds()
+                        return
+                    except OSError as exc:
+                        self._pending_fsync = False
+                        self._pending_anchor_sync = False
+                        self._pending_flush_since_mono = 0.0
+                        self._res.close_data_fds()
+                        self._mark_degraded(f"Audit background log stat failed: {exc}")
+                        return
+                    if not self._head_path.exists():
+                        self._pending_fsync = False
+                        self._pending_anchor_sync = False
+                        self._pending_flush_since_mono = 0.0
+                        self._res.close_data_fds()
+                        if (
+                            had_pending
+                            and self._rotation_epoch == snap_epoch
+                            and not self._has_rotate_intent()
+                        ):
+                            self._mark_degraded(
+                                f"Audit background flush missing .head sidecar anchor '{self._head_path}'"
+                            )
                         return
                     if self._res.log_fd is not None:
                         try:
@@ -2294,19 +2362,46 @@ class AuditLogger:
 
                 if self._rotation_epoch != snap_epoch:
                     return
-                if need_fsync and use_shared_fsync:
+                if need_fsync:
                     try:
                         if os.stat(log_path_str).st_ino != snap_log_ino:
                             return
-                    except OSError:
+                    except FileNotFoundError:
+                        return
+                    except OSError as exc:
+                        self._mark_degraded(f"Audit background log stat failed: {exc}")
                         return
                     for target_str in (log_path_str, head_path_str):
                         if self._rotation_epoch != snap_epoch:
                             return
                         try:
-                            sfd = _open_shared_fd(target_str, create=False)
-                        except OSError:
-                            continue
+                            if use_shared_fsync:
+                                sfd = _open_shared_fd(target_str, create=False)
+                            else:
+                                sfd = os.open(
+                                    target_str, os.O_RDWR | getattr(os, "O_BINARY", 0)
+                                )
+                        except FileNotFoundError as exc:
+                            if (
+                                self._rotation_epoch != snap_epoch
+                                or not self.log_path.exists()
+                                or self._has_rotate_intent()
+                            ):
+                                return
+                            try:
+                                if os.stat(log_path_str).st_ino != snap_log_ino:
+                                    return
+                            except OSError:
+                                return
+                            self._mark_degraded(
+                                f"Audit background sidecar missing for '{target_str}': {exc}"
+                            )
+                            return
+                        except OSError as exc:
+                            self._mark_degraded(
+                                f"Audit background open failed for '{target_str}': {exc}"
+                            )
+                            return
                         try:
                             _fsync_strict(sfd)
                         except OSError as exc:
@@ -2332,6 +2427,9 @@ class AuditLogger:
                         snap_log_ino=snap_log_ino,
                         sync=True,
                     )
+        except Exception as exc:
+            if self._rotation_epoch == snap_epoch and not self._audit_degraded:
+                self._mark_degraded(f"Audit background anchor flush failed: {exc}")
 
     def flush_anchors(self) -> None:
         """Explicitly fsync pending handles and sync the external user-state audit anchor registry."""
@@ -2624,7 +2722,8 @@ class AuditLogger:
                         defer_initial_anchor=defer_initial_anchor,
                     )
         except Exception as exc:
-            self._mark_degraded(f"Audit persistence failed: {exc}")
+            if not self._audit_degraded:
+                self._mark_degraded(f"Audit persistence failed: {exc}")
             return [
                 AuditWriteResult(
                     ok=False,
@@ -2662,7 +2761,8 @@ class AuditLogger:
                         self._log_events_batch_sync, events, defer_initial_anchor=True
                     )
                 except Exception as exc:
-                    self._mark_degraded(f"Audit persistence failed: {exc}")
+                    if not self._audit_degraded:
+                        self._mark_degraded(f"Audit persistence failed: {exc}")
                     results = [
                         AuditWriteResult(
                             ok=False,
@@ -2677,6 +2777,8 @@ class AuditLogger:
                     if not fut.done():
                         fut.set_result(res)
         except BaseException as exc:
+            if not isinstance(exc, asyncio.CancelledError) and not self._audit_degraded:
+                self._mark_degraded(f"Audit async persistence failed: {exc}")
             pending: list[tuple[AuditEvent, asyncio.Future[AuditWriteResult]]] = []
             with self._async_state_lock:
                 while state.queue:
