@@ -13,6 +13,7 @@ import pytest
 
 from mcp_parity.config import SanitizerConfig
 from mcp_parity.engine.classifier import (
+    OnnxClassifierError,
     OnnxSemanticClassifier,
     TfidfLinearClassifier,
 )
@@ -663,13 +664,12 @@ def test_onnx_classifier_lazy_import_fallback_and_mocked_session(
     assert score_missing == 0.0
     assert timed_out_missing is True
 
-    # Pipeline falls back to fast classifier cleanly if ONNX unavailable
-    pipe_fallback = _make_pipeline(
-        SanitizerConfig(enable_onnx_deep_path=True),
-        deep_classifier=clf_missing,
-    )
-    v_fb = pipe_fallback.evaluate_text(P1_1D_MD_EXFIL, target=ScanTarget.TOOL_RESULT)
-    assert v_fb.action == RiskAction.SANITIZE
+    # Pipeline fails closed at startup if ONNX is enabled and classifier cannot load
+    with pytest.raises(OnnxClassifierError):
+        _make_pipeline(
+            SanitizerConfig(enable_onnx_deep_path=True),
+            deep_classifier=clf_missing,
+        )
 
     # Mock onnxruntime module via sys.modules with float tensor session
     captured_calls: list[dict[str, Any]] = []

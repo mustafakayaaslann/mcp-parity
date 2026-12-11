@@ -396,14 +396,14 @@ def _compute_document_hmac(doc: LockfileDocument, secret_key: str) -> str:
     ).hexdigest()
 
 
-def _get_anchor_hmac_key(*, fail_closed: bool = False) -> bytes:
+def _get_anchor_hmac_key(*, fail_closed: bool = True) -> bytes:
     return derive_domain_key(
         get_or_create_local_anchor_key(fail_closed=fail_closed),
         _LOCK_ANCHOR_DOMAIN,
     )
 
 
-def _get_tool_index_hmac_key(*, fail_closed: bool = False) -> bytes:
+def _get_tool_index_hmac_key(*, fail_closed: bool = True) -> bytes:
     return derive_domain_key(
         get_or_create_local_anchor_key(fail_closed=fail_closed),
         _TOOL_INDEX_DOMAIN,
@@ -897,7 +897,7 @@ class SchemaLockStore:
             atomic_write_bytes(sentinel_path, sentinel_bytes)
             with contextlib.suppress(OSError):
                 os.chmod(sentinel_path, 0o600)
-        record_integrity_subsystem_init("lock", fail_closed=self._require_lock_key)
+        record_integrity_subsystem_init("lock", fail_closed=True)
         return data_bytes
 
     @staticmethod
@@ -912,7 +912,7 @@ class SchemaLockStore:
 
     def _has_anchor_entry(self, resolved_lock_path: str) -> bool:
         anchors_path = self._anchors_registry_path()
-        anchor_key = _get_anchor_hmac_key(fail_closed=self._require_lock_key)
+        anchor_key = _get_anchor_hmac_key(fail_closed=True)
         if not anchors_path.exists():
             if self._verify_registry_sentinel_if_exists(anchor_key):
                 cur_state_dir = anchors_path.parent
@@ -1000,7 +1000,7 @@ class SchemaLockStore:
         if self._initial_path.is_absolute():
             return None
         anchors_path = self._anchors_registry_path()
-        anchor_key = _get_anchor_hmac_key(fail_closed=self._require_lock_key)
+        anchor_key = _get_anchor_hmac_key(fail_closed=True)
         if not anchors_path.exists():
             if self._verify_registry_sentinel_if_exists(anchor_key):
                 raise SchemaDriftError(
@@ -1170,7 +1170,7 @@ class SchemaLockStore:
 
     def _upsert_tool_index_for_doc(self, resolved_lock_path: str, doc: LockfileDocument) -> None:
         index_path = self._tool_index_path()
-        index_key = _get_tool_index_hmac_key(fail_closed=self._require_lock_key)
+        index_key = _get_tool_index_hmac_key(fail_closed=True)
         srv_tools = {
             sid: self._collect_entry_tool_names(entry)
             for sid, entry in sorted(doc.servers.items())
@@ -1195,7 +1195,7 @@ class SchemaLockStore:
         index_path = self._tool_index_path()
         if not index_path.exists():
             return
-        index_key = _get_tool_index_hmac_key(fail_closed=self._require_lock_key)
+        index_key = _get_tool_index_hmac_key(fail_closed=True)
         with self._lock_or_drift(index_path):
             try:
                 index, endpoints, groups = self._read_tool_index_full_locked(index_path, index_key)
@@ -1219,7 +1219,7 @@ class SchemaLockStore:
         if not lock_paths or not group_id:
             return
         index_path = self._tool_index_path()
-        index_key = _get_tool_index_hmac_key(fail_closed=self._require_lock_key)
+        index_key = _get_tool_index_hmac_key(fail_closed=True)
         with self._lock_or_drift(index_path):
             index, endpoints, groups = self._read_tool_index_full_locked(index_path, index_key)
             changed = False
@@ -1240,7 +1240,7 @@ class SchemaLockStore:
         index_path = self._tool_index_path()
         if not index_path.exists():
             return []
-        index_key = _get_tool_index_hmac_key(fail_closed=self._require_lock_key)
+        index_key = _get_tool_index_hmac_key(fail_closed=True)
         self_resolved = self._resolve_path_str()
         norm_self = os.path.normcase(self_resolved)
         self_sibling = self._per_server_sibling_group_key(Path(self_resolved))
@@ -1271,7 +1271,7 @@ class SchemaLockStore:
         index_path = self._tool_index_path()
         if not index_path.exists():
             return []
-        index_key = _get_tool_index_hmac_key(fail_closed=self._require_lock_key)
+        index_key = _get_tool_index_hmac_key(fail_closed=True)
         norm_self = os.path.normcase(self._resolve_path_str())
         with self._lock_or_drift(index_path):
             index, _endpoints = self._read_tool_index_locked(index_path, index_key)
@@ -1289,7 +1289,7 @@ class SchemaLockStore:
         index_path = self._tool_index_path()
         if not index_path.exists():
             return {}
-        index_key = _get_tool_index_hmac_key(fail_closed=self._require_lock_key)
+        index_key = _get_tool_index_hmac_key(fail_closed=True)
         norm_self = os.path.normcase(self._resolve_path_str())
         with self._lock_or_drift(index_path):
             _index, endpoints = self._read_tool_index_locked(index_path, index_key)
@@ -1307,7 +1307,7 @@ class SchemaLockStore:
             self._meta_path.unlink(missing_ok=True)
         anchors_path = self._anchors_registry_path()
         if anchors_path.exists():
-            anchor_key = _get_anchor_hmac_key(fail_closed=self._require_lock_key)
+            anchor_key = _get_anchor_hmac_key(fail_closed=True)
             with self._lock_or_drift(anchors_path):
                 try:
                     anchors = self._read_anchors_registry_locked(anchors_path, anchor_key)
@@ -1459,7 +1459,7 @@ class SchemaLockStore:
             if ci_stateless_keyed:
                 verified_anchor, cur_anchors_bytes = None, None
             else:
-                anchor_key = _get_anchor_hmac_key(fail_closed=self._require_lock_key)
+                anchor_key = _get_anchor_hmac_key(fail_closed=True)
                 verified_anchor, cur_anchors_bytes = self._get_verified_anchor_entry(
                     resolved_path_str, anchor_key
                 )
@@ -1530,12 +1530,12 @@ class SchemaLockStore:
                         },
                     )
         else:
+            anchor_key = _get_anchor_hmac_key(fail_closed=True)
             if not self._meta_path.exists():
                 raise SchemaDriftError(
                     f"Unkeyed lockfile '{self.path}' is missing local integrity anchor (.meta)",
                     data={"path": str(self.path), "reason": "missing_lockfile_anchor"},
                 )
-            anchor_key = _get_anchor_hmac_key(fail_closed=self._require_lock_key)
             verified_meta, meta_bytes = self._read_and_verify_meta(
                 meta_bytes, resolved_path_str, anchor_key
             )
@@ -1734,7 +1734,7 @@ class SchemaLockStore:
         resolved_path_str = self._resolve_path_str()
 
         with self._lock_or_drift(self.path):
-            anchor_key = _get_anchor_hmac_key(fail_closed=self._require_lock_key)
+            anchor_key = _get_anchor_hmac_key(fail_closed=True)
             prev_max_gen = 0
             verified_anchor, _ = self._get_verified_anchor_entry(resolved_path_str, anchor_key)
             if verified_anchor is not None:

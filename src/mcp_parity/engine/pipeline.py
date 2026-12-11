@@ -17,7 +17,11 @@ from urllib.parse import unquote, urlsplit
 
 import mcp_parity.engine.normalizer as _norm_mod
 from mcp_parity.config import SanitizerConfig
-from mcp_parity.engine.classifier import LocalClassifierProtocol
+from mcp_parity.engine.classifier import (
+    LocalClassifierProtocol,
+    OnnxClassifierError,
+    OnnxSemanticClassifier,
+)
 from mcp_parity.engine.models import (
     DetectionFinding,
     EngineVerdict,
@@ -2055,6 +2059,22 @@ class SanitizerPipeline:
         fast_classifier: LocalClassifierProtocol,
         deep_classifier: LocalClassifierProtocol | None = None,
     ) -> None:
+        if config.enable_onnx_deep_path:
+            if deep_classifier is None:
+                if config.onnx_model_path is None or not str(config.onnx_model_path).strip():
+                    raise OnnxClassifierError(
+                        "ONNX deep classifier is enabled (enable_onnx_deep_path = true), but onnx_model_path is missing. "
+                        "Set [sanitizer] onnx_model_path to a valid .onnx file or set enable_onnx_deep_path = false."
+                    )
+                deep_classifier = OnnxSemanticClassifier(config.onnx_model_path, fail_closed=True)
+            elif isinstance(deep_classifier, OnnxSemanticClassifier):
+                deep_classifier.ensure_loaded(fail_closed=True)
+            elif not getattr(deep_classifier, "is_available", True):
+                raise OnnxClassifierError(
+                    f"Deep classifier '{getattr(deep_classifier, 'name', type(deep_classifier).__name__)}' "
+                    "is enabled (enable_onnx_deep_path = true), but is not available."
+                )
+
         self._config = config
         self._normalizer = normalizer
         self._rules = rules
@@ -3969,6 +3989,13 @@ class SanitizerPipeline:
                 continue
 
             if is_list:
+                if isinstance(val, str) and not val:
+                    empty_leaf_count += 1
+                    if empty_leaf_count > _MAX_EMPTY_JSON_NODES:
+                        limit_exceeded = True
+                        break
+                    dst.append(val)
+                    continue
                 child_path = [*path, k_or_idx]
                 k_str = ""
                 key = None

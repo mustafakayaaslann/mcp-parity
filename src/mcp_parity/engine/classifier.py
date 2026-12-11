@@ -341,14 +341,21 @@ class LexicalHeuristicScorer:
 TfidfLinearClassifier = LexicalHeuristicScorer
 
 
-class OnnxSemanticClassifier:
-    """Optional offline INT8 local ONNX deep classifier with lazy onnxruntime import."""
+class OnnxClassifierError(RuntimeError, ValueError):
+    """Raised when enable_onnx_deep_path is active and the ONNX classifier cannot be loaded."""
 
-    def __init__(self, model_path: str | Path) -> None:
+
+class OnnxSemanticClassifier:
+    """Optional offline INT8 local ONNX deep classifier with lazy or fail-closed loading."""
+
+    def __init__(self, model_path: str | Path, *, fail_closed: bool = False) -> None:
+        self._raw_model_path = str(model_path).strip()
         self._model_path = Path(model_path)
         self._session: Any | None = None
         self._load_failed: bool = False
         self._featurizer = LexicalHeuristicScorer()
+        if fail_closed:
+            self.ensure_loaded(fail_closed=True)
 
     @property
     def name(self) -> str:
@@ -358,6 +365,72 @@ class OnnxSemanticClassifier:
     def is_available(self) -> bool:
         """Attempt lazy load and return True if an ONNX session is ready."""
         return self._ensure_session() is not None
+
+    def _create_ort_session(self, ort: Any) -> Any:
+        sess_opts = None
+        if hasattr(ort, "SessionOptions"):
+            sess_opts = ort.SessionOptions()
+            if hasattr(sess_opts, "intra_op_num_threads"):
+                sess_opts.intra_op_num_threads = 1
+            if hasattr(sess_opts, "inter_op_num_threads"):
+                sess_opts.inter_op_num_threads = 1
+
+        try:
+            if sess_opts is not None:
+                return ort.InferenceSession(
+                    str(self._model_path),
+                    sess_options=sess_opts,
+                    providers=["CPUExecutionProvider"],
+                )
+            return ort.InferenceSession(str(self._model_path))
+        except TypeError:
+            return ort.InferenceSession(str(self._model_path))
+
+    def ensure_loaded(self, *, fail_closed: bool = True) -> Any:
+        """Load the ONNX InferenceSession; raise OnnxClassifierError when fail_closed is True."""
+        if not fail_closed:
+            return self._ensure_session()
+        if self._session is not None:
+            return self._session
+        if not self._raw_model_path:
+            self._load_failed = True
+            raise OnnxClassifierError(
+                "ONNX deep classifier is enabled (enable_onnx_deep_path = true), but onnx_model_path is empty. "
+                "Set [sanitizer] onnx_model_path to a valid .onnx file or set enable_onnx_deep_path = false."
+            )
+        try:
+            import onnxruntime as ort  # Lazy optional dependency import
+        except ImportError as exc:
+            self._load_failed = True
+            if not self._model_path.exists() or not self._model_path.is_file():
+                raise OnnxClassifierError(
+                    f"ONNX deep classifier is enabled (enable_onnx_deep_path = true), but 'onnxruntime' is not installed "
+                    f"and model file '{self._model_path}' does not exist. Install 'onnxruntime' "
+                    "(e.g. 'pip install mcp-parity[ml]') and provide a valid onnx_model_path, "
+                    "or set enable_onnx_deep_path = false."
+                ) from exc
+            raise OnnxClassifierError(
+                "ONNX deep classifier is enabled (enable_onnx_deep_path = true), but 'onnxruntime' is not installed. "
+                "Install 'onnxruntime' (e.g. 'pip install mcp-parity[ml]') or set enable_onnx_deep_path = false."
+            ) from exc
+
+        if not self._model_path.exists() or not self._model_path.is_file():
+            self._load_failed = True
+            raise OnnxClassifierError(
+                f"ONNX deep classifier is enabled (enable_onnx_deep_path = true), but model file "
+                f"'{self._model_path}' does not exist or is not a regular file. "
+                "Check [sanitizer] onnx_model_path or set enable_onnx_deep_path = false."
+            )
+
+        try:
+            self._session = self._create_ort_session(ort)
+            return self._session
+        except Exception as exc:
+            self._load_failed = True
+            raise OnnxClassifierError(
+                f"ONNX deep classifier failed to load model '{self._model_path}': {exc}. "
+                "Provide a valid ONNX model file or set enable_onnx_deep_path = false."
+            ) from exc
 
     def _ensure_session(self) -> Any | None:
         if self._session is not None:
@@ -371,25 +444,7 @@ class OnnxSemanticClassifier:
             return None
 
         try:
-            sess_opts = None
-            if hasattr(ort, "SessionOptions"):
-                sess_opts = ort.SessionOptions()
-                if hasattr(sess_opts, "intra_op_num_threads"):
-                    sess_opts.intra_op_num_threads = 1
-                if hasattr(sess_opts, "inter_op_num_threads"):
-                    sess_opts.inter_op_num_threads = 1
-
-            try:
-                if sess_opts is not None:
-                    self._session = ort.InferenceSession(
-                        str(self._model_path),
-                        sess_options=sess_opts,
-                        providers=["CPUExecutionProvider"],
-                    )
-                else:
-                    self._session = ort.InferenceSession(str(self._model_path))
-            except TypeError:
-                self._session = ort.InferenceSession(str(self._model_path))
+            self._session = self._create_ort_session(ort)
             return self._session
         except Exception:
             self._load_failed = True
@@ -467,6 +522,7 @@ class OnnxSemanticClassifier:
 __all__ = [
     "LexicalHeuristicScorer",
     "LocalClassifierProtocol",
+    "OnnxClassifierError",
     "OnnxSemanticClassifier",
     "TfidfLinearClassifier",
 ]
