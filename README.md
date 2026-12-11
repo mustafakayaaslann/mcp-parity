@@ -1,5 +1,7 @@
 # mcp-parity
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/mustafakayaaslann/mcp-parity/badge)](https://scorecard.dev/viewer/?uri=github.com/mustafakayaaslann/mcp-parity)
+
 A local runtime security proxy for the Model Context Protocol (MCP). It sits between your AI client and your MCP servers, pins every server's tool definitions with a cryptographic lockfile, checks the traffic in both directions, and closes the session when something changes that shouldn't.
 
 [Türkçe README](README.tr.md)
