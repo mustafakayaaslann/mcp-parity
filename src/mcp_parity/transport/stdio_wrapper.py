@@ -1420,6 +1420,106 @@ class StdioShieldWrapper:
 
         return True
 
+    async def _handle_catchall_outbound_params(
+        self,
+        req_id: JsonRpcId | None,
+        method: str,
+        raw_obj: dict[str, Any],
+        *,
+        is_notification: bool = False,
+        target_name: str | None = None,
+    ) -> bool:
+        """Scan cursors (DLP-only), URIs, opaque requestState, and remaining outbound params."""
+        raw_params = raw_obj.get("params")
+        label = "NOTIFICATION_PARAMS" if is_notification else "OUTBOUND_PARAMS"
+        if isinstance(raw_params, list):
+            ok_l, san_l, mod_l = await self._scan_stdio_outbound_field(
+                req_id,
+                method,
+                raw_params,
+                target_label=label,
+                tool_name=target_name,
+            )
+            if not ok_l:
+                return False
+            if mod_l:
+                raw_obj["params"] = san_l
+            return True
+        if not isinstance(raw_params, dict):
+            return True
+
+        handled: set[str] = {"_meta"}
+        if not is_notification:
+            method_handled = {
+                "tools/call": {"name", "arguments", "requestState", "inputResponses"},
+                "prompts/get": {"name", "arguments", "requestState", "inputResponses"},
+                "completion/complete": {"ref", "argument", "context"},
+                "resources/read": {"uri", "requestState", "inputResponses"},
+                "subscriptions/listen": {"notifications"},
+            }.get(method)
+            if method_handled:
+                handled.update(method_handled)
+
+        if "cursor" not in handled and "cursor" in raw_params and raw_params["cursor"] is not None:
+            handled.add("cursor")
+            ok_c, _, _ = await self._scan_stdio_outbound_field(
+                req_id,
+                method,
+                raw_params["cursor"],
+                target_label="PAGINATION_CURSOR",
+                tool_name=target_name,
+                dlp_only=True,
+            )
+            if not ok_c:
+                return False
+
+        if (
+            "requestState" not in handled
+            and "requestState" in raw_params
+            and raw_params["requestState"] is not None
+        ):
+            handled.add("requestState")
+            ok_rs, _, _ = await self._scan_stdio_outbound_field(
+                req_id,
+                method,
+                raw_params["requestState"],
+                target_label="MRTR_REQUEST_STATE",
+                tool_name=target_name,
+                dlp_only=True,
+            )
+            if not ok_rs:
+                return False
+
+        if "uri" not in handled and "uri" in raw_params and raw_params["uri"] is not None:
+            handled.add("uri")
+            ok_u, _, _ = await self._scan_stdio_outbound_field(
+                req_id,
+                method,
+                raw_params["uri"],
+                target_label="OUTBOUND_URI",
+                tool_name=target_name,
+                escalate_sanitize_to_block=True,
+            )
+            if not ok_u:
+                return False
+
+        rem = {k: v for k, v in raw_params.items() if k not in handled}
+        if rem:
+            ok_r, san_r, mod_r = await self._scan_stdio_outbound_field(
+                req_id,
+                method,
+                rem,
+                target_label=label,
+                tool_name=target_name,
+            )
+            if not ok_r:
+                return False
+            if mod_r and isinstance(san_r, dict):
+                new_params = {k: v for k, v in raw_params.items() if k in handled}
+                new_params.update(san_r)
+                raw_obj["params"] = new_params
+        return True
+
     def _sanitize_tools_catalog_sync(
         self, server_id: str, discovered: dict[str, Any]
     ) -> dict[str, Any]:
@@ -2363,6 +2463,15 @@ class StdioShieldWrapper:
                             break
                         continue
 
+                    if self.config.sanitizer.scan_extended_outbound and not await self._handle_catchall_outbound_params(
+                        req_id, method, raw_obj, is_notification=False, target_name=target_name
+                    ):
+                        if not self._killed and getattr(self.audit, "audit_degraded", False):
+                            await self._fail_closed_audit_degraded(drain_pending=True)
+                        if self._killed and not getattr(client_reader, "_buffer", None):
+                            break
+                        continue
+
                     if self._killed or self._tripped:
                         halted_err = (
                             make_audit_degraded_error()
@@ -2399,6 +2508,18 @@ class StdioShieldWrapper:
                     # --- [H] başlangıç ---
                     if isinstance(envelope, JsonRpcNotification) and not await self._scan_stdio_params_meta(
                         None, envelope.method, raw_obj
+                    ):
+                        if not self._killed and getattr(self.audit, "audit_degraded", False):
+                            await self._fail_closed_audit_degraded(drain_pending=True)
+                        if self._killed and not getattr(client_reader, "_buffer", None):
+                            break
+                        continue
+                    if (
+                        isinstance(envelope, JsonRpcNotification)
+                        and self.config.sanitizer.scan_extended_outbound
+                        and not await self._handle_catchall_outbound_params(
+                            None, envelope.method, raw_obj, is_notification=True
+                        )
                     ):
                         if not self._killed and getattr(self.audit, "audit_degraded", False):
                             await self._fail_closed_audit_degraded(drain_pending=True)

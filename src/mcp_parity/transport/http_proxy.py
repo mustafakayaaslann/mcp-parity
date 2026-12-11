@@ -4012,6 +4012,101 @@ class StreamableHttpProxy:
 
         return payload, False, None
 
+    async def _scan_http_catchall_params(
+        self,
+        raw_params: Any,
+        *,
+        method: str,
+        target_name: str | None,
+        req_id: JsonRpcId | None,
+        is_notification: bool = False,
+    ) -> tuple[Any, bool, _BufferedHttpResponse | None]:
+        """Scan cursors (DLP-only), URIs, opaque requestState, and remaining outbound HTTP params."""
+        label = "NOTIFICATION_PARAMS" if is_notification else "OUTBOUND_PARAMS"
+        if isinstance(raw_params, list):
+            return await self._scan_http_outbound_field(
+                raw_params,
+                method=method,
+                target_name=target_name,
+                req_id=req_id,
+                target_label=label,
+            )
+        if not isinstance(raw_params, dict):
+            return raw_params, False, None
+
+        handled: set[str] = {"_meta"}
+        if not is_notification:
+            method_handled = {
+                "tools/call": {"name", "arguments", "requestState", "inputResponses"},
+                "prompts/get": {"name", "arguments", "requestState", "inputResponses"},
+                "completion/complete": {"ref", "argument", "context"},
+                "resources/read": {"uri", "requestState", "inputResponses"},
+                "subscriptions/listen": {"notifications"},
+            }.get(method)
+            if method_handled:
+                handled.update(method_handled)
+
+        if "cursor" not in handled and "cursor" in raw_params and raw_params["cursor"] is not None:
+            handled.add("cursor")
+            _, _, cur_err = await self._scan_http_outbound_field(
+                raw_params["cursor"],
+                method=method,
+                target_name=target_name,
+                req_id=req_id,
+                target_label="PAGINATION_CURSOR",
+                dlp_only=True,
+            )
+            if cur_err is not None:
+                return raw_params, False, cur_err
+
+        if (
+            "requestState" not in handled
+            and "requestState" in raw_params
+            and raw_params["requestState"] is not None
+        ):
+            handled.add("requestState")
+            _, _, rs_err = await self._scan_http_outbound_field(
+                raw_params["requestState"],
+                method=method,
+                target_name=target_name,
+                req_id=req_id,
+                target_label="MRTR_REQUEST_STATE",
+                dlp_only=True,
+            )
+            if rs_err is not None:
+                return raw_params, False, rs_err
+
+        if "uri" not in handled and "uri" in raw_params and raw_params["uri"] is not None:
+            handled.add("uri")
+            _, _, uri_err = await self._scan_http_outbound_field(
+                raw_params["uri"],
+                method=method,
+                target_name=target_name,
+                req_id=req_id,
+                target_label="OUTBOUND_URI",
+                escalate_sanitize_to_block=True,
+            )
+            if uri_err is not None:
+                return raw_params, False, uri_err
+
+        rem = {k: v for k, v in raw_params.items() if k not in handled}
+        if rem:
+            san_r, mod_r, rem_err = await self._scan_http_outbound_field(
+                rem,
+                method=method,
+                target_name=target_name,
+                req_id=req_id,
+                target_label=label,
+            )
+            if rem_err is not None:
+                return raw_params, False, rem_err
+            if mod_r and isinstance(san_r, dict):
+                new_params = {k: v for k, v in raw_params.items() if k in handled}
+                new_params.update(san_r)
+                return new_params, True, None
+
+        return raw_params, False, None
+
     async def _scan_delete_response_body(self, del_bytes: bytes) -> _BufferedHttpResponse | None:
         if not del_bytes:
             return None
@@ -5105,6 +5200,26 @@ class StreamableHttpProxy:
                         mutable_obj["params"]["inputResponses"] = san_ir
                         req_modified = True
 
+                cur_params = (
+                    mutable_obj["params"]
+                    if mutable_obj is not None and "params" in mutable_obj
+                    else raw_params
+                )
+                san_cp, cp_mod, cp_err = await self._scan_http_catchall_params(
+                    cur_params,
+                    method="tools/call",
+                    target_name=tool_name,
+                    req_id=req_id,
+                    is_notification=False,
+                )
+                if cp_err is not None:
+                    return cp_err
+                if cp_mod:
+                    if mutable_obj is None:
+                        mutable_obj = envelope.model_dump(exclude_unset=True)
+                    mutable_obj["params"] = san_cp
+                    req_modified = True
+
             if needs_reverify:
                 ok, probe_err = await self._run_http_reverify_probe(
                     raw_headers,
@@ -5386,6 +5501,27 @@ class StreamableHttpProxy:
                         )
                         if sub_err is not None:
                             return sub_err
+
+            if self.config.sanitizer.scan_extended_outbound and req_method is not None:
+                cur_params = (
+                    mutable_obj["params"]
+                    if mutable_obj is not None and "params" in mutable_obj
+                    else raw_params
+                )
+                san_cp, cp_mod, cp_err = await self._scan_http_catchall_params(
+                    cur_params,
+                    method=req_method,
+                    target_name=target_name,
+                    req_id=req_id,
+                    is_notification=isinstance(envelope, JsonRpcNotification),
+                )
+                if cp_err is not None:
+                    return cp_err
+                if cp_mod:
+                    if mutable_obj is None:
+                        mutable_obj = envelope.model_dump(exclude_unset=True)
+                    mutable_obj["params"] = san_cp
+                    req_modified = True
 
         if self._tripped:
             return _json_error_response(self._halted_error(), req_id)

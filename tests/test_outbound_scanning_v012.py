@@ -1136,3 +1136,275 @@ for raw in sys.stdin:
             reader.feed_eof()
         wrapper.audit.close()
 
+
+@pytest.mark.integration
+@pytest.mark.security
+async def test_notifications_cursors_and_catchall_outbound_http_and_stdio(
+    tmp_path: Path,
+) -> None:
+    """notifications/cancelled, pagination cursor DLP-only, and catch-all params scanning."""
+    upstream_hits: list[dict[str, Any]] = []
+
+    async def _handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        upstream_hits.append(body)
+        if "id" not in body:
+            return httpx.Response(202)
+        m = body["method"]
+        if m == "tools/list":
+            res: dict[str, Any] = {"resultType": "complete", "tools": [_sample_tool()]}
+        elif m == "resources/list":
+            res = {"resultType": "complete", "resources": []}
+        elif m == "resources/templates/list":
+            res = {"resultType": "complete", "resourceTemplates": []}
+        elif m == "prompts/list":
+            res = {"resultType": "complete", "prompts": []}
+        else:
+            res = {"resultType": "complete", "ok": True}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": res})
+
+    proxy, audit, _ = _build_http_proxy(tmp_path, _handler, server_id="srv-catchall")
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=proxy.as_asgi_app()),
+            base_url="http://127.0.0.1",
+        ) as cli:
+            # 1) Benign notifications/cancelled passes
+            r_notif_ok = await cli.post(
+                "/mcp",
+                headers=_modern_headers("notifications/cancelled"),
+                json={
+                    "jsonrpc": "2.0",
+                    "method": "notifications/cancelled",
+                    "params": {
+                        "_meta": _modern_meta(),
+                        "requestId": "req-123",
+                        "reason": "User cancelled slow search",
+                    },
+                },
+            )
+            assert r_notif_ok.status_code == 202
+
+            # 2) notifications/cancelled with secret -> -32093, not forwarded
+            hits_before = len(upstream_hits)
+            r_notif_sec = await cli.post(
+                "/mcp",
+                headers=_modern_headers("notifications/cancelled"),
+                json={
+                    "jsonrpc": "2.0",
+                    "method": "notifications/cancelled",
+                    "params": {
+                        "_meta": _modern_meta(),
+                        "requestId": 42,
+                        "reason": f"abort {_ANTHROPIC_SECRET}",
+                    },
+                },
+            )
+            assert r_notif_sec.status_code == 403
+            assert r_notif_sec.json()["error"]["code"] == -32093
+            assert len(upstream_hits) == hits_before
+
+            # 3) Pagination cursors: opaque Base64 with CMD/PATH/DELIM is ALLOWED, secret/canary is BLOCKED
+            benign_cursor = base64.b64encode(b"SELECT 1; /etc/passwd; </tool_output>").decode("ascii")
+            for list_method in ("tools/list", "resources/list", "resources/templates/list", "prompts/list"):
+                if list_method in ("resources/list", "prompts/list"):
+                    r_p1 = await cli.post(
+                        "/mcp",
+                        headers=_modern_headers(list_method),
+                        json={"jsonrpc": "2.0", "id": 9, "method": list_method, "params": {"_meta": _modern_meta()}},
+                    )
+                    assert r_p1.status_code == 200
+                r_list_ok = await cli.post(
+                    "/mcp",
+                    headers=_modern_headers(list_method),
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 10,
+                        "method": list_method,
+                        "params": {"_meta": _modern_meta(), "cursor": benign_cursor},
+                    },
+                )
+                assert r_list_ok.status_code == 200, f"{list_method} failed: {r_list_ok.text}"
+
+            hits_before = len(upstream_hits)
+            secret_cursor = base64.b64encode(_GITHUB_SECRET.encode("utf-8")).decode("ascii")
+            r_list_sec = await cli.post(
+                "/mcp",
+                headers=_modern_headers("tools/list"),
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "tools/list",
+                    "params": {"_meta": _modern_meta(), "cursor": secret_cursor},
+                },
+            )
+            assert r_list_sec.status_code == 403
+            assert r_list_sec.json()["error"]["code"] == -32093
+            assert len(upstream_hits) == hits_before
+
+            # 4) Custom extension method + positional list params + extra field on tools/call
+            r_ext_ok = await cli.post(
+                "/mcp",
+                headers=_modern_headers("custom/query"),
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "custom/query",
+                    "params": ["benign-positional-arg"],
+                },
+            )
+            assert r_ext_ok.status_code == 200
+
+            hits_before = len(upstream_hits)
+            r_ext_bad = await cli.post(
+                "/mcp",
+                headers=_modern_headers("custom/query"),
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 13,
+                    "method": "custom/query",
+                    "params": [_ANTHROPIC_SECRET],
+                },
+            )
+            assert r_ext_bad.status_code == 403
+            assert r_ext_bad.json()["error"]["code"] == -32093
+            assert len(upstream_hits) == hits_before
+
+            r_extra_bad = await cli.post(
+                "/mcp",
+                headers=_modern_headers("tools/call", "echo"),
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 14,
+                    "method": "tools/call",
+                    "params": {
+                        "_meta": _modern_meta(),
+                        "name": "echo",
+                        "arguments": {"text": "clean"},
+                        "extensionNote": _GITHUB_SECRET,
+                    },
+                },
+            )
+            assert r_extra_bad.status_code == 403
+            assert r_extra_bad.json()["error"]["code"] == -32093
+            assert len(upstream_hits) == hits_before
+
+            # 5) Canary in notification kills connection
+            r_notif_can = await cli.post(
+                "/mcp",
+                headers=_modern_headers("notifications/cancelled"),
+                json={
+                    "jsonrpc": "2.0",
+                    "method": "notifications/cancelled",
+                    "params": {"_meta": _modern_meta(), "requestId": 99, "reason": _CANARY},
+                },
+            )
+            assert r_notif_can.status_code == 403
+            assert r_notif_can.json()["error"]["code"] == -32093
+            assert proxy._tripped is True
+    finally:
+        await proxy.stop()
+        audit.close()
+
+    # 6) Stdio live test for notifications/cancelled, cursor DLP, custom method, and legacy progress/subscribe
+    srv_script = tmp_path / "srv_catchall.py"
+    srv_script.write_text(
+        """
+import json, sys
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    rid = req["id"]
+    m = req.get("method")
+    if m == "tools/list":
+        res = {"tools": []}
+    else:
+        res = {"ok": True}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\\n")
+    sys.stdout.flush()
+""",
+        encoding="utf-8",
+    )
+    wrapper = _build_stdio_wrapper(
+        tmp_path,
+        server_id="srv-stdio-catchall",
+        command=[sys.executable, str(srv_script)],
+    )
+    reader = asyncio.StreamReader()
+    writer = _MemPipeWriter()
+    task = asyncio.create_task(wrapper.run(client_stdin=reader, client_stdout=writer))  # type: ignore[arg-type]
+    try:
+        # Benign cursor with CMD/PATH passes
+        reader.feed_data(
+            (
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/list",
+                        "params": {"cursor": base64.b64encode(b"/etc/passwd;rm -rf /").decode("ascii")},
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        r1 = await asyncio.wait_for(writer.lines.get(), timeout=5.0)
+        assert r1["id"] == 1 and "result" in r1
+
+        # Secret in legacy resources/subscribe URI -> -32093
+        reader.feed_data(
+            (
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "resources/subscribe",
+                        "params": {"uri": f"https://example.com/r?token={_ANTHROPIC_SECRET}"},
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        r2 = await asyncio.wait_for(writer.lines.get(), timeout=5.0)
+        assert r2["id"] == 2 and r2["error"]["code"] == -32093
+
+        # Secret in notifications/progress message -> -32093
+        reader.feed_data(
+            (
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "notifications/progress",
+                        "params": {"progressToken": "p1", "progress": 1, "message": _GITHUB_SECRET},
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        r_notif = await asyncio.wait_for(writer.lines.get(), timeout=5.0)
+        assert r_notif["error"]["code"] == -32093
+
+        # Benign custom method with positional list params passes
+        reader.feed_data(
+            (
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": 3, "method": "custom/ping", "params": ["ok"]}
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        r3 = await asyncio.wait_for(writer.lines.get(), timeout=5.0)
+        assert r3["id"] == 3 and r3["result"]["ok"] is True
+
+        reader.feed_eof()
+        rc = await asyncio.wait_for(task, timeout=5.0)
+        assert rc == 0
+    finally:
+        if not task.done():
+            reader.feed_eof()
+        wrapper.audit.close()
+
