@@ -57,7 +57,9 @@ from mcp_parity.telemetry import AuditEvent, AuditLogger, RichTelemetrySink
 
 @pytest.mark.unit
 def test_package_exports_and_error_hierarchy() -> None:
-    assert __version__ == "0.1.0"
+    import pathlib, tomllib
+    _pyproject = pathlib.Path(__file__).resolve().parents[1] / "pyproject.toml"
+    assert __version__ == tomllib.loads(_pyproject.read_text(encoding="utf-8"))["project"]["version"]
     cases = [
         (HeaderMismatchError, JsonRpcErrorCode.HEADER_MISMATCH, 400, -32020),
         (PolicyViolationError, JsonRpcErrorCode.POLICY_VIOLATION, 403, -32090),
