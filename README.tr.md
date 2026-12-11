@@ -38,9 +38,9 @@ Başka bir açık bulursan lütfen GitHub'daki "Report a vulnerability" ile gizl
 
 ### Güvenlik Tarayıcıları İçin Not / Note for security scanners
 
-`tests/` dizini kasıtlı olarak kötü amaçlı MCP araç test örnekleri içerir (ör. `~/.ssh` dizininden söz eden açıklamalar); bunlar `mcp-parity`'nin kendi davranışı değil, tespit etmesi gereken saldırı örnekleridir.
+`tests/` ve `experiments/realworld/attacks/` (zararsız saldırı kopyaları) dizinleri kasıtlı olarak kötü amaçlı MCP araç test örnekleri içerir (ör. `~/.ssh` dizininden söz eden açıklamalar veya `<IMPORTANT>` yönlendirme etiketleri); bunlar `mcp-parity`'nin kendi davranışı değil, tespit etmesi gereken saldırı örnekleridir.
 
-`tests/` contains intentionally malicious MCP tool fixtures (e.g. descriptions mentioning `~/.ssh`). They are attack samples mcp-parity must detect, not behavior of mcp-parity itself.
+`tests/` and `experiments/realworld/attacks/` (benign attack replicas) contain intentionally malicious MCP tool fixtures (e.g. descriptions mentioning `~/.ssh` or `<IMPORTANT>` coercion tags). They are attack samples mcp-parity must detect, not behavior of mcp-parity itself.
 
 ---
 

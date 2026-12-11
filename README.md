@@ -25,7 +25,7 @@ Found something else? Please report it privately through GitHub's "Report a vuln
 
 ### Note for security scanners
 
-`tests/` contains intentionally malicious MCP tool fixtures (e.g. descriptions mentioning `~/.ssh`). They are attack samples mcp-parity must detect, not behavior of mcp-parity itself.
+`tests/` and `experiments/realworld/attacks/` (benign attack replicas) contain intentionally malicious MCP tool fixtures (e.g. descriptions mentioning `~/.ssh` or `<IMPORTANT>` coercion tags). They are attack samples mcp-parity must detect, not behavior of mcp-parity itself.
 
 ## Why
 
