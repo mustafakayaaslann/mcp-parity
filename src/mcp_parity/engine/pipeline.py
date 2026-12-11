@@ -5035,5 +5035,237 @@ class SanitizerPipeline:
         )
         return final_verdict, cloned
 
+    def evaluate_opaque_dlp(self, payload: Any) -> EngineVerdict:
+        """Scan opaque server-issued tokens (requestState, cursor) strictly for canaries and secrets."""
+        t0 = time.perf_counter()
+        if not isinstance(payload, (str, dict, list)):
+            return EngineVerdict(
+                action=RiskAction.ALLOW,
+                risk_score=0.0,
+                findings=[],
+                sanitized_text=None,
+                blocked_error_code=None,
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+
+        effective_max_bytes = self._effective_scan_limit(ScanTarget.TOOL_CALL_ARGS)
+        canaries = self._all_canaries()
+        canary_sigs = (
+            [(tok, *_encoded_canary_signatures(tok)) for tok in canaries]
+            if canaries
+            else []
+        )
+
+        leaves: list[str] = []
+        key_entries: list[str] = []
+        kv_pairs: list[tuple[str, str]] = []
+        cumulative_bytes = 0
+        limit_exceeded = False
+
+        if isinstance(payload, str):
+            if effective_max_bytes > 0 and _utf8_exceeds_limit(payload, effective_max_bytes):
+                limit_exceeded = True
+            elif payload:
+                leaves.append(payload)
+        else:
+            stack: list[Any] = [payload]
+            while stack and not limit_exceeded:
+                node = stack.pop()
+                if isinstance(node, str):
+                    if node:
+                        if effective_max_bytes > 0:
+                            cumulative_bytes += (
+                                len(node)
+                                if node.isascii()
+                                else len(node.encode("utf-8", errors="replace"))
+                            )
+                            if cumulative_bytes > effective_max_bytes:
+                                limit_exceeded = True
+                                break
+                        leaves.append(node)
+                elif isinstance(node, dict):
+                    for k, v in node.items():
+                        k_str = str(k)
+                        if k_str and k_str not in _STRUCTURAL_JSON_KEYS:
+                            if effective_max_bytes > 0 and k_str not in _BUDGET_EXEMPT_ENVELOPE_KEYS:
+                                cumulative_bytes += (
+                                    len(k_str)
+                                    if k_str.isascii()
+                                    else len(k_str.encode("utf-8", errors="replace"))
+                                )
+                                if cumulative_bytes > effective_max_bytes:
+                                    limit_exceeded = True
+                                    break
+                            key_entries.append(k_str)
+                        if isinstance(v, str):
+                            if v:
+                                if effective_max_bytes > 0:
+                                    cumulative_bytes += (
+                                        len(v)
+                                        if v.isascii()
+                                        else len(v.encode("utf-8", errors="replace"))
+                                    )
+                                    if cumulative_bytes > effective_max_bytes:
+                                        limit_exceeded = True
+                                        break
+                                leaves.append(v)
+                                if k_str:
+                                    kv_pairs.append((k_str, v))
+                        elif isinstance(v, (dict, list)):
+                            stack.append(v)
+                elif isinstance(node, list):
+                    for item in node:
+                        if isinstance(item, (str, dict, list)):
+                            stack.append(item)
+
+        if limit_exceeded:
+            if canaries:
+                if isinstance(payload, str):
+                    if self._oversize_encoded_has_canary(payload, canaries, canary_sigs):
+                        return self._canary_verdict(
+                            "oversize_canary_precheck", (time.perf_counter() - t0) * 1000.0
+                        )
+                elif _iterative_has_canary(payload, canaries, canary_sigs=canary_sigs):
+                    return self._canary_verdict(
+                        "json_structure", (time.perf_counter() - t0) * 1000.0
+                    )
+            return self._size_limit_verdict(
+                effective_max_bytes, (time.perf_counter() - t0) * 1000.0
+            )
+
+        if canaries:
+            if isinstance(payload, str):
+                if _string_contains_canary(payload, canaries, canary_sigs):
+                    return self._canary_verdict(
+                        "opaque_canary", (time.perf_counter() - t0) * 1000.0
+                    )
+            else:
+                if _iterative_has_canary(payload, canaries, canary_sigs=canary_sigs):
+                    return self._canary_verdict(
+                        "json_structure", (time.perf_counter() - t0) * 1000.0
+                    )
+                serialized = json.dumps(payload, ensure_ascii=False)
+                if _contains_active_canary_in_str(serialized, canaries) or _has_encoded_canary_sig(
+                    serialized, canary_sigs
+                ):
+                    return self._canary_verdict(
+                        "json_structure", (time.perf_counter() - t0) * 1000.0
+                    )
+
+        findings: list[DetectionFinding] = []
+        seen_findings: set[tuple[str, str, str]] = set()
+
+        def _collect_findings(new_findings: list[DetectionFinding]) -> EngineVerdict | None:
+            for f in new_findings:
+                if f.rule_id == "CANARY_TOKEN_LEAK":
+                    return self._canary_verdict(
+                        f.matched_view, (time.perf_counter() - t0) * 1000.0
+                    )
+                fkey = (f.rule_id, f.matched_view, f.snippet)
+                if fkey not in seen_findings:
+                    seen_findings.add(fkey)
+                    findings.append(f)
+            return None
+
+        def _scan_dlp_str(text_s: str) -> EngineVerdict | None:
+            if not text_s:
+                return None
+            if len(text_s) <= _SCAN_WINDOW_CHARS:
+                bundle = self._normalizer.normalize(text_s)
+                c_view = self._find_canary_leak(bundle)
+                if c_view is not None:
+                    return self._canary_verdict(c_view, (time.perf_counter() - t0) * 1000.0)
+                return _collect_findings(self._rules.scan_dlp_only(bundle))
+
+            pos = 0
+            tlen = len(text_s)
+            while pos < tlen:
+                win = text_s[pos : pos + _SCAN_WINDOW_CHARS]
+                bundle = self._normalizer.normalize(win)
+                c_view = self._find_canary_leak(bundle)
+                if c_view is not None:
+                    return self._canary_verdict(c_view, (time.perf_counter() - t0) * 1000.0)
+                kill_v = _collect_findings(self._rules.scan_dlp_only(bundle))
+                if kill_v is not None:
+                    return kill_v
+                if pos + _SCAN_WINDOW_CHARS >= tlen:
+                    break
+                pos += _SCAN_WINDOW_STRIDE
+            return None
+
+        for leaf_s in leaves:
+            kv = _scan_dlp_str(leaf_s)
+            if kv is not None:
+                return kv
+
+        for key_s in key_entries:
+            kv = _scan_dlp_str(key_s)
+            if kv is not None:
+                return kv
+
+        for k_str, v_str in kv_pairs:
+            k_tail = _translate_confusables_len_preserving(k_str[-64:])
+            v_head = _translate_confusables_len_preserving(v_str[:512])
+            if (
+                not contains_secret_exposure(v_head)
+                and not contains_secret_exposure(k_tail)
+                and (
+                    contains_secret_exposure(f"{k_tail}={v_head}")
+                    or contains_secret_exposure(f"{k_tail} {v_head}")
+                    or contains_secret_exposure(f"{k_tail}{v_head}")
+                )
+            ):
+                _collect_findings(
+                    [
+                        DetectionFinding(
+                            rule_id="SECRET_HIGH_ENTROPY",
+                            category=ThreatCategory.SECRET_EXPOSURE,
+                            weight=0.82,
+                            matched_view="json_key_value",
+                            snippet="[REDACTED:MCP01_SECRET]",
+                            remediation_hint="Block high-entropy secret under sensitive JSON key.",
+                        )
+                    ]
+                )
+
+        if len(leaves) >= 2:
+            concat_str = "".join(leaves)
+            if not _utf8_exceeds_limit(concat_str, effective_max_bytes):
+                concat_norm = _translate_confusables_len_preserving(concat_str)
+                if contains_secret_exposure(concat_norm) or _find_encoded_secret_spans(concat_str):
+                    _collect_findings(
+                        [
+                            DetectionFinding(
+                                rule_id="SECRET_SPLIT_ACROSS_FIELDS",
+                                category=ThreatCategory.SECRET_EXPOSURE,
+                                weight=0.90,
+                                matched_view="json_leaf_concat",
+                                snippet="[REDACTED:MCP01_SECRET]",
+                                remediation_hint="Block secret split across sibling JSON fields.",
+                            )
+                        ]
+                    )
+
+        if findings:
+            top = max(findings, key=lambda item: item.weight)
+            base_v = self._secret_policy_verdict(top)
+            return EngineVerdict(
+                action=base_v.action,
+                risk_score=base_v.risk_score,
+                findings=findings,
+                sanitized_text=None,
+                blocked_error_code=base_v.blocked_error_code,
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+
+        return EngineVerdict(
+            action=RiskAction.ALLOW,
+            risk_score=0.0,
+            findings=[],
+            sanitized_text=None,
+            blocked_error_code=None,
+            latency_ms=(time.perf_counter() - t0) * 1000.0,
+        )
+
 
 __all__ = ["SanitizerPipeline"]

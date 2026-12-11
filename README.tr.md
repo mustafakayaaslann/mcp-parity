@@ -12,7 +12,6 @@
 
 ### Bilinen Sorunlar / Known issues (0.1.0a1)
 
-- Dışa giden tarama yalnızca `tools/call` argümanlarını ve `params._meta` alanını kapsar. Diğer yöntemlerin parametreleri (ör. `prompts/get` argümanları, `resources/read` URI'si) DLP/canary taramasından geçmeden sunucuya ulaşabilir.
 - `~/.mcp-parity/integrity.key` okunamazsa araç durmak yerine bellek içi geçici bir anahtarla devam edebilir; bu, yeniden başlatmalar arasında denetim zincirinin güvencesini zayıflatır.
 - İsteğe bağlı ONNX sınıflandırıcısı etkinleştirilmiş ama yüklenemiyorsa sessizce atlanabilir.
 - Bazı arka plan denetim çıpası (anchor) yazma hataları günlüğü `audit_degraded` durumuna geçirmeyebilir.
@@ -24,7 +23,6 @@
 <details>
 <summary>English</summary>
 
-- Outbound scanning covers `tools/call` arguments and `params._meta` only. Params of other methods (for example `prompts/get` arguments or the `resources/read` URI) may reach the server without DLP/canary scanning.
 - If `~/.mcp-parity/integrity.key` cannot be read, the tool may continue with a temporary in-memory key instead of stopping, which weakens the audit chain across restarts.
 - If the optional ONNX classifier is enabled but cannot be loaded, it may be skipped silently.
 - Some background audit anchor write errors may not mark the log as `audit_degraded`.

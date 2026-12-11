@@ -12,7 +12,6 @@ A local runtime security proxy for the Model Context Protocol (MCP). It sits bet
 
 ## Known issues in 0.1.0a1
 
-- Outbound scanning covers `tools/call` arguments and `params._meta` only. Params of other methods (for example `prompts/get` arguments or the `resources/read` URI) may reach the server without DLP/canary scanning.
 - If `~/.mcp-parity/integrity.key` cannot be read, the tool may continue with a temporary in-memory key instead of stopping. That weakens the audit chain across restarts.
 - If the optional ONNX classifier is enabled but cannot be loaded, it may be skipped silently.
 - Some background audit anchor write errors may not mark the log as degraded.

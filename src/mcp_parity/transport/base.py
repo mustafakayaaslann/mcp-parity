@@ -1867,6 +1867,132 @@ async def evaluate_json_payload_async(
     return verdict_out, cleaned_out
 
 
+def has_scannable_strings(obj: Any) -> bool:
+    """Return True if *obj* contains any non-empty string leaf or non-structural dict key."""
+    if isinstance(obj, str):
+        return bool(obj)
+    if not isinstance(obj, (dict, list)):
+        return False
+    stack: list[Any] = [obj]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            if node:
+                return True
+        elif isinstance(node, dict):
+            for k, v in node.items():
+                if isinstance(k, str) and k and k not in _STRUCTURAL_JSON_KEYS:
+                    return True
+                if isinstance(v, str):
+                    if v:
+                        return True
+                elif isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(node, list):
+            for item in node:
+                if isinstance(item, str):
+                    if item:
+                        return True
+                elif isinstance(item, (dict, list)):
+                    stack.append(item)
+    return False
+
+
+async def evaluate_opaque_dlp_async(
+    pipeline: SanitizerPipeline,
+    payload: Any,
+    *,
+    server_id: str | None = None,
+    tool_name: str | None = None,
+    method: str | None = None,
+    config: ShieldConfig | None = None,
+) -> EngineVerdict:
+    """Evaluate opaque server-issued strings/structures strictly for canaries and secrets."""
+    if not isinstance(payload, (dict, list, str)):
+        return EngineVerdict(action=RiskAction.ALLOW, risk_score=0.0)
+
+    max_scan_bytes, max_conc_scans, queue_timeout, scan_timeout = _extract_scan_limits(config)
+    try:
+        total_utf8_bytes = _measure_payload_strings_or_raise(
+            payload, max_scan_bytes, media_max_bytes=0
+        )
+    except PolicyViolationError:
+        if await _contains_any_canary_async(
+            payload, config, pipeline, byte_hint=max_scan_bytes + 1
+        ):
+            return _make_oversize_canary_verdict()
+        raise
+
+    loop = asyncio.get_running_loop()
+    coord = _get_loop_coordinator(loop, max_conc_scans)
+    is_std = _is_standard_pipeline(pipeline)
+
+    if total_utf8_bytes > _HEAVY_SCAN_CHAR_THRESHOLD and is_std:
+        max_bulk_conc, max_per_client_bulk = _extract_bulk_scan_limits(config)
+        req_dict: dict[str, Any] = {
+            "op": "eval_opaque_dlp",
+            "cfg": _dump_sanitizer_cfg_for_worker(pipeline._config),
+            "canaries": _collect_pipeline_canaries(pipeline, config),
+            "payload": payload,
+            "max_scan_text_bytes": max_scan_bytes,
+        }
+        frame_arg: bytes | Callable[[], bytes] = (
+            functools.partial(_pack_frame, req_dict)
+            if total_utf8_bytes > _OFFLOAD_SERIALIZE_BYTE_THRESHOLD
+            else _pack_frame(req_dict)
+        )
+        resp = await coord.run_worker_frame(
+            frame_arg,
+            max_concurrent_scans=max_conc_scans,
+            scan_queue_timeout_seconds=queue_timeout,
+            scan_timeout_seconds=scan_timeout,
+            is_bulk=total_utf8_bytes > _BULK_SCAN_THRESHOLD_BYTES,
+            max_bulk_concurrent_scans=max_bulk_conc,
+            max_per_client_bulk_scans=max_per_client_bulk,
+        )
+        if resp.get("ok") is not True:
+            if resp.get("error") == "scan_payload_too_large":
+                if await _contains_any_canary_async(
+                    payload, config, pipeline, byte_hint=total_utf8_bytes
+                ):
+                    return _make_oversize_canary_verdict()
+                raise _make_scan_payload_too_large_error(max_scan_bytes)
+            raise _make_scan_worker_error(
+                f"Scan worker evaluation failed: {resp.get('message', resp.get('error'))}"
+            )
+        if "verdict" not in resp:
+            raise _make_scan_worker_error("Malformed scan worker response: missing 'verdict'")
+        try:
+            verdict_out = EngineVerdict.model_validate(resp["verdict"])
+        except Exception as exc:
+            raise _make_scan_worker_error(f"Malformed scan worker verdict: {exc}") from exc
+    elif is_std:
+        await _acquire_sem_bounded(coord.fast_sem, queue_timeout)
+        try:
+            verdict_out = pipeline.evaluate_opaque_dlp(payload)
+        finally:
+            coord.fast_sem.release()
+    else:
+        fn_dlp = functools.partial(pipeline.evaluate_opaque_dlp, payload)
+        verdict_out = await _run_fast_executor_bounded(
+            coord,
+            loop,
+            fn_dlp,
+            queue_timeout=queue_timeout,
+            scan_timeout=scan_timeout,
+        )
+
+    if (
+        verdict_out.action == RiskAction.BLOCK_CALL
+        and any(f.rule_id == "SCAN_SIZE_LIMIT_EXCEEDED" for f in verdict_out.findings)
+        and await _contains_any_canary_async(
+            payload, config, pipeline, byte_hint=total_utf8_bytes
+        )
+    ):
+        return _make_oversize_canary_verdict()
+    return verdict_out
+
+
 def sanitize_console_text(raw_text: str, pipeline: SanitizerPipeline) -> str:
     """Redact secrets/canaries, strip ANSI/control chars, and escape Rich markup for safe stderr output."""
     if not raw_text:
@@ -4055,7 +4181,11 @@ async def _inspect_single_inbound_dict(
 
     # 3b) JSON-RPC Result response
     result = msg_obj["result"]
-    if req_method in _CATALOG_METHODS:
+    if req_method in _CATALOG_METHODS and not (
+        req_method == "prompts/get"
+        and isinstance(result, dict)
+        and result.get("resultType") == "input_required"
+    ):
         verified_res, cat_err = await verify_schema_catalog_response(
             method=req_method,
             server_id=server_id,
@@ -5296,10 +5426,12 @@ __all__ = [
     "dumps_utf8_safe",
     "emit_audit_event",
     "evaluate_json_payload_async",
+    "evaluate_opaque_dlp_async",
     "evaluate_text_async",
     "extract_id_best_effort",
     "get_audit_degraded_count",
     "has_configured_canaries",
+    "has_scannable_strings",
     "inspect_inbound_rpc_bytes",
     "inspect_inbound_rpc_payload",
     "reset_audit_protocol_version",

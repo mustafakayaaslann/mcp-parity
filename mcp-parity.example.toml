@@ -59,6 +59,7 @@ onnx_budget_ms = 15.0
 allowed_image_hosts = ["docs.python.org"]
 enable_spotlighting = true
 block_on_output_secret = false    # false -> redact & Spotlight MCP01 output secrets; true -> block (-32093)
+scan_extended_outbound = true     # Scan non-tools/call outbound params, MRTR inputResponses, notifications, cursors/requestState (DLP), and legacy responses
 active_canary_tokens = []
 max_scan_bytes = 2097152          # 2 MiB unified full-scan cap across requests, outputs, and verified media
 # Legacy aliases below mirror max_scan_bytes automatically when unset:

@@ -21,6 +21,7 @@ from typing import Any
 
 from rich.markup import escape as escape_rich_markup
 
+from mcp_parity import __version__
 from mcp_parity.config import PinMode, ShieldConfig
 from mcp_parity.engine.models import EngineVerdict, RiskAction, ScanTarget
 from mcp_parity.engine.pipeline import SanitizerPipeline
@@ -84,10 +85,12 @@ from mcp_parity.transport.base import (
     dumps_utf8_safe,
     emit_audit_event,
     evaluate_json_payload_async,
+    evaluate_opaque_dlp_async,
     evaluate_text_async,
     extract_id_best_effort,
     first_rule_id,
     has_configured_canaries,
+    has_scannable_strings,
     inspect_inbound_rpc_bytes,
     is_audit_degraded_result,
     is_entry_pinned_async,
@@ -1096,6 +1099,570 @@ class StdioShieldWrapper:
         return True
     # --- [H] bitiş ---
 
+    async def _scan_stdio_outbound_field(
+        self,
+        req_id: JsonRpcId | None,
+        method: str,
+        payload: Any,
+        *,
+        target_label: str,
+        tool_name: str | None = None,
+        dlp_only: bool = False,
+        escalate_sanitize_to_block: bool = False,
+    ) -> tuple[bool, Any, bool]:
+        """Scan an arbitrary outbound field with optional DLP-only or sanitize-escalation mode."""
+        if not has_scannable_strings(payload):
+            return True, payload, False
+        eff_tool = tool_name or method
+        try:
+            if dlp_only:
+                verdict = await evaluate_opaque_dlp_async(
+                    self.pipeline,
+                    payload,
+                    server_id=self.server_id,
+                    tool_name=eff_tool,
+                    method=method,
+                    config=self.config,
+                )
+                sanitized_val = payload
+            elif isinstance(payload, str):
+                verdict = await evaluate_text_async(
+                    self.pipeline,
+                    payload,
+                    target=ScanTarget.TOOL_CALL_ARGS,
+                    server_id=self.server_id,
+                    tool_name=eff_tool,
+                    method=method,
+                    config=self.config,
+                )
+                sanitized_val = (
+                    verdict.sanitized_text if verdict.sanitized_text is not None else payload
+                )
+            else:
+                verdict, sanitized_val = await evaluate_json_payload_async(
+                    self.pipeline,
+                    payload,
+                    target=ScanTarget.TOOL_CALL_ARGS,
+                    server_id=self.server_id,
+                    tool_name=eff_tool,
+                    method=method,
+                    config=self.config,
+                )
+        except PolicyViolationError as exc:
+            await self._audit(
+                event_type="POLICY_VIOLATION",
+                action="BLOCK_CALL",
+                error_code=int(exc.code),
+                details=exc.data,
+            )
+            if not self._killed and not self._tripped:
+                await self._write_to_client(exc.to_jsonrpc_error_dict(req_id))
+            return False, payload, False
+
+        if escalate_sanitize_to_block and verdict.action == RiskAction.SANITIZE:
+            verdict = EngineVerdict(
+                action=RiskAction.BLOCK_CALL,
+                risk_score=max(self.config.sanitizer.block_threshold, verdict.risk_score),
+                findings=verdict.findings,
+                sanitized_text=None,
+                blocked_error_code=verdict.blocked_error_code
+                or int(JsonRpcErrorCode.PROMPT_INJECTION_BLOCKED),
+                latency_ms=verdict.latency_ms,
+            )
+
+        if verdict.action in (RiskAction.BLOCK_CALL, RiskAction.KILL_CONNECTION):
+            field_err = build_verdict_shield_error(
+                verdict,
+                direction=TransportDirection.CLIENT_TO_SERVER,
+                extra_data={"tool": eff_tool, "target": target_label},
+            )
+            err_dict = field_err.to_jsonrpc_error_dict(req_id)
+            if verdict.action == RiskAction.KILL_CONNECTION:
+                self._latch_kill_state()
+                pending_errs = self._drain_remaining_pending_for_halt(
+                    reason=f"Session terminated: critical threat in outbound {target_label}",
+                    exclude_id=req_id,
+                )
+                await self._audit(
+                    event_type="SANITIZER_VERDICT",
+                    action=verdict.action.value,
+                    rule_id=first_rule_id(verdict),
+                    error_code=int(field_err.code),
+                    risk_score=verdict.risk_score,
+                    details={"tool": eff_tool, "target": target_label},
+                )
+                await self.kill_switch(
+                    f"Critical threat in outbound {target_label}", client_error=err_dict
+                )
+                for pe in pending_errs:
+                    await self._write_to_client(pe)
+            else:
+                await self._audit(
+                    event_type="SANITIZER_VERDICT",
+                    action=verdict.action.value,
+                    rule_id=first_rule_id(verdict),
+                    error_code=int(field_err.code),
+                    risk_score=verdict.risk_score,
+                    details={"tool": eff_tool, "target": target_label},
+                )
+                if not self._killed and not self._tripped:
+                    await self._write_to_client(err_dict)
+            safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+            return False, payload, False
+
+        if verdict.action == RiskAction.SANITIZE:
+            san_audit_res = await self._audit(
+                event_type="SANITIZER_VERDICT",
+                action="SANITIZE",
+                rule_id=first_rule_id(verdict),
+                risk_score=verdict.risk_score,
+                details={"tool": eff_tool, "target": target_label},
+            )
+            if is_audit_degraded_result(san_audit_res, self.audit):
+                await self._fail_closed_audit_degraded(
+                    client_error=make_audit_degraded_error().to_jsonrpc_error_dict(req_id),
+                    drain_pending=True,
+                )
+                return False, payload, False
+            safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+            return True, sanitized_val, True
+
+        return True, payload, False
+
+    async def _handle_prompts_or_completion_outbound(
+        self,
+        req_id: JsonRpcId,
+        method: str,
+        raw_obj: dict[str, Any],
+        params: dict[str, Any],
+    ) -> bool:
+        """Scan prompts/get and completion/complete outbound parameters."""
+        if method == "prompts/get":
+            prompt_name = params.get("name")
+            if prompt_name is not None:
+                ok_n, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    prompt_name,
+                    target_label="PROMPT_GET_NAME",
+                    tool_name=str(prompt_name) if isinstance(prompt_name, str) else None,
+                    escalate_sanitize_to_block=True,
+                )
+                if not ok_n:
+                    return False
+            tname = str(prompt_name) if isinstance(prompt_name, str) else None
+            if "requestState" in params and params["requestState"] is not None:
+                ok_rs, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["requestState"],
+                    target_label="MRTR_REQUEST_STATE",
+                    tool_name=tname,
+                    dlp_only=True,
+                )
+                if not ok_rs:
+                    return False
+            if "arguments" in params and params["arguments"] is not None:
+                ok_a, san_a, mod_a = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["arguments"],
+                    target_label="PROMPT_GET_ARGS",
+                    tool_name=tname,
+                )
+                if not ok_a:
+                    return False
+                if mod_a:
+                    if not isinstance(raw_obj.get("params"), dict):
+                        raw_obj["params"] = {}
+                    raw_obj["params"]["arguments"] = san_a
+            if "inputResponses" in params and params["inputResponses"] is not None:
+                ok_ir, san_ir, mod_ir = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["inputResponses"],
+                    target_label="MRTR_INPUT_RESPONSES",
+                    tool_name=tname,
+                )
+                if not ok_ir:
+                    return False
+                if mod_ir:
+                    if not isinstance(raw_obj.get("params"), dict):
+                        raw_obj["params"] = {}
+                    raw_obj["params"]["inputResponses"] = san_ir
+            return True
+
+        if method == "completion/complete":
+            if "ref" in params and params["ref"] is not None:
+                ok_ref, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["ref"],
+                    target_label="COMPLETION_REF",
+                    escalate_sanitize_to_block=True,
+                )
+                if not ok_ref:
+                    return False
+            arg_obj = params.get("argument")
+            if isinstance(arg_obj, dict):
+                if "name" in arg_obj and arg_obj["name"] is not None:
+                    ok_an, _, _ = await self._scan_stdio_outbound_field(
+                        req_id,
+                        method,
+                        arg_obj["name"],
+                        target_label="COMPLETION_ARGUMENT_NAME",
+                        escalate_sanitize_to_block=True,
+                    )
+                    if not ok_an:
+                        return False
+                if "value" in arg_obj and arg_obj["value"] is not None:
+                    ok_av, san_av, mod_av = await self._scan_stdio_outbound_field(
+                        req_id,
+                        method,
+                        arg_obj["value"],
+                        target_label="COMPLETION_ARGUMENT",
+                    )
+                    if not ok_av:
+                        return False
+                    if mod_av:
+                        if not isinstance(raw_obj.get("params"), dict):
+                            raw_obj["params"] = {}
+                        if not isinstance(raw_obj["params"].get("argument"), dict):
+                            raw_obj["params"]["argument"] = dict(arg_obj)
+                        raw_obj["params"]["argument"]["value"] = san_av
+            elif arg_obj is not None:
+                ok_a, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    arg_obj,
+                    target_label="COMPLETION_ARGUMENT",
+                    escalate_sanitize_to_block=True,
+                )
+                if not ok_a:
+                    return False
+            if "context" in params and params["context"] is not None:
+                ok_ctx, san_ctx, mod_ctx = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["context"],
+                    target_label="COMPLETION_CONTEXT",
+                )
+                if not ok_ctx:
+                    return False
+                if mod_ctx:
+                    if not isinstance(raw_obj.get("params"), dict):
+                        raw_obj["params"] = {}
+                    raw_obj["params"]["context"] = san_ctx
+            return True
+
+        return True
+
+    async def _handle_resources_or_subscriptions_outbound(
+        self,
+        req_id: JsonRpcId,
+        method: str,
+        raw_obj: dict[str, Any],
+        params: dict[str, Any],
+    ) -> bool:
+        """Scan resources/read and subscriptions/listen outbound parameters."""
+        if method == "resources/read":
+            res_uri = params.get("uri")
+            tname = str(res_uri) if isinstance(res_uri, str) else None
+            if res_uri is not None:
+                ok_u, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    res_uri,
+                    target_label="RESOURCE_READ_URI",
+                    tool_name=tname,
+                    escalate_sanitize_to_block=True,
+                )
+                if not ok_u:
+                    return False
+            if "requestState" in params and params["requestState"] is not None:
+                ok_rs, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["requestState"],
+                    target_label="MRTR_REQUEST_STATE",
+                    tool_name=tname,
+                    dlp_only=True,
+                )
+                if not ok_rs:
+                    return False
+            if "inputResponses" in params and params["inputResponses"] is not None:
+                ok_ir, san_ir, mod_ir = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["inputResponses"],
+                    target_label="MRTR_INPUT_RESPONSES",
+                    tool_name=tname,
+                )
+                if not ok_ir:
+                    return False
+                if mod_ir:
+                    if not isinstance(raw_obj.get("params"), dict):
+                        raw_obj["params"] = {}
+                    raw_obj["params"]["inputResponses"] = san_ir
+            return True
+
+        if method == "subscriptions/listen":
+            if "notifications" in params and params["notifications"] is not None:
+                ok_n, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["notifications"],
+                    target_label="SUBSCRIPTIONS_LISTEN",
+                    escalate_sanitize_to_block=True,
+                )
+                if not ok_n:
+                    return False
+            return True
+
+        return True
+
+    async def _handle_catchall_outbound_params(
+        self,
+        req_id: JsonRpcId | None,
+        method: str,
+        raw_obj: dict[str, Any],
+        *,
+        is_notification: bool = False,
+        target_name: str | None = None,
+    ) -> bool:
+        """Scan cursors (DLP-only), URIs, opaque requestState, and remaining outbound params."""
+        raw_params = raw_obj.get("params")
+        label = "NOTIFICATION_PARAMS" if is_notification else "OUTBOUND_PARAMS"
+        if isinstance(raw_params, list):
+            ok_l, san_l, mod_l = await self._scan_stdio_outbound_field(
+                req_id,
+                method,
+                raw_params,
+                target_label=label,
+                tool_name=target_name,
+            )
+            if not ok_l:
+                return False
+            if mod_l:
+                raw_obj["params"] = san_l
+            return True
+        if not isinstance(raw_params, dict):
+            return True
+
+        handled: set[str] = {"_meta"}
+        if not is_notification:
+            method_handled = {
+                "tools/call": {"name", "arguments", "requestState", "inputResponses"},
+                "prompts/get": {"name", "arguments", "requestState", "inputResponses"},
+                "completion/complete": {"ref", "argument", "context"},
+                "resources/read": {"uri", "requestState", "inputResponses"},
+                "subscriptions/listen": {"notifications"},
+            }.get(method)
+            if method_handled:
+                handled.update(method_handled)
+
+        if "cursor" not in handled and "cursor" in raw_params and raw_params["cursor"] is not None:
+            handled.add("cursor")
+            ok_c, _, _ = await self._scan_stdio_outbound_field(
+                req_id,
+                method,
+                raw_params["cursor"],
+                target_label="PAGINATION_CURSOR",
+                tool_name=target_name,
+                dlp_only=True,
+            )
+            if not ok_c:
+                return False
+
+        if (
+            "requestState" not in handled
+            and "requestState" in raw_params
+            and raw_params["requestState"] is not None
+        ):
+            handled.add("requestState")
+            ok_rs, _, _ = await self._scan_stdio_outbound_field(
+                req_id,
+                method,
+                raw_params["requestState"],
+                target_label="MRTR_REQUEST_STATE",
+                tool_name=target_name,
+                dlp_only=True,
+            )
+            if not ok_rs:
+                return False
+
+        if "uri" not in handled and "uri" in raw_params and raw_params["uri"] is not None:
+            handled.add("uri")
+            ok_u, _, _ = await self._scan_stdio_outbound_field(
+                req_id,
+                method,
+                raw_params["uri"],
+                target_label="OUTBOUND_URI",
+                tool_name=target_name,
+                escalate_sanitize_to_block=True,
+            )
+            if not ok_u:
+                return False
+
+        rem = {k: v for k, v in raw_params.items() if k not in handled}
+        if rem:
+            ok_r, san_r, mod_r = await self._scan_stdio_outbound_field(
+                req_id,
+                method,
+                rem,
+                target_label=label,
+                tool_name=target_name,
+            )
+            if not ok_r:
+                return False
+            if mod_r and isinstance(san_r, dict):
+                new_params = {k: v for k, v in raw_params.items() if k in handled}
+                new_params.update(san_r)
+                raw_obj["params"] = new_params
+        return True
+
+    async def _handle_client_response_outbound(
+        self,
+        envelope: JsonRpcResponse,
+        raw_obj: dict[str, Any],
+    ) -> bool:
+        """Scan legacy client->server JsonRpcResponse result/error before forwarding to proc."""
+        fields: list[tuple[str, str, bool]] = []
+        if "result" in raw_obj:
+            fields.append(("result", "CLIENT_RESPONSE_RESULT", False))
+        if "error" in raw_obj:
+            fields.append(("error", "CLIENT_RESPONSE_ERROR", True))
+
+        for field_key, target_label, escalate in fields:
+            val = raw_obj.get(field_key)
+            if not has_scannable_strings(val):
+                continue
+            try:
+                if isinstance(val, str):
+                    verdict = await evaluate_text_async(
+                        self.pipeline,
+                        val,
+                        target=ScanTarget.TOOL_CALL_ARGS,
+                        server_id=self.server_id,
+                        tool_name="client_response",
+                        method="client/response",
+                        config=self.config,
+                    )
+                    sanitized_val: Any = (
+                        verdict.sanitized_text if verdict.sanitized_text is not None else val
+                    )
+                else:
+                    verdict, sanitized_val = await evaluate_json_payload_async(
+                        self.pipeline,
+                        val,
+                        target=ScanTarget.TOOL_CALL_ARGS,
+                        server_id=self.server_id,
+                        tool_name="client_response",
+                        method="client/response",
+                        config=self.config,
+                    )
+            except PolicyViolationError as exc:
+                await self._audit(
+                    event_type="POLICY_VIOLATION",
+                    action="BLOCK_CALL",
+                    error_code=int(exc.code),
+                    details=exc.data,
+                )
+                if not self._killed and getattr(self.audit, "audit_degraded", False):
+                    await self._fail_closed_audit_degraded(drain_pending=True)
+                    return False
+                if envelope.id is not None and not self._killed and not self._tripped:
+                    await self._write_to_proc(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": envelope.id,
+                            "error": {
+                                "code": int(exc.code),
+                                "message": "Outbound client response blocked by mcp-parity security policy",
+                            },
+                        }
+                    )
+                return False
+
+            if escalate and verdict.action == RiskAction.SANITIZE:
+                verdict = EngineVerdict(
+                    action=RiskAction.BLOCK_CALL,
+                    risk_score=max(self.config.sanitizer.block_threshold, verdict.risk_score),
+                    findings=verdict.findings,
+                    sanitized_text=None,
+                    blocked_error_code=verdict.blocked_error_code
+                    or int(JsonRpcErrorCode.PROMPT_INJECTION_BLOCKED),
+                    latency_ms=verdict.latency_ms,
+                )
+
+            if verdict.action in (RiskAction.BLOCK_CALL, RiskAction.KILL_CONNECTION):
+                resp_err = build_verdict_shield_error(
+                    verdict,
+                    direction=TransportDirection.CLIENT_TO_SERVER,
+                    extra_data={"tool": "client_response", "target": target_label},
+                )
+                if verdict.action == RiskAction.KILL_CONNECTION:
+                    self._latch_kill_state()
+                    pending_errs = self._drain_remaining_pending_for_halt(
+                        reason=f"Session terminated: critical threat in outbound {target_label}",
+                    )
+                    await self._audit(
+                        event_type="SANITIZER_VERDICT",
+                        action=verdict.action.value,
+                        rule_id=first_rule_id(verdict),
+                        error_code=int(resp_err.code),
+                        risk_score=verdict.risk_score,
+                        details={"tool": "client_response", "target": target_label},
+                    )
+                    await self.kill_switch(
+                        f"Critical threat in outbound {target_label}",
+                        client_error=resp_err.to_jsonrpc_error_dict(None),
+                    )
+                    for pe in pending_errs:
+                        await self._write_to_client(pe)
+                else:
+                    await self._audit(
+                        event_type="SANITIZER_VERDICT",
+                        action=verdict.action.value,
+                        rule_id=first_rule_id(verdict),
+                        error_code=int(resp_err.code),
+                        risk_score=verdict.risk_score,
+                        details={"tool": "client_response", "target": target_label},
+                    )
+                    if not self._killed and getattr(self.audit, "audit_degraded", False):
+                        await self._fail_closed_audit_degraded(drain_pending=True)
+                        safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+                        return False
+                    if envelope.id is not None and not self._killed and not self._tripped:
+                        await self._write_to_proc(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": envelope.id,
+                                "error": {
+                                    "code": int(resp_err.code),
+                                    "message": "Outbound client response blocked by mcp-parity security policy",
+                                },
+                            }
+                        )
+                safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+                return False
+
+            if verdict.action == RiskAction.SANITIZE:
+                san_audit_res = await self._audit(
+                    event_type="SANITIZER_VERDICT",
+                    action="SANITIZE",
+                    rule_id=first_rule_id(verdict),
+                    risk_score=verdict.risk_score,
+                    details={"tool": "client_response", "target": target_label},
+                )
+                if is_audit_degraded_result(san_audit_res, self.audit):
+                    await self._fail_closed_audit_degraded(drain_pending=True)
+                    return False
+                raw_obj[field_key] = sanitized_val
+                safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+
+        return True
+
     def _sanitize_tools_catalog_sync(
         self, server_id: str, discovered: dict[str, Any]
     ) -> dict[str, Any]:
@@ -1156,7 +1723,7 @@ class StdioShieldWrapper:
                     "io.modelcontextprotocol/clientCapabilities": {},
                     "io.modelcontextprotocol/clientInfo": {
                         "name": "mcp-parity",
-                        "version": "0.1.0",
+                        "version": __version__,
                     },
                 }
             }
@@ -1530,6 +2097,44 @@ class StdioShieldWrapper:
                 raw_obj["params"] = {}
             raw_obj["params"]["arguments"] = sanitized_args
             safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+
+        if self.config.sanitizer.scan_extended_outbound:
+            if self.config.schema_lock.pin_mode == PinMode.AUDIT and tool_name:
+                ok_name, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    "tools/call",
+                    tool_name,
+                    target_label="TOOL_CALL_NAME",
+                    tool_name=tool_name,
+                    escalate_sanitize_to_block=True,
+                )
+                if not ok_name:
+                    return False
+            if "requestState" in params and params["requestState"] is not None:
+                ok_rs, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    "tools/call",
+                    params["requestState"],
+                    target_label="MRTR_REQUEST_STATE",
+                    tool_name=tool_name,
+                    dlp_only=True,
+                )
+                if not ok_rs:
+                    return False
+            if "inputResponses" in params and params["inputResponses"] is not None:
+                ok_ir, san_ir, ir_mod = await self._scan_stdio_outbound_field(
+                    req_id,
+                    "tools/call",
+                    params["inputResponses"],
+                    target_label="MRTR_INPUT_RESPONSES",
+                    tool_name=tool_name,
+                )
+                if not ok_ir:
+                    return False
+                if ir_mod:
+                    if not isinstance(raw_obj.get("params"), dict):
+                        raw_obj["params"] = {}
+                    raw_obj["params"]["inputResponses"] = san_ir
 
         if needs_reverify:
             if self._killed or self._tripped:
@@ -1976,6 +2581,39 @@ class StdioShieldWrapper:
                         if self._killed and not getattr(client_reader, "_buffer", None):
                             break
                         continue
+                    elif (
+                        self.config.sanitizer.scan_extended_outbound
+                        and method in {"prompts/get", "completion/complete"}
+                        and not await self._handle_prompts_or_completion_outbound(
+                            req_id, method, raw_obj, params
+                        )
+                    ):
+                        if not self._killed and getattr(self.audit, "audit_degraded", False):
+                            await self._fail_closed_audit_degraded(drain_pending=True)
+                        if self._killed and not getattr(client_reader, "_buffer", None):
+                            break
+                        continue
+                    elif (
+                        self.config.sanitizer.scan_extended_outbound
+                        and method in {"resources/read", "subscriptions/listen"}
+                        and not await self._handle_resources_or_subscriptions_outbound(
+                            req_id, method, raw_obj, params
+                        )
+                    ):
+                        if not self._killed and getattr(self.audit, "audit_degraded", False):
+                            await self._fail_closed_audit_degraded(drain_pending=True)
+                        if self._killed and not getattr(client_reader, "_buffer", None):
+                            break
+                        continue
+
+                    if self.config.sanitizer.scan_extended_outbound and not await self._handle_catchall_outbound_params(
+                        req_id, method, raw_obj, is_notification=False, target_name=target_name
+                    ):
+                        if not self._killed and getattr(self.audit, "audit_degraded", False):
+                            await self._fail_closed_audit_degraded(drain_pending=True)
+                        if self._killed and not getattr(client_reader, "_buffer", None):
+                            break
+                        continue
 
                     if self._killed or self._tripped:
                         halted_err = (
@@ -2016,6 +2654,26 @@ class StdioShieldWrapper:
                     ):
                         if not self._killed and getattr(self.audit, "audit_degraded", False):
                             await self._fail_closed_audit_degraded(drain_pending=True)
+                        if self._killed and not getattr(client_reader, "_buffer", None):
+                            break
+                        continue
+                    if (
+                        isinstance(envelope, JsonRpcNotification)
+                        and self.config.sanitizer.scan_extended_outbound
+                        and not await self._handle_catchall_outbound_params(
+                            None, envelope.method, raw_obj, is_notification=True
+                        )
+                    ):
+                        if not self._killed and getattr(self.audit, "audit_degraded", False):
+                            await self._fail_closed_audit_degraded(drain_pending=True)
+                        if self._killed and not getattr(client_reader, "_buffer", None):
+                            break
+                        continue
+                    if (
+                        isinstance(envelope, JsonRpcResponse)
+                        and self.config.sanitizer.scan_extended_outbound
+                        and not await self._handle_client_response_outbound(envelope, raw_obj)
+                    ):
                         if self._killed and not getattr(client_reader, "_buffer", None):
                             break
                         continue
@@ -3461,10 +4119,10 @@ class StdioShieldWrapper:
 
         rc = int(self._proc.returncode or 0)
         if self._tripped:
-            return rc if rc != 0 else 1
+            return 1
         if getattr(self.audit, "audit_degraded", False):
             return 2
-        return rc
+        return (128 - rc) if rc < 0 else rc
 
     async def _fail_closed_audit_degraded(
         self,

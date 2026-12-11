@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import collections
 import contextlib
 import hashlib
@@ -19,6 +20,7 @@ from typing import Any
 
 import httpx
 
+from mcp_parity import __version__
 from mcp_parity.auth.ssrf_guard import PinnedResolution, PinningHttpxTransport, SsrfGuard
 from mcp_parity.auth.token_guard import TokenAndAuthGuard
 from mcp_parity.config import PinMode, ShieldConfig
@@ -72,10 +74,12 @@ from mcp_parity.transport.base import (
     dumps_utf8_safe,
     emit_audit_event,
     evaluate_json_payload_async,
+    evaluate_opaque_dlp_async,
     evaluate_text_async,
     extract_id_best_effort,
     first_rule_id,
     has_configured_canaries,
+    has_scannable_strings,
     inspect_inbound_rpc_bytes,
     inspect_inbound_rpc_payload,
     is_audit_degraded_result,
@@ -230,8 +234,50 @@ def _build_modern_meta(protocol_version: str = MODERN_PROTOCOL_VERSION) -> dict[
     return {
         "io.modelcontextprotocol/protocolVersion": protocol_version,
         "io.modelcontextprotocol/clientCapabilities": {},
-        "io.modelcontextprotocol/clientInfo": {"name": "mcp-parity", "version": "0.1.0"},
+        "io.modelcontextprotocol/clientInfo": {"name": "mcp-parity", "version": __version__},
     }
+
+
+def _encode_sep2243_param_header_value(arg_val: Any) -> str | None:
+    if isinstance(arg_val, bool):
+        return "true" if arg_val else "false"
+    if isinstance(arg_val, int):
+        return str(arg_val)
+    if isinstance(arg_val, float):
+        return str(arg_val)
+    if isinstance(arg_val, str):
+        needs_b64 = (
+            not arg_val
+            or not arg_val.isascii()
+            or arg_val != arg_val.strip()
+            or arg_val.startswith("=?base64?")
+            or any((ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F for ch in arg_val)
+        )
+        if not needs_b64:
+            return arg_val
+        b64 = base64.b64encode(arg_val.encode("utf-8")).decode("ascii")
+        return f"=?base64?{b64}?="
+    return None
+
+
+def _sync_outbound_mcp_param_headers(
+    outbound_headers: dict[str, str], sanitized_arguments: Any
+) -> None:
+    if not isinstance(sanitized_arguments, Mapping):
+        return
+    lower_args = {str(k).lower(): v for k, v in sanitized_arguments.items()}
+    for hk in list(outbound_headers.keys()):
+        if not hk.lower().startswith("mcp-param-"):
+            continue
+        pk = hk.lower()[len("mcp-param-") :]
+        if pk not in lower_args:
+            del outbound_headers[hk]
+            continue
+        encoded = _encode_sep2243_param_header_value(lower_args[pk])
+        if encoded is None:
+            del outbound_headers[hk]
+        else:
+            outbound_headers[hk] = encoded
 
 _HTTP_REASONS = {
     200: "OK",
@@ -3859,6 +3905,209 @@ class StreamableHttpProxy:
             return sanitized_meta, True, None
         return meta, False, None
 
+    async def _scan_http_outbound_field(
+        self,
+        payload: Any,
+        *,
+        method: str,
+        target_name: str | None,
+        req_id: JsonRpcId | None,
+        target_label: str,
+        dlp_only: bool = False,
+        escalate_sanitize_to_block: bool = False,
+    ) -> tuple[Any, bool, _BufferedHttpResponse | None]:
+        """Scan an arbitrary outbound HTTP JSON-RPC field with optional DLP-only or block escalation."""
+        if not has_scannable_strings(payload):
+            return payload, False, None
+        eff_tool = target_name or method
+        try:
+            if dlp_only:
+                verdict = await evaluate_opaque_dlp_async(
+                    self.pipeline,
+                    payload,
+                    server_id=self.server_id,
+                    tool_name=eff_tool,
+                    method=method,
+                    config=self.config,
+                )
+                sanitized_val = payload
+            elif isinstance(payload, str):
+                verdict = await evaluate_text_async(
+                    self.pipeline,
+                    payload,
+                    target=ScanTarget.TOOL_CALL_ARGS,
+                    server_id=self.server_id,
+                    tool_name=eff_tool,
+                    method=method,
+                    config=self.config,
+                )
+                sanitized_val = (
+                    verdict.sanitized_text if verdict.sanitized_text is not None else payload
+                )
+            else:
+                verdict, sanitized_val = await evaluate_json_payload_async(
+                    self.pipeline,
+                    payload,
+                    target=ScanTarget.TOOL_CALL_ARGS,
+                    server_id=self.server_id,
+                    tool_name=eff_tool,
+                    method=method,
+                    config=self.config,
+                )
+        except ShieldError as exc:
+            if self._tripped:
+                return payload, False, _json_error_response(self._halted_error(), req_id)
+            await self._audit(
+                event_type="POLICY_VIOLATION",
+                action="BLOCK_CALL",
+                error_code=int(exc.code),
+                details=exc.data,
+            )
+            return payload, False, _json_error_response(exc, req_id)
+
+        if self._tripped:
+            return payload, False, _json_error_response(self._halted_error(), req_id)
+
+        if escalate_sanitize_to_block and verdict.action == RiskAction.SANITIZE:
+            verdict = EngineVerdict(
+                action=RiskAction.BLOCK_CALL,
+                risk_score=max(self.config.sanitizer.block_threshold, verdict.risk_score),
+                findings=verdict.findings,
+                sanitized_text=None,
+                blocked_error_code=verdict.blocked_error_code
+                or int(JsonRpcErrorCode.PROMPT_INJECTION_BLOCKED),
+                latency_ms=verdict.latency_ms,
+            )
+
+        if verdict.action in (RiskAction.BLOCK_CALL, RiskAction.KILL_CONNECTION):
+            field_err = build_verdict_shield_error(
+                verdict,
+                direction=TransportDirection.CLIENT_TO_SERVER,
+                extra_data={"tool": eff_tool, "target": target_label},
+            )
+            if verdict.action == RiskAction.KILL_CONNECTION:
+                await self.trigger_kill_switch(f"Critical threat in outbound {target_label}")
+            await self._audit(
+                event_type="SANITIZER_VERDICT",
+                action=verdict.action.value,
+                rule_id=first_rule_id(verdict),
+                error_code=int(field_err.code),
+                risk_score=verdict.risk_score,
+                details={"tool": eff_tool, "target": target_label},
+            )
+            safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+            return payload, False, _json_error_response(field_err, req_id)
+
+        if verdict.action == RiskAction.SANITIZE:
+            san_audit_res = await self._audit(
+                event_type="SANITIZER_VERDICT",
+                action="SANITIZE",
+                rule_id=first_rule_id(verdict),
+                risk_score=verdict.risk_score,
+                details={"tool": eff_tool, "target": target_label},
+            )
+            if is_audit_degraded_result(san_audit_res, self.audit):
+                return payload, False, _json_error_response(make_audit_degraded_error(), req_id)
+            safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+            return sanitized_val, True, None
+
+        return payload, False, None
+
+    async def _scan_http_catchall_params(
+        self,
+        raw_params: Any,
+        *,
+        method: str,
+        target_name: str | None,
+        req_id: JsonRpcId | None,
+        is_notification: bool = False,
+    ) -> tuple[Any, bool, _BufferedHttpResponse | None]:
+        """Scan cursors (DLP-only), URIs, opaque requestState, and remaining outbound HTTP params."""
+        label = "NOTIFICATION_PARAMS" if is_notification else "OUTBOUND_PARAMS"
+        if isinstance(raw_params, list):
+            return await self._scan_http_outbound_field(
+                raw_params,
+                method=method,
+                target_name=target_name,
+                req_id=req_id,
+                target_label=label,
+            )
+        if not isinstance(raw_params, dict):
+            return raw_params, False, None
+
+        handled: set[str] = {"_meta"}
+        if not is_notification:
+            method_handled = {
+                "tools/call": {"name", "arguments", "requestState", "inputResponses"},
+                "prompts/get": {"name", "arguments", "requestState", "inputResponses"},
+                "completion/complete": {"ref", "argument", "context"},
+                "resources/read": {"uri", "requestState", "inputResponses"},
+                "subscriptions/listen": {"notifications"},
+            }.get(method)
+            if method_handled:
+                handled.update(method_handled)
+
+        if "cursor" not in handled and "cursor" in raw_params and raw_params["cursor"] is not None:
+            handled.add("cursor")
+            _, _, cur_err = await self._scan_http_outbound_field(
+                raw_params["cursor"],
+                method=method,
+                target_name=target_name,
+                req_id=req_id,
+                target_label="PAGINATION_CURSOR",
+                dlp_only=True,
+            )
+            if cur_err is not None:
+                return raw_params, False, cur_err
+
+        if (
+            "requestState" not in handled
+            and "requestState" in raw_params
+            and raw_params["requestState"] is not None
+        ):
+            handled.add("requestState")
+            _, _, rs_err = await self._scan_http_outbound_field(
+                raw_params["requestState"],
+                method=method,
+                target_name=target_name,
+                req_id=req_id,
+                target_label="MRTR_REQUEST_STATE",
+                dlp_only=True,
+            )
+            if rs_err is not None:
+                return raw_params, False, rs_err
+
+        if "uri" not in handled and "uri" in raw_params and raw_params["uri"] is not None:
+            handled.add("uri")
+            _, _, uri_err = await self._scan_http_outbound_field(
+                raw_params["uri"],
+                method=method,
+                target_name=target_name,
+                req_id=req_id,
+                target_label="OUTBOUND_URI",
+                escalate_sanitize_to_block=True,
+            )
+            if uri_err is not None:
+                return raw_params, False, uri_err
+
+        rem = {k: v for k, v in raw_params.items() if k not in handled}
+        if rem:
+            san_r, mod_r, rem_err = await self._scan_http_outbound_field(
+                rem,
+                method=method,
+                target_name=target_name,
+                req_id=req_id,
+                target_label=label,
+            )
+            if rem_err is not None:
+                return raw_params, False, rem_err
+            if mod_r and isinstance(san_r, dict):
+                new_params = {k: v for k, v in raw_params.items() if k in handled}
+                new_params.update(san_r)
+                return new_params, True, None
+
+        return raw_params, False, None
+
     async def _scan_delete_response_body(self, del_bytes: bytes) -> _BufferedHttpResponse | None:
         if not del_bytes:
             return None
@@ -4908,6 +5157,70 @@ class StreamableHttpProxy:
                 mutable_obj["params"]["arguments"] = sanitized_args
                 req_modified = True
 
+            if self.config.sanitizer.scan_extended_outbound:
+                if self.config.schema_lock.pin_mode == PinMode.AUDIT and tool_name:
+                    _, _, name_err_resp = await self._scan_http_outbound_field(
+                        tool_name,
+                        method="tools/call",
+                        target_name=tool_name,
+                        req_id=req_id,
+                        target_label="TOOL_CALL_NAME",
+                        escalate_sanitize_to_block=True,
+                    )
+                    if name_err_resp is not None:
+                        return name_err_resp
+                if "requestState" in params and params["requestState"] is not None:
+                    rs_val = (
+                        mutable_obj["params"]["requestState"]
+                        if mutable_obj is not None
+                        else params["requestState"]
+                    )
+                    _, _, rs_err_resp = await self._scan_http_outbound_field(
+                        rs_val,
+                        method="tools/call",
+                        target_name=tool_name,
+                        req_id=req_id,
+                        target_label="MRTR_REQUEST_STATE",
+                        dlp_only=True,
+                    )
+                    if rs_err_resp is not None:
+                        return rs_err_resp
+                if "inputResponses" in params and params["inputResponses"] is not None:
+                    san_ir, ir_mod, ir_err_resp = await self._scan_http_outbound_field(
+                        params["inputResponses"],
+                        method="tools/call",
+                        target_name=tool_name,
+                        req_id=req_id,
+                        target_label="MRTR_INPUT_RESPONSES",
+                    )
+                    if ir_err_resp is not None:
+                        return ir_err_resp
+                    if ir_mod:
+                        if mutable_obj is None:
+                            mutable_obj = envelope.model_dump(exclude_unset=True)
+                        mutable_obj["params"]["inputResponses"] = san_ir
+                        req_modified = True
+
+                cur_params = (
+                    mutable_obj["params"]
+                    if mutable_obj is not None and "params" in mutable_obj
+                    else raw_params
+                )
+                san_cp, cp_mod, cp_err = await self._scan_http_catchall_params(
+                    cur_params,
+                    method="tools/call",
+                    target_name=tool_name,
+                    req_id=req_id,
+                    is_notification=False,
+                )
+                if cp_err is not None:
+                    return cp_err
+                if cp_mod:
+                    if mutable_obj is None:
+                        mutable_obj = envelope.model_dump(exclude_unset=True)
+                    mutable_obj["params"] = san_cp
+                    req_modified = True
+
             if needs_reverify:
                 ok, probe_err = await self._run_http_reverify_probe(
                     raw_headers,
@@ -4929,19 +5242,318 @@ class StreamableHttpProxy:
                 if self._tripped:
                     return _json_error_response(self._halted_error(), req_id)
 
-        elif request_meta and req_method is not None:
-            san_meta, meta_mod, meta_err_resp = await self._scan_http_params_meta(
-                request_meta, method=req_method, target_name=target_name, req_id=req_id
-            )
-            if meta_err_resp is not None:
-                return meta_err_resp
-            if self._tripped:
-                return _json_error_response(self._halted_error(), req_id)
-            if meta_mod:
-                if mutable_obj is None:
-                    mutable_obj = envelope.model_dump(exclude_unset=True)
-                mutable_obj["params"]["_meta"] = san_meta
-                req_modified = True
+        else:
+            if request_meta and req_method is not None:
+                san_meta, meta_mod, meta_err_resp = await self._scan_http_params_meta(
+                    request_meta, method=req_method, target_name=target_name, req_id=req_id
+                )
+                if meta_err_resp is not None:
+                    return meta_err_resp
+                if self._tripped:
+                    return _json_error_response(self._halted_error(), req_id)
+                if meta_mod:
+                    if mutable_obj is None:
+                        mutable_obj = envelope.model_dump(exclude_unset=True)
+                    mutable_obj["params"]["_meta"] = san_meta
+                    req_modified = True
+
+            if (
+                self.config.sanitizer.scan_extended_outbound
+                and isinstance(envelope, JsonRpcRequest)
+                and req_method in {"prompts/get", "completion/complete"}
+            ):
+                if req_method == "prompts/get":
+                    if "requestState" in params and params["requestState"] is not None:
+                        try:
+                            unwrapped = self.auth_guard.unwrap_and_verify_mrtr_state(
+                                self.server_id,
+                                target_name or "prompts/get",
+                                str(params["requestState"]),
+                                session_id=f"{spoken_version}:{parsed_headers.mcp_session_id or '__stateless__'}",
+                                principal_key=req_principal_key,
+                            )
+                            if mutable_obj is None:
+                                mutable_obj = envelope.model_dump(exclude_unset=True)
+                            mutable_obj["params"]["requestState"] = unwrapped
+                            req_modified = True
+                        except TokenPassthroughError as exc:
+                            await self._audit(
+                                event_type="AUTH_BLOCK",
+                                action="BLOCK_CALL",
+                                error_code=int(exc.code),
+                                details=exc.data,
+                            )
+                            return _json_error_response(exc, req_id)
+
+                    if "name" in params and params["name"] is not None:
+                        _, _, pn_err = await self._scan_http_outbound_field(
+                            params["name"],
+                            method="prompts/get",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="PROMPT_GET_NAME",
+                            escalate_sanitize_to_block=True,
+                        )
+                        if pn_err is not None:
+                            return pn_err
+
+                    if "requestState" in params and params["requestState"] is not None:
+                        rs_val = (
+                            mutable_obj["params"]["requestState"]
+                            if mutable_obj is not None
+                            else params["requestState"]
+                        )
+                        _, _, prs_err = await self._scan_http_outbound_field(
+                            rs_val,
+                            method="prompts/get",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="MRTR_REQUEST_STATE",
+                            dlp_only=True,
+                        )
+                        if prs_err is not None:
+                            return prs_err
+
+                    if "arguments" in params and params["arguments"] is not None:
+                        san_pa, pa_mod, pa_err = await self._scan_http_outbound_field(
+                            params["arguments"],
+                            method="prompts/get",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="PROMPT_GET_ARGS",
+                        )
+                        if pa_err is not None:
+                            return pa_err
+                        if pa_mod:
+                            if mutable_obj is None:
+                                mutable_obj = envelope.model_dump(exclude_unset=True)
+                            mutable_obj["params"]["arguments"] = san_pa
+                            req_modified = True
+
+                    if "inputResponses" in params and params["inputResponses"] is not None:
+                        san_pir, pir_mod, pir_err = await self._scan_http_outbound_field(
+                            params["inputResponses"],
+                            method="prompts/get",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="MRTR_INPUT_RESPONSES",
+                        )
+                        if pir_err is not None:
+                            return pir_err
+                        if pir_mod:
+                            if mutable_obj is None:
+                                mutable_obj = envelope.model_dump(exclude_unset=True)
+                            mutable_obj["params"]["inputResponses"] = san_pir
+                            req_modified = True
+
+                elif req_method == "completion/complete":
+                    if "ref" in params and params["ref"] is not None:
+                        _, _, ref_err = await self._scan_http_outbound_field(
+                            params["ref"],
+                            method="completion/complete",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="COMPLETION_REF",
+                            escalate_sanitize_to_block=True,
+                        )
+                        if ref_err is not None:
+                            return ref_err
+
+                    arg_obj = params.get("argument")
+                    if isinstance(arg_obj, dict):
+                        if "name" in arg_obj and arg_obj["name"] is not None:
+                            _, _, an_err = await self._scan_http_outbound_field(
+                                arg_obj["name"],
+                                method="completion/complete",
+                                target_name=target_name,
+                                req_id=req_id,
+                                target_label="COMPLETION_ARGUMENT_NAME",
+                                escalate_sanitize_to_block=True,
+                            )
+                            if an_err is not None:
+                                return an_err
+                        if "value" in arg_obj and arg_obj["value"] is not None:
+                            san_av, av_mod, av_err = await self._scan_http_outbound_field(
+                                arg_obj["value"],
+                                method="completion/complete",
+                                target_name=target_name,
+                                req_id=req_id,
+                                target_label="COMPLETION_ARGUMENT",
+                            )
+                            if av_err is not None:
+                                return av_err
+                            if av_mod:
+                                if mutable_obj is None:
+                                    mutable_obj = envelope.model_dump(exclude_unset=True)
+                                if not isinstance(mutable_obj["params"].get("argument"), dict):
+                                    mutable_obj["params"]["argument"] = dict(arg_obj)
+                                mutable_obj["params"]["argument"]["value"] = san_av
+                                req_modified = True
+                    elif arg_obj is not None:
+                        _, _, a_err = await self._scan_http_outbound_field(
+                            arg_obj,
+                            method="completion/complete",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="COMPLETION_ARGUMENT",
+                            escalate_sanitize_to_block=True,
+                        )
+                        if a_err is not None:
+                            return a_err
+
+                    if "context" in params and params["context"] is not None:
+                        san_ctx, ctx_mod, ctx_err = await self._scan_http_outbound_field(
+                            params["context"],
+                            method="completion/complete",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="COMPLETION_CONTEXT",
+                        )
+                        if ctx_err is not None:
+                            return ctx_err
+                        if ctx_mod:
+                            if mutable_obj is None:
+                                mutable_obj = envelope.model_dump(exclude_unset=True)
+                            mutable_obj["params"]["context"] = san_ctx
+                            req_modified = True
+
+            elif (
+                self.config.sanitizer.scan_extended_outbound
+                and isinstance(envelope, JsonRpcRequest)
+                and req_method in {"resources/read", "subscriptions/listen"}
+            ):
+                if req_method == "resources/read":
+                    if "requestState" in params and params["requestState"] is not None:
+                        try:
+                            unwrapped = self.auth_guard.unwrap_and_verify_mrtr_state(
+                                self.server_id,
+                                target_name or "resources/read",
+                                str(params["requestState"]),
+                                session_id=f"{spoken_version}:{parsed_headers.mcp_session_id or '__stateless__'}",
+                                principal_key=req_principal_key,
+                            )
+                            if mutable_obj is None:
+                                mutable_obj = envelope.model_dump(exclude_unset=True)
+                            mutable_obj["params"]["requestState"] = unwrapped
+                            req_modified = True
+                        except TokenPassthroughError as exc:
+                            await self._audit(
+                                event_type="AUTH_BLOCK",
+                                action="BLOCK_CALL",
+                                error_code=int(exc.code),
+                                details=exc.data,
+                            )
+                            return _json_error_response(exc, req_id)
+
+                    if "uri" in params and params["uri"] is not None:
+                        _, _, uri_err = await self._scan_http_outbound_field(
+                            params["uri"],
+                            method="resources/read",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="RESOURCE_READ_URI",
+                            escalate_sanitize_to_block=True,
+                        )
+                        if uri_err is not None:
+                            return uri_err
+
+                    if "requestState" in params and params["requestState"] is not None:
+                        rs_val = (
+                            mutable_obj["params"]["requestState"]
+                            if mutable_obj is not None
+                            else params["requestState"]
+                        )
+                        _, _, rrs_err = await self._scan_http_outbound_field(
+                            rs_val,
+                            method="resources/read",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="MRTR_REQUEST_STATE",
+                            dlp_only=True,
+                        )
+                        if rrs_err is not None:
+                            return rrs_err
+
+                    if "inputResponses" in params and params["inputResponses"] is not None:
+                        san_rir, rir_mod, rir_err = await self._scan_http_outbound_field(
+                            params["inputResponses"],
+                            method="resources/read",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="MRTR_INPUT_RESPONSES",
+                        )
+                        if rir_err is not None:
+                            return rir_err
+                        if rir_mod:
+                            if mutable_obj is None:
+                                mutable_obj = envelope.model_dump(exclude_unset=True)
+                            mutable_obj["params"]["inputResponses"] = san_rir
+                            req_modified = True
+
+                elif req_method == "subscriptions/listen":
+                    if "notifications" in params and params["notifications"] is not None:
+                        _, _, sub_err = await self._scan_http_outbound_field(
+                            params["notifications"],
+                            method="subscriptions/listen",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="SUBSCRIPTIONS_LISTEN",
+                            escalate_sanitize_to_block=True,
+                        )
+                        if sub_err is not None:
+                            return sub_err
+
+            if self.config.sanitizer.scan_extended_outbound and req_method is not None:
+                cur_params = (
+                    mutable_obj["params"]
+                    if mutable_obj is not None and "params" in mutable_obj
+                    else raw_params
+                )
+                san_cp, cp_mod, cp_err = await self._scan_http_catchall_params(
+                    cur_params,
+                    method=req_method,
+                    target_name=target_name,
+                    req_id=req_id,
+                    is_notification=isinstance(envelope, JsonRpcNotification),
+                )
+                if cp_err is not None:
+                    return cp_err
+                if cp_mod:
+                    if mutable_obj is None:
+                        mutable_obj = envelope.model_dump(exclude_unset=True)
+                    mutable_obj["params"] = san_cp
+                    req_modified = True
+            elif (
+                self.config.sanitizer.scan_extended_outbound
+                and isinstance(envelope, JsonRpcResponse)
+            ):
+                raw_resp_obj = parse_json_strict(body_bytes, max_depth=self.config.max_json_depth)
+                if isinstance(raw_resp_obj, dict):
+                    if "result" in raw_resp_obj and raw_resp_obj["result"] is not None:
+                        san_res, res_mod, res_err = await self._scan_http_outbound_field(
+                            raw_resp_obj["result"],
+                            method="client/response",
+                            target_name="client_response",
+                            req_id=None,
+                            target_label="CLIENT_RESPONSE_RESULT",
+                        )
+                        if res_err is not None:
+                            return res_err
+                        if res_mod:
+                            mutable_obj = dict(raw_resp_obj)
+                            mutable_obj["result"] = san_res
+                            req_modified = True
+                    if "error" in raw_resp_obj and raw_resp_obj["error"] is not None:
+                        _, _, rerr_resp = await self._scan_http_outbound_field(
+                            raw_resp_obj["error"],
+                            method="client/response",
+                            target_name="client_response",
+                            req_id=None,
+                            target_label="CLIENT_RESPONSE_ERROR",
+                            escalate_sanitize_to_block=True,
+                        )
+                        if rerr_resp is not None:
+                            return rerr_resp
 
         if self._tripped:
             return _json_error_response(self._halted_error(), req_id)
@@ -4960,6 +5572,16 @@ class StreamableHttpProxy:
         for existing_ct in [k for k in outbound_headers if k.lower() == "content-type"]:
             del outbound_headers[existing_ct]
         outbound_headers["Content-Type"] = "application/json"
+        if (
+            req_modified
+            and mutable_obj is not None
+            and parsed_headers.mcp_params
+            and isinstance(mutable_obj.get("params"), dict)
+            and isinstance(mutable_obj["params"].get("arguments"), dict)
+        ):
+            _sync_outbound_mcp_param_headers(
+                outbound_headers, mutable_obj["params"]["arguments"]
+            )
         outbound_bytes = (
             dumps_utf8_safe(mutable_obj)
             if req_modified and mutable_obj is not None
