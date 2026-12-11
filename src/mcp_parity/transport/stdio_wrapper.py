@@ -4118,10 +4118,10 @@ class StdioShieldWrapper:
 
         rc = int(self._proc.returncode or 0)
         if self._tripped:
-            return rc if rc != 0 else 1
+            return 1
         if getattr(self.audit, "audit_degraded", False):
             return 2
-        return rc
+        return (128 - rc) if rc < 0 else rc
 
     async def _fail_closed_audit_degraded(
         self,
