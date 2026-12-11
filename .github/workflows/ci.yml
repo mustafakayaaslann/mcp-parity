@@ -45,10 +45,41 @@ jobs:
           --deselect "tests/test_engine_honesty_c.py::test_rt10_json_structural_key_split_bearer_jwt_split_and_empty_node_flood"
           --deselect "tests/test_final_audit.py::test_same_size_external_edit_on_last_and_first_line_detected_live"
 
-  test-ubuntu-experimental:
-    name: Ubuntu experimental (Python 3.12)
+  test-ubuntu:
+    name: Ubuntu (Python 3.12)
     runs-on: ubuntu-latest
-    continue-on-error: true
+    env:
+      PYTHONUTF8: "1"
+      _TYPER_FORCE_DISABLE_TERMINAL: "1"
+      TERMINAL_WIDTH: "200"
+      COLUMNS: "200"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set state dir
+        shell: bash
+        run: echo "MCP_PARITY_STATE_DIR=$RUNNER_TEMP/mcp-parity-state" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        shell: bash
+        run: python -m pip install --upgrade pip && pip install -e ".[dev,asgi]"
+
+      - name: Run non-perf test suite
+        shell: bash
+        run: >-
+          pytest -m "not perf"
+          --deselect "tests/test_engine_honesty_c.py::test_rt10_json_structural_key_split_bearer_jwt_split_and_empty_node_flood"
+
+  test-macos:
+    name: macOS (Python 3.12)
+    runs-on: macos-latest
+    continue-on-error: true # remove after first green run
     env:
       PYTHONUTF8: "1"
       _TYPER_FORCE_DISABLE_TERMINAL: "1"
