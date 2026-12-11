@@ -2,6 +2,15 @@
 
 All notable changes to `mcp-parity` will be documented in this file.
 
+## [0.1.2] - Unreleased
+
+### Added
+- **Extended outbound client->server scanning (`http_proxy.py`, `stdio_wrapper.py`, `engine/`, `config.py`):** Extended outbound scanning beyond `tools/call` `arguments` and `_meta` to cover `tools/call` `inputResponses` and `name` (`PinMode.AUDIT`), `prompts/get` (including MRTR `inputResponses`), `completion/complete`, `resources/read`, `subscriptions/listen`, client->server notifications, catch-all request/notification parameters, legacy client->server `JsonRpcResponse` (`result`/`error`) payloads, and SEP-2243 `Mcp-Param-*` header resynchronization after sanitization. Added `SanitizerPipeline.evaluate_opaque_dlp()` / `DeterministicRuleScanner.scan_dlp_only()` so opaque server-issued `requestState` and `cursor` tokens are inspected strictly for secrets and active canary tokens (avoiding `CMD_`/`PATH_`/`DELIM_` false positives on base64 blobs), plus `[sanitizer] scan_extended_outbound = true` (`SanitizerConfig.scan_extended_outbound`, documented in `mcp-parity.example.toml`) as an opt-out escape hatch.
+
+### Fixed
+- **POSIX kill-switch & signal exit codes (`stdio_wrapper.py`):** `StdioShieldWrapper.run()` now returns exit code `1` whenever `_tripped` is set (preventing `-15`/`SIGTERM` or `-9`/`SIGKILL` child codes from leaking out after kill-switch termination on Linux), returns `2` when `audit_degraded` is set, and normalizes untripped negative POSIX signal returncodes via `128 - rc` (`128 + signal`).
+- **Dynamic `clientInfo` version (`cli/app.py`, `http_proxy.py`, `stdio_wrapper.py`):** Replaced all 7 hardcoded `"0.1.0"` and `"1.0"` `clientInfo` version strings in outbound `_meta`, discovery probes, re-verification probes, and bridge fallbacks with `mcp_parity.__version__` while keeping the synthesized upstream `serverInfo` fallback unchanged.
+
 ## [0.1.1] - Unreleased
 
 ### Fixed
