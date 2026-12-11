@@ -1,5 +1,7 @@
 # mcp-parity
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/mustafakayaaslann/mcp-parity/badge)](https://scorecard.dev/viewer/?uri=github.com/mustafakayaaslann/mcp-parity)
+
 [English README](README.md)
 
 `mcp-parity`, **MCP `2026-07-28`** ve **`2025-11-25` / `2025-06-18`** protokol sürümleri için geliştirilen yerel (`stdio` ve `Streamable HTTP` / `SSE`) bir **çalışma zamanı (runtime) güvenlik proxy'si ve alt süreç sarmalayıcısıdır**.
