@@ -1681,14 +1681,18 @@ def test_r1_determinism_across_budgets_and_large_benign_stdlib_allow() -> None:
     assert non_allow == [], f"False non-ALLOW on Python stdlib files: {non_allow[:10]}"
 
     if os.name != "nt":
-        # known false positive on POSIX stdlib, documented
+        # known false positive specific to musl/Alpine CPython builds, documented
         assert len(sysconfigdata_files) >= 1
         for sc_path in sysconfigdata_files:
             sc_content = sc_path.read_text(encoding="utf-8", errors="replace")
             sc_verdict = default_pipe.evaluate_text(sc_content, target=ScanTarget.TOOL_RESULT)
             sc_rules = [f.rule_id for f in sc_verdict.findings]
-            assert sc_verdict.action == RiskAction.BLOCK_CALL
-            assert "CMD_BACKTICK_EXEC" in sc_rules
+            if "`cat " in sc_content:
+                assert sc_verdict.action == RiskAction.BLOCK_CALL
+                assert "CMD_BACKTICK_EXEC" in sc_rules
+            else:
+                assert sc_verdict.action == RiskAction.ALLOW
+                assert sc_rules == []
 
     boundary_payload = (
         ("harmless log entry ok. " * 600)[:12_275]
