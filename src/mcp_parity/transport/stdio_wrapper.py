@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import ctypes
 import inspect
 import io
 import json
 import os
 import re
 import secrets
+import select
 import shutil
+import signal
+import stat
 import sys
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -175,7 +178,18 @@ def resolve_subprocess_command(
             prog, path_val=path_val, pathext_val=pathext_val
         )
     else:
-        resolved = shutil.which(prog, path=path_val)
+        search_dirs = [
+            clean_dir
+            for raw_dir in (path_val or "").split(os.pathsep)
+            for clean_dir in (raw_dir.strip().strip('"'),)
+            if clean_dir
+            and clean_dir not in (".", "./", ".\\")
+            and clean_dir.rstrip("/\\") != "."
+            and os.path.normpath(clean_dir) != "."
+        ]
+        resolved = (
+            shutil.which(prog, path=os.pathsep.join(search_dirs)) if search_dirs else None
+        )
 
     if resolved is not None:
         return [resolved, *parts[1:]]
@@ -200,10 +214,10 @@ def prepare_safe_subprocess_argv(
     for idx, part in enumerate(parts):
         if "\x00" in part:
             raise ValueError(f"Subprocess argv[{idx}] contains embedded NUL byte")
+    exe = parts[0]
+    if not os.path.dirname(exe):
+        raise FileNotFoundError(f"Executable not found on PATH: {exe}")
     if sys.platform == "win32":
-        exe = parts[0]
-        if not os.path.dirname(exe):
-            raise FileNotFoundError(f"Executable not found on PATH: {exe}")
         exe_stripped = exe.rstrip(" .")
         if exe_stripped != exe:
             raise ValueError(
@@ -261,6 +275,7 @@ def _set_windows_binary_mode(stream: Any) -> None:
 
 
 if sys.platform == "win32":
+    import ctypes
     import ctypes.wintypes as _wt
     import msvcrt as _msvcrt
 
@@ -597,6 +612,34 @@ async def _pump_win32_stdin_fd(
                 reader.feed_eof()
 
 
+async def _pump_posix_regular_stdin(
+    dup_fd: int,
+    reader: asyncio.StreamReader,
+    stop_event: asyncio.Event,
+) -> None:
+    """Async chunked pump for POSIX regular-file stdin (unsupported by connect_read_pipe)."""
+    fd_closed = False
+    try:
+        while not stop_event.is_set():
+            chunk = os.read(dup_fd, 65536)
+            if not chunk:
+                break
+            reader.feed_data(chunk)
+            await asyncio.sleep(0)
+    except asyncio.CancelledError:
+        raise
+    except OSError:
+        pass
+    finally:
+        if not fd_closed:
+            fd_closed = True
+            with contextlib.suppress(OSError):
+                os.close(dup_fd)
+        with contextlib.suppress(Exception):
+            if not reader.at_eof():
+                reader.feed_eof()
+
+
 def _sync_stdout_write(encoded: bytes) -> None:
     """Synchronous UTF-8 binary write to process stdout (executed inside _stdout_executor)."""
     buf = getattr(sys.stdout, "buffer", None)
@@ -678,6 +721,8 @@ class StdioShieldWrapper:
         self._endpoint_or_cmd = " ".join(self._command)
         self._proc: asyncio.subprocess.Process | None = None
         self._job_object: _Win32JobObject | None = None
+        self._posix_pgid: int | None = None
+        self._received_posix_signal: int | None = None
         self._killed = False
         self._tripped = False
         self._kill_executed = False
@@ -722,6 +767,19 @@ class StdioShieldWrapper:
                 max_workers=1, thread_name_prefix="parity-stdio-out"
             )
         return self._stdout_executor
+
+    def _signal_posix_pgid(self, sig: int) -> None:
+        if (
+            sys.platform == "win32"
+            or os.name == "nt"
+            or self._posix_pgid is None
+            or not hasattr(os, "killpg")
+        ):
+            return
+        if hasattr(os, "getpgrp") and self._posix_pgid == os.getpgrp():
+            return
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(self._posix_pgid, sig)
 
     async def _write_to_client(
         self, payload: dict[str, Any] | list[dict[str, Any]]
@@ -874,11 +932,78 @@ class StdioShieldWrapper:
             self._stdin_cleanup = _win_cleanup
             return reader
 
+        try:
+            st_mode = os.fstat(stdin_fd).st_mode
+        except OSError:
+            st_mode = 0
+
+        if stat.S_ISREG(st_mode):
+            dup_fd = os.dup(stdin_fd)
+            self._stdin_feed_task = asyncio.create_task(
+                _pump_posix_regular_stdin(dup_fd, reader, self._stdin_stop_event),
+                name="parity-stdio-posix-reg-stdin",
+            )
+
+            def _posix_reg_cleanup() -> None:
+                self._stdin_stop_event.set()
+
+            self._stdin_cleanup = _posix_reg_cleanup
+            return reader
+
+        def _start_posix_select_fallback() -> asyncio.StreamReader:
+            try:
+                fb_fd = os.dup(stdin_fd)
+            except OSError:
+                if not reader.at_eof():
+                    reader.feed_eof()
+                return reader
+
+            def _pump_posix_fallback_stdin() -> None:
+                try:
+                    while not self._stdin_stop_event.is_set():
+                        try:
+                            rlist, _, _ = select.select([fb_fd], [], [], 0.05)
+                        except (OSError, ValueError):
+                            break
+                        if not rlist:
+                            continue
+                        try:
+                            chunk = os.read(fb_fd, 65536)
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        with contextlib.suppress(RuntimeError):
+                            loop.call_soon_threadsafe(reader.feed_data, chunk)
+                finally:
+                    with contextlib.suppress(OSError):
+                        os.close(fb_fd)
+                    with contextlib.suppress(RuntimeError):
+                        loop.call_soon_threadsafe(reader.feed_eof)
+
+            self._stdin_feed_task = asyncio.create_task(
+                asyncio.to_thread(_pump_posix_fallback_stdin),
+                name="parity-stdio-posix-fb-stdin",
+            )
+
+            def _posix_fb_cleanup() -> None:
+                self._stdin_stop_event.set()
+
+            self._stdin_cleanup = _posix_fb_cleanup
+            return reader
+
+        if not (stat.S_ISFIFO(st_mode) or stat.S_ISSOCK(st_mode)):
+            return _start_posix_select_fallback()
+
         dup_fd = os.dup(stdin_fd)
         pipe_file = os.fdopen(dup_fd, "rb", buffering=0, closefd=True)
         try:
             protocol = asyncio.StreamReaderProtocol(reader, loop=loop)
             transport, _ = await loop.connect_read_pipe(lambda: protocol, pipe_file)
+        except (ValueError, OSError, NotImplementedError):
+            with contextlib.suppress(Exception):
+                pipe_file.close()
+            return _start_posix_select_fallback()
         except Exception:
             with contextlib.suppress(Exception):
                 pipe_file.close()
@@ -3995,6 +4120,9 @@ class StdioShieldWrapper:
         resolved_command = resolve_subprocess_command(self._command, env=env)
         resolved_command = prepare_safe_subprocess_argv(resolved_command, env=env)
 
+        self._posix_pgid = None
+        self._received_posix_signal = None
+
         if sys.platform == "win32":
             self._job_object = _Win32JobObject()
 
@@ -4006,6 +4134,56 @@ class StdioShieldWrapper:
         spawn_kwargs: dict[str, Any] = {}
         if use_suspended_spawn:
             spawn_kwargs["creationflags"] = _CREATE_SUSPENDED
+        elif sys.platform != "win32" and os.name != "nt":
+            spawn_kwargs["start_new_session"] = True
+
+        loop = asyncio.get_running_loop()
+        installed_sig_handlers: list[tuple[int, Any]] = []
+        signal_kill_tasks: list[asyncio.Task[Any]] = []
+
+        def _restore_posix_signal_handlers() -> None:
+            while installed_sig_handlers:
+                sig_num, prev_handler = installed_sig_handlers.pop()
+                with contextlib.suppress(Exception):
+                    loop.remove_signal_handler(sig_num)
+                with contextlib.suppress(Exception):
+                    signal.signal(sig_num, prev_handler)
+
+        if (
+            client_stdin is None
+            and client_stdout is None
+            and sys.platform != "win32"
+            and os.name != "nt"
+            and threading.current_thread() is threading.main_thread()
+        ):
+            def _on_posix_shutdown_signal(sig_num: int) -> None:
+                if self._received_posix_signal is None:
+                    self._received_posix_signal = sig_num
+                self._stdin_stop_event.set()
+                if not self._kill_switch_done:
+                    signal_kill_tasks.append(
+                        loop.create_task(
+                            self.kill_switch(
+                                f"Received POSIX signal {sig_num}",
+                                _is_cleanup=True,
+                            )
+                        )
+                    )
+
+            for sig_cand in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)):
+                if sig_cand is None:
+                    continue
+                try:
+                    prev_h = signal.getsignal(sig_cand)
+                except (OSError, ValueError):
+                    continue
+                if prev_h is signal.SIG_IGN:
+                    continue
+                try:
+                    loop.add_signal_handler(sig_cand, _on_posix_shutdown_signal, int(sig_cand))
+                    installed_sig_handlers.append((int(sig_cand), prev_h))
+                except (NotImplementedError, RuntimeError, OSError, ValueError):
+                    pass
 
         try:
             self._proc = await asyncio.create_subprocess_exec(
@@ -4017,14 +4195,32 @@ class StdioShieldWrapper:
                 limit=self.config.max_line_bytes,
                 **spawn_kwargs,
             )
+            if (
+                sys.platform != "win32"
+                and os.name != "nt"
+                and hasattr(os, "getpgid")
+                and hasattr(os, "killpg")
+                and getattr(self._proc, "_transport", None) is not None
+                and isinstance(getattr(self._proc, "pid", None), int)
+                and self._proc.pid > 0
+            ):
+                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                    pgid = os.getpgid(self._proc.pid)
+                    if pgid == self._proc.pid and (
+                        not hasattr(os, "getpgrp") or pgid != os.getpgrp()
+                    ):
+                        self._posix_pgid = pgid
             if self._job_object is not None:
                 self._job_object.assign_process_tree(self._proc)
             if use_suspended_spawn:
                 _resume_win32_process(self._proc)
         except Exception:
+            _restore_posix_signal_handlers()
             if self._job_object is not None:
                 self._job_object.terminate_and_close()
                 self._job_object = None
+            if hasattr(signal, "SIGKILL"):
+                self._signal_posix_pgid(signal.SIGKILL)
             if self._proc is not None:
                 if self._proc.returncode is None:
                     with contextlib.suppress(ProcessLookupError, OSError):
@@ -4041,7 +4237,6 @@ class StdioShieldWrapper:
                 self._stdout_executor = None
             raise
 
-        loop = asyncio.get_running_loop()
         reader = (
             client_stdin
             if client_stdin is not None
@@ -4092,6 +4287,10 @@ class StdioShieldWrapper:
             await self.kill_switch("Wrapper cancelled")
             raise
         finally:
+            _restore_posix_signal_handlers()
+            if signal_kill_tasks:
+                with contextlib.suppress(Exception):
+                    await asyncio.gather(*signal_kill_tasks, return_exceptions=True)
             if self._stdin_cleanup is not None:
                 self._stdin_cleanup()
             if self._stdin_feed_task is not None and not self._stdin_feed_task.done():
@@ -4122,6 +4321,8 @@ class StdioShieldWrapper:
             return 1
         if getattr(self.audit, "audit_degraded", False):
             return 2
+        if self._received_posix_signal is not None:
+            return 128 + int(self._received_posix_signal)
         return (128 - rc) if rc < 0 else rc
 
     async def _fail_closed_audit_degraded(
@@ -4193,6 +4394,8 @@ class StdioShieldWrapper:
                         await self._job_object.terminate_and_wait(timeout_sec=1.0)
 
                     if proc is not None and proc.returncode is None:
+                        if hasattr(signal, "SIGTERM"):
+                            self._signal_posix_pgid(signal.SIGTERM)
                         with contextlib.suppress(ProcessLookupError, OSError):
                             proc.terminate()
                         if proc.stdin is not None and not proc.stdin.is_closing():
@@ -4206,12 +4409,16 @@ class StdioShieldWrapper:
                         try:
                             await asyncio.wait_for(proc.wait(), timeout=timeout_sec)
                         except TimeoutError:
+                            if hasattr(signal, "SIGKILL"):
+                                self._signal_posix_pgid(signal.SIGKILL)
                             with contextlib.suppress(ProcessLookupError, OSError):
                                 proc.kill()
                             with contextlib.suppress(Exception):
                                 await asyncio.wait_for(proc.wait(), timeout=1.0)
                         except asyncio.CancelledError:
                             was_cancelled = True
+                            if hasattr(signal, "SIGKILL"):
+                                self._signal_posix_pgid(signal.SIGKILL)
                             with contextlib.suppress(ProcessLookupError, OSError):
                                 proc.kill()
                     elif proc is not None and proc.stdin is not None and not proc.stdin.is_closing():
@@ -4220,6 +4427,24 @@ class StdioShieldWrapper:
                 finally:
                     if self._job_object is not None:
                         self._job_object.terminate_and_close()
+                    if hasattr(signal, "SIGKILL"):
+                        self._signal_posix_pgid(signal.SIGKILL)
+                    if (
+                        sys.platform != "win32"
+                        and os.name != "nt"
+                        and self._posix_pgid is not None
+                        and not was_cancelled
+                        and hasattr(os, "killpg")
+                        and (not hasattr(os, "getpgrp") or self._posix_pgid != os.getpgrp())
+                    ):
+                        for _ in range(20):
+                            try:
+                                os.killpg(self._posix_pgid, 0)
+                            except ProcessLookupError:
+                                break
+                            except (PermissionError, OSError):
+                                break
+                            await asyncio.sleep(0.005)
                     if self._proc is not None and self._proc.returncode is None:
                         with contextlib.suppress(ProcessLookupError, OSError):
                             self._proc.kill()

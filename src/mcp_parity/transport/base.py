@@ -7,14 +7,13 @@ import atexit
 import base64
 import contextlib
 import contextvars
-import ctypes
-import ctypes.wintypes
 import functools
 import hashlib
 import inspect
 import json
 import os
 import re
+import signal
 import struct
 import sys
 import time
@@ -627,6 +626,44 @@ def _is_standard_pipeline(pipeline: Any) -> bool:
     return True
 
 
+def _record_verified_posix_pgid(proc: asyncio.subprocess.Process) -> int | None:
+    if (
+        sys.platform == "win32"
+        or os.name == "nt"
+        or not hasattr(os, "getpgid")
+        or not hasattr(os, "killpg")
+    ):
+        return None
+    if getattr(proc, "_transport", None) is None:
+        return None
+    pid = getattr(proc, "pid", None)
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        pgid = os.getpgid(pid)
+    except (ProcessLookupError, PermissionError, OSError):
+        return None
+    if pgid != pid:
+        return None
+    if hasattr(os, "getpgrp") and pgid == os.getpgrp():
+        return None
+    with contextlib.suppress(Exception):
+        proc._mcp_parity_pgid = pgid  # type: ignore[attr-defined]
+    return pgid
+
+
+def _kill_posix_pgid_sync(proc: asyncio.subprocess.Process, sig: int) -> None:
+    if sys.platform == "win32" or os.name == "nt" or not hasattr(os, "killpg"):
+        return
+    pgid = getattr(proc, "_mcp_parity_pgid", None)
+    if not isinstance(pgid, int) or pgid <= 0:
+        return
+    if hasattr(os, "getpgrp") and pgid == os.getpgrp():
+        return
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        os.killpg(pgid, sig)
+
+
 def _kill_proc_sync(proc: asyncio.subprocess.Process) -> None:
     if proc.stdin is not None:
         with contextlib.suppress(Exception):
@@ -634,6 +671,8 @@ def _kill_proc_sync(proc: asyncio.subprocess.Process) -> None:
     with contextlib.suppress(Exception):
         if proc.returncode is None:
             proc.kill()
+    if hasattr(signal, "SIGKILL"):
+        _kill_posix_pgid_sync(proc, signal.SIGKILL)
     transport = getattr(proc, "_transport", None)
     inner_popen = getattr(transport, "_proc", None) if transport is not None else None
     if transport is not None:
@@ -672,6 +711,9 @@ async def _reap_killed_proc_async(proc: asyncio.subprocess.Process) -> None:
 
 
 if sys.platform == "win32":
+    import ctypes
+    import ctypes.wintypes
+
     _WIN32_CREATE_SUSPENDED = 0x00000004
     _WIN32_JOB_EXTENDED_INFO_CLASS = 9
     _WIN32_JOB_LIMIT_KILL_ON_CLOSE = 0x00002000
@@ -865,6 +907,8 @@ class _ScanWorkerPool:
         with contextlib.suppress(Exception):
             if proc.returncode is None:
                 proc.kill()
+        if hasattr(signal, "SIGKILL"):
+            _kill_posix_pgid_sync(proc, signal.SIGKILL)
         with contextlib.suppress(RuntimeError):
             asyncio.create_task(_reap_killed_proc_async(proc))
 
@@ -884,6 +928,8 @@ class _ScanWorkerPool:
         )
         if use_suspended:
             spawn_kwargs["creationflags"] = _WIN32_CREATE_SUSPENDED
+        elif sys.platform != "win32" and os.name != "nt":
+            spawn_kwargs["start_new_session"] = True
 
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
@@ -895,6 +941,7 @@ class _ScanWorkerPool:
             str(os.getpid()),
             **spawn_kwargs,
         )
+        _record_verified_posix_pgid(proc)
         self._all_procs.add(proc)
         try:
             if use_suspended and self._job_object is not None:

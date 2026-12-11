@@ -388,7 +388,11 @@ def test_f10b_config_guard_option_aware_wrap_and_proxy_reconcile_extract(tmp_pat
         if name != "wrap":
             assert target.stdio is True
             assert target.cmd_argv is not None and target.cmd_argv[0] == "python"
-            assert reconciled["args"][reconciled["args"].index("--pin-mode", 3) + 1] == "strict"
+            wrap_idx = reconciled["args"].index("wrap")
+            assert (
+                reconciled["args"][reconciled["args"].index("--pin-mode", wrap_idx + 3) + 1]
+                == "strict"
+            )
         else:
             assert target.stdio is False
             assert target.target_str == "http://198.51.100.10:8080/mcp"

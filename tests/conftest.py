@@ -408,6 +408,9 @@ async def stdio_harness(
 
     yield _spawn
     for proc in procs:
+        if proc.stdin is not None:
+            with contextlib.suppress(Exception):
+                proc.stdin.close()
         if proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 proc.terminate()
@@ -418,6 +421,10 @@ async def stdio_harness(
                     proc.kill()
                 with contextlib.suppress(Exception):
                     await proc.wait()
+        proc_transport = getattr(proc, "_transport", None)
+        if proc_transport is not None:
+            with contextlib.suppress(Exception):
+                proc_transport.close()
 
 
 def pin_vulnmcp_stdio_server(

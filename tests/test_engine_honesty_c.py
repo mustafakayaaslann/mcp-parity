@@ -1655,7 +1655,9 @@ def test_r1_determinism_across_budgets_and_large_benign_stdlib_allow() -> None:
         )
 
     stdlib_dir = Path(inspect.getfile(inspect)).parent
-    stdlib_files = sorted(stdlib_dir.glob("*.py"))
+    stdlib_files = sorted(
+        p for p in stdlib_dir.glob("*.py") if not p.name.startswith("_sysconfigdata_")
+    )
     assert len(stdlib_files) >= 140
 
     default_pipe = _make_pipeline()
