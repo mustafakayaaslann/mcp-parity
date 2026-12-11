@@ -1520,6 +1520,148 @@ class StdioShieldWrapper:
                 raw_obj["params"] = new_params
         return True
 
+    async def _handle_client_response_outbound(
+        self,
+        envelope: JsonRpcResponse,
+        raw_obj: dict[str, Any],
+    ) -> bool:
+        """Scan legacy client->server JsonRpcResponse result/error before forwarding to proc."""
+        fields: list[tuple[str, str, bool]] = []
+        if "result" in raw_obj:
+            fields.append(("result", "CLIENT_RESPONSE_RESULT", False))
+        if "error" in raw_obj:
+            fields.append(("error", "CLIENT_RESPONSE_ERROR", True))
+
+        for field_key, target_label, escalate in fields:
+            val = raw_obj.get(field_key)
+            if not has_scannable_strings(val):
+                continue
+            try:
+                if isinstance(val, str):
+                    verdict = await evaluate_text_async(
+                        self.pipeline,
+                        val,
+                        target=ScanTarget.TOOL_CALL_ARGS,
+                        server_id=self.server_id,
+                        tool_name="client_response",
+                        method="client/response",
+                        config=self.config,
+                    )
+                    sanitized_val: Any = (
+                        verdict.sanitized_text if verdict.sanitized_text is not None else val
+                    )
+                else:
+                    verdict, sanitized_val = await evaluate_json_payload_async(
+                        self.pipeline,
+                        val,
+                        target=ScanTarget.TOOL_CALL_ARGS,
+                        server_id=self.server_id,
+                        tool_name="client_response",
+                        method="client/response",
+                        config=self.config,
+                    )
+            except PolicyViolationError as exc:
+                await self._audit(
+                    event_type="POLICY_VIOLATION",
+                    action="BLOCK_CALL",
+                    error_code=int(exc.code),
+                    details=exc.data,
+                )
+                if not self._killed and getattr(self.audit, "audit_degraded", False):
+                    await self._fail_closed_audit_degraded(drain_pending=True)
+                    return False
+                if envelope.id is not None and not self._killed and not self._tripped:
+                    await self._write_to_proc(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": envelope.id,
+                            "error": {
+                                "code": int(exc.code),
+                                "message": "Outbound client response blocked by mcp-parity security policy",
+                            },
+                        }
+                    )
+                return False
+
+            if escalate and verdict.action == RiskAction.SANITIZE:
+                verdict = EngineVerdict(
+                    action=RiskAction.BLOCK_CALL,
+                    risk_score=max(self.config.sanitizer.block_threshold, verdict.risk_score),
+                    findings=verdict.findings,
+                    sanitized_text=None,
+                    blocked_error_code=verdict.blocked_error_code
+                    or int(JsonRpcErrorCode.PROMPT_INJECTION_BLOCKED),
+                    latency_ms=verdict.latency_ms,
+                )
+
+            if verdict.action in (RiskAction.BLOCK_CALL, RiskAction.KILL_CONNECTION):
+                resp_err = build_verdict_shield_error(
+                    verdict,
+                    direction=TransportDirection.CLIENT_TO_SERVER,
+                    extra_data={"tool": "client_response", "target": target_label},
+                )
+                if verdict.action == RiskAction.KILL_CONNECTION:
+                    self._latch_kill_state()
+                    pending_errs = self._drain_remaining_pending_for_halt(
+                        reason=f"Session terminated: critical threat in outbound {target_label}",
+                    )
+                    await self._audit(
+                        event_type="SANITIZER_VERDICT",
+                        action=verdict.action.value,
+                        rule_id=first_rule_id(verdict),
+                        error_code=int(resp_err.code),
+                        risk_score=verdict.risk_score,
+                        details={"tool": "client_response", "target": target_label},
+                    )
+                    await self.kill_switch(
+                        f"Critical threat in outbound {target_label}",
+                        client_error=resp_err.to_jsonrpc_error_dict(None),
+                    )
+                    for pe in pending_errs:
+                        await self._write_to_client(pe)
+                else:
+                    await self._audit(
+                        event_type="SANITIZER_VERDICT",
+                        action=verdict.action.value,
+                        rule_id=first_rule_id(verdict),
+                        error_code=int(resp_err.code),
+                        risk_score=verdict.risk_score,
+                        details={"tool": "client_response", "target": target_label},
+                    )
+                    if not self._killed and getattr(self.audit, "audit_degraded", False):
+                        await self._fail_closed_audit_degraded(drain_pending=True)
+                        safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+                        return False
+                    if envelope.id is not None and not self._killed and not self._tripped:
+                        await self._write_to_proc(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": envelope.id,
+                                "error": {
+                                    "code": int(resp_err.code),
+                                    "message": "Outbound client response blocked by mcp-parity security policy",
+                                },
+                            }
+                        )
+                safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+                return False
+
+            if verdict.action == RiskAction.SANITIZE:
+                san_audit_res = await self._audit(
+                    event_type="SANITIZER_VERDICT",
+                    action="SANITIZE",
+                    rule_id=first_rule_id(verdict),
+                    risk_score=verdict.risk_score,
+                    details={"tool": "client_response", "target": target_label},
+                )
+                if is_audit_degraded_result(san_audit_res, self.audit):
+                    await self._fail_closed_audit_degraded(drain_pending=True)
+                    return False
+                raw_obj[field_key] = sanitized_val
+                safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+
+        return True
+
     def _sanitize_tools_catalog_sync(
         self, server_id: str, discovered: dict[str, Any]
     ) -> dict[str, Any]:
@@ -2523,6 +2665,14 @@ class StdioShieldWrapper:
                     ):
                         if not self._killed and getattr(self.audit, "audit_degraded", False):
                             await self._fail_closed_audit_degraded(drain_pending=True)
+                        if self._killed and not getattr(client_reader, "_buffer", None):
+                            break
+                        continue
+                    if (
+                        isinstance(envelope, JsonRpcResponse)
+                        and self.config.sanitizer.scan_extended_outbound
+                        and not await self._handle_client_response_outbound(envelope, raw_obj)
+                    ):
                         if self._killed and not getattr(client_reader, "_buffer", None):
                             break
                         continue

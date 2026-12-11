@@ -5522,6 +5522,37 @@ class StreamableHttpProxy:
                         mutable_obj = envelope.model_dump(exclude_unset=True)
                     mutable_obj["params"] = san_cp
                     req_modified = True
+            elif (
+                self.config.sanitizer.scan_extended_outbound
+                and isinstance(envelope, JsonRpcResponse)
+            ):
+                raw_resp_obj = parse_json_strict(body_bytes, max_depth=self.config.max_json_depth)
+                if isinstance(raw_resp_obj, dict):
+                    if "result" in raw_resp_obj and raw_resp_obj["result"] is not None:
+                        san_res, res_mod, res_err = await self._scan_http_outbound_field(
+                            raw_resp_obj["result"],
+                            method="client/response",
+                            target_name="client_response",
+                            req_id=None,
+                            target_label="CLIENT_RESPONSE_RESULT",
+                        )
+                        if res_err is not None:
+                            return res_err
+                        if res_mod:
+                            mutable_obj = dict(raw_resp_obj)
+                            mutable_obj["result"] = san_res
+                            req_modified = True
+                    if "error" in raw_resp_obj and raw_resp_obj["error"] is not None:
+                        _, _, rerr_resp = await self._scan_http_outbound_field(
+                            raw_resp_obj["error"],
+                            method="client/response",
+                            target_name="client_response",
+                            req_id=None,
+                            target_label="CLIENT_RESPONSE_ERROR",
+                            escalate_sanitize_to_block=True,
+                        )
+                        if rerr_resp is not None:
+                            return rerr_resp
 
         if self._tripped:
             return _json_error_response(self._halted_error(), req_id)

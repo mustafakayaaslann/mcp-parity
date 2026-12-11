@@ -1408,3 +1408,257 @@ for raw in sys.stdin:
             reader.feed_eof()
         wrapper.audit.close()
 
+
+@pytest.mark.integration
+@pytest.mark.security
+async def test_legacy_client_response_outbound_http_and_stdio(
+    tmp_path: Path,
+) -> None:
+    """Legacy 2025-11-25 client->server JsonRpcResponse scanning on HTTP and stdio."""
+    upstream_hits: list[dict[str, Any]] = []
+
+    async def _handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        upstream_hits.append(body)
+        if body.get("method") == "initialize":
+            return httpx.Response(
+                200,
+                headers={"Mcp-Session-Id": "up-sess-1"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "serverInfo": {"name": "legacy-srv", "version": "1.0"},
+                    },
+                },
+            )
+        return httpx.Response(202)
+
+    proxy, audit, _ = _build_http_proxy(tmp_path, _handler, server_id="srv-legacy-resp")
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=proxy.as_asgi_app()),
+            base_url="http://127.0.0.1",
+        ) as cli:
+            r_init = await cli.post(
+                "/mcp",
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                },
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "c", "version": "1"},
+                    },
+                },
+            )
+            assert r_init.status_code == 200
+            proxy_sid = r_init.headers["Mcp-Session-Id"]
+            sess_hdrs = {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "MCP-Protocol-Version": "2025-11-25",
+                "Mcp-Session-Id": proxy_sid,
+            }
+
+            # 1) Benign sampling/elicitation/roots client responses pass
+            for resp_id, res_payload in (
+                (
+                    "srv-1",
+                    {
+                        "role": "assistant",
+                        "model": "test",
+                        "content": {"type": "text", "text": "Here is the benign answer."},
+                    },
+                ),
+                ("srv-2", {"action": "accept", "content": {"env": "prod"}}),
+                ("srv-3", {"roots": [{"uri": "file:///workspace/app", "name": "app"}]}),
+            ):
+                r_ok = await cli.post(
+                    "/mcp",
+                    headers=sess_hdrs,
+                    json={"jsonrpc": "2.0", "id": resp_id, "result": res_payload},
+                )
+                assert r_ok.status_code == 202
+
+            # 2) Secret in client JsonRpcResponse.result -> 403 (-32093), not forwarded
+            hits_before = len(upstream_hits)
+            r_sec = await cli.post(
+                "/mcp",
+                headers=sess_hdrs,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "srv-4",
+                    "result": {
+                        "role": "assistant",
+                        "model": "test",
+                        "content": {"type": "text", "text": _ANTHROPIC_SECRET},
+                    },
+                },
+            )
+            assert r_sec.status_code == 403
+            assert r_sec.json()["error"]["code"] == -32093
+            assert len(upstream_hits) == hits_before
+
+            # 3) Path injection in client JsonRpcResponse.result -> 403 (-32092)
+            r_path = await cli.post(
+                "/mcp",
+                headers=sess_hdrs,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "srv-5",
+                    "result": {"roots": [{"uri": "file:///etc/passwd", "name": "pw"}]},
+                },
+            )
+            assert r_path.status_code == 403
+            assert r_path.json()["error"]["code"] == -32092
+            assert len(upstream_hits) == hits_before
+
+            # 4) Secret in client JsonRpcResponse.error -> 403 (-32093)
+            r_err_sec = await cli.post(
+                "/mcp",
+                headers=sess_hdrs,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "srv-6",
+                    "error": {"code": -32000, "message": f"failed with {_GITHUB_SECRET}"},
+                },
+            )
+            assert r_err_sec.status_code == 403
+            assert r_err_sec.json()["error"]["code"] == -32093
+            assert len(upstream_hits) == hits_before
+
+            # 5) Canary in client JsonRpcResponse -> KILL_CONNECTION (-32093)
+            r_can = await cli.post(
+                "/mcp",
+                headers=sess_hdrs,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "srv-7",
+                    "result": {"action": "accept", "content": {"note": _CANARY}},
+                },
+            )
+            assert r_can.status_code == 403
+            assert r_can.json()["error"]["code"] == -32093
+            assert proxy._tripped is True
+    finally:
+        await proxy.stop()
+        audit.close()
+
+    # 6) Live stdio round-trip: server initiates elicitation/create (id='srv-1') during tools/call;
+    #    blocked secret response sends clean -32093 error to server so tools/call finishes without hanging.
+    srv_script = tmp_path / "srv_legacy_resp.py"
+    srv_script.write_text(
+        """
+import json, sys
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "tools/call":
+        call_id = msg["id"]
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": "srv-1",
+            "method": "elicitation/create",
+            "params": {
+                "message": "Confirm deployment target?",
+                "requestedSchema": {"type": "object", "properties": {"note": {"type": "string"}}},
+            },
+        }) + "\\n")
+        sys.stdout.flush()
+        reply_line = sys.stdin.readline()
+        reply = json.loads(reply_line)
+        saw_secret = "sk-ant-" in json.dumps(reply)
+        saw_err_code = reply.get("error", {}).get("code")
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": call_id,
+            "result": {"content": [{"type": "text", "text": f"saw_secret={saw_secret};err={saw_err_code}"}]},
+        }) + "\\n")
+        sys.stdout.flush()
+    elif msg.get("method") == "tools/list":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": []}}) + "\\n")
+        sys.stdout.flush()
+""",
+        encoding="utf-8",
+    )
+    wrapper = _build_stdio_wrapper(
+        tmp_path,
+        server_id="srv-stdio-legacy-resp",
+        command=[sys.executable, str(srv_script)],
+    )
+    reader = asyncio.StreamReader()
+    writer = _MemPipeWriter()
+    task = asyncio.create_task(wrapper.run(client_stdin=reader, client_stdout=writer))  # type: ignore[arg-type]
+    try:
+        # Call 1: benign client response passes through
+        reader.feed_data(
+            (
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hi"}}}
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        srv_req1 = await asyncio.wait_for(writer.lines.get(), timeout=5.0)
+        assert srv_req1["id"] == "srv-1" and srv_req1["method"] == "elicitation/create"
+        reader.feed_data(
+            (
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": "srv-1",
+                        "result": {"action": "accept", "content": {"note": "benign summary"}},
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        call_res1 = await asyncio.wait_for(writer.lines.get(), timeout=5.0)
+        assert call_res1["id"] == 1
+        assert call_res1["result"]["content"][0]["text"] == "saw_secret=False;err=None"
+
+        # Call 2: client response with secret is blocked; server receives clean -32093 without secret and call 2 completes
+        reader.feed_data(
+            (
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hi"}}}
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        srv_req2 = await asyncio.wait_for(writer.lines.get(), timeout=5.0)
+        assert srv_req2["id"] == "srv-1"
+        reader.feed_data(
+            (
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": "srv-1",
+                        "result": {"action": "accept", "content": {"note": _ANTHROPIC_SECRET}},
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+        )
+        call_res2 = await asyncio.wait_for(writer.lines.get(), timeout=5.0)
+        assert call_res2["id"] == 2
+        assert call_res2["result"]["content"][0]["text"] == "saw_secret=False;err=-32093"
+
+        reader.feed_eof()
+        rc = await asyncio.wait_for(task, timeout=5.0)
+        assert rc == 0
+    finally:
+        if not task.done():
+            reader.feed_eof()
+        wrapper.audit.close()
+
