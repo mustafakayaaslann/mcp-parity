@@ -2744,10 +2744,11 @@ class AuditLogger:
         return self._log_events_batch_sync([event])[0]
 
     async def _drain_async_batches(self, state: _AsyncBatchState) -> None:
+        batch: list[tuple[AuditEvent, asyncio.Future[AuditWriteResult]]] = []
         try:
             while True:
                 await asyncio.sleep(0)
-                batch: list[tuple[AuditEvent, asyncio.Future[AuditWriteResult]]] = []
+                batch = []
                 with self._async_state_lock:
                     while state.queue and len(batch) < _MAX_ASYNC_BATCH_SIZE:
                         batch.append(state.queue.popleft())
@@ -2776,10 +2777,14 @@ class AuditLogger:
                 for (_ev, fut), res in zip(batch, results, strict=True):
                     if not fut.done():
                         fut.set_result(res)
+                batch = []
         except BaseException as exc:
-            if not isinstance(exc, asyncio.CancelledError) and not self._audit_degraded:
+            is_shutdown = isinstance(
+                exc, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)
+            )
+            if not is_shutdown and not self._audit_degraded:
                 self._mark_degraded(f"Audit async persistence failed: {exc}")
-            pending: list[tuple[AuditEvent, asyncio.Future[AuditWriteResult]]] = []
+            pending: list[tuple[AuditEvent, asyncio.Future[AuditWriteResult]]] = list(batch)
             with self._async_state_lock:
                 while state.queue:
                     pending.append(state.queue.popleft())
@@ -2788,7 +2793,7 @@ class AuditLogger:
             err_res = AuditWriteResult(
                 ok=False,
                 persisted=False,
-                degraded=True,
+                degraded=self._audit_degraded,
                 seq=None,
                 error=str(exc),
             )

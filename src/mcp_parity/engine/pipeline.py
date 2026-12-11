@@ -2068,10 +2068,7 @@ class SanitizerPipeline:
                     )
                 deep_classifier = OnnxSemanticClassifier(config.onnx_model_path, fail_closed=True)
             elif isinstance(deep_classifier, OnnxSemanticClassifier):
-                if config.onnx_model_path is not None or (
-                    deep_classifier._session is None and not deep_classifier._load_failed
-                ):
-                    deep_classifier.ensure_loaded()
+                deep_classifier.ensure_loaded(fail_closed=True)
             elif not getattr(deep_classifier, "is_available", True):
                 raise OnnxClassifierError(
                     f"Deep classifier '{getattr(deep_classifier, 'name', type(deep_classifier).__name__)}' "

@@ -786,6 +786,91 @@ def test_issue2_happy_path_disabled_and_enabled(
     assert run_calls == [str(valid_model)]
 
 
+@pytest.mark.security
+@pytest.mark.unit
+def test_issue2_prebuilt_onnx_classifier_cannot_fail_open(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg_on = SanitizerConfig(enable_onnx_deep_path=True, onnx_model_path=None)
+    cfg_off = SanitizerConfig(enable_onnx_deep_path=False, onnx_model_path=None)
+
+    def _build_pipe(cfg: SanitizerConfig, clf: classifier_mod.OnnxSemanticClassifier) -> SanitizerPipeline:
+        return SanitizerPipeline(
+            cfg,
+            CanonicalNormalizer(cfg),
+            DeterministicRuleScanner(cfg),
+            classifier_mod.LexicalHeuristicScorer(),
+            deep_classifier=clf,
+        )
+
+    # 1. Missing onnxruntime (both probed _load_failed=True and fresh unprobed)
+    existing_model = tmp_path / "prebuilt_missing_rt.onnx"
+    existing_model.write_bytes(b"dummy-onnx")
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)
+
+    clf_rt_probed = classifier_mod.OnnxSemanticClassifier(existing_model)
+    assert clf_rt_probed.is_available is False  # sets _load_failed=True
+    with pytest.raises(classifier_mod.OnnxClassifierError, match="onnxruntime"):
+        _build_pipe(cfg_on, clf_rt_probed)
+
+    clf_rt_fresh = classifier_mod.OnnxSemanticClassifier(existing_model)
+    with pytest.raises(classifier_mod.OnnxClassifierError, match="onnxruntime"):
+        _build_pipe(cfg_on, clf_rt_fresh)
+
+    # 2. Missing model file (with onnxruntime present)
+    class _FakeSession:
+        def __init__(self, path: str, **kwargs: Any) -> None:
+            self.path = path
+
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        types.SimpleNamespace(InferenceSession=_FakeSession),
+    )
+    missing_model = tmp_path / "does_not_exist_prebuilt.onnx"
+    clf_missing_file = classifier_mod.OnnxSemanticClassifier(missing_model)
+    with pytest.raises(classifier_mod.OnnxClassifierError, match="does_not_exist_prebuilt\\.onnx"):
+        _build_pipe(cfg_on, clf_missing_file)
+
+    # 3. Failing InferenceSession (both probed _load_failed=True and unprobed)
+    bad_model = tmp_path / "corrupt_prebuilt.onnx"
+    bad_model.write_bytes(b"bad-bytes")
+
+    class _BrokenSession:
+        def __init__(self, path: str, **kwargs: Any) -> None:
+            raise RuntimeError("InvalidProtobuf: prebuilt load failure")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        types.SimpleNamespace(InferenceSession=_BrokenSession),
+    )
+    clf_bad_probed = classifier_mod.OnnxSemanticClassifier(bad_model)
+    assert clf_bad_probed.is_available is False
+    with pytest.raises(classifier_mod.OnnxClassifierError, match="InvalidProtobuf"):
+        _build_pipe(cfg_on, clf_bad_probed)
+
+    clf_bad_fresh = classifier_mod.OnnxSemanticClassifier(bad_model)
+    with pytest.raises(classifier_mod.OnnxClassifierError, match="InvalidProtobuf"):
+        _build_pipe(cfg_on, clf_bad_fresh)
+
+    # 4. Option OFF with pre-built failing classifier still initializes cleanly
+    pipe_off = _build_pipe(cfg_off, clf_bad_probed)
+    assert pipe_off.evaluate_text("Normal status report ok.", target=ScanTarget.TOOL_RESULT).action == RiskAction.ALLOW
+
+    # 5. Valid pre-built classifier succeeds with enable_onnx_deep_path=True
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        types.SimpleNamespace(InferenceSession=_FakeSession),
+    )
+    clf_ok = classifier_mod.OnnxSemanticClassifier(bad_model)
+    pipe_ok = _build_pipe(cfg_on, clf_ok)
+    assert pipe_ok._deep_classifier is clf_ok
+    assert clf_ok._session is not None
+
+
 # ---------------------------------------------------------------------------
 # Issue 3: Background .head sidecar anchor OSError must mark audit degraded
 # ---------------------------------------------------------------------------
@@ -1052,6 +1137,68 @@ def test_issue3_background_sync_anchor_head_read_oserror_marks_degraded(
             expected_epoch=snap_epoch,
             sync=True,
         )
+        assert logger.audit_degraded is True
+        assert logger.last_audit_error is not None
+    finally:
+        logger.close()
+
+
+@pytest.mark.security
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: asyncio.CancelledError("task cancelled during shutdown"),
+        lambda: KeyboardInterrupt("SIGINT shutdown"),
+        lambda: SystemExit(0),
+    ],
+)
+async def test_issue3_async_batch_shutdown_exceptions_do_not_mark_degraded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exc_factory: Any,
+) -> None:
+    state_dir = tmp_path / "state_i3_shutdown"
+    monkeypatch.setenv("MCP_PARITY_STATE_DIR", str(state_dir))
+    log_path = tmp_path / "issue3_shutdown.jsonl"
+    logger = AuditLogger(log_path, warn_if_unkeyed=False, durable_fsync=False)
+    try:
+        async def _raise_shutdown(*args: Any, **kwargs: Any) -> Any:
+            raise exc_factory()
+
+        with monkeypatch.context() as mp:
+            mp.setattr(asyncio, "to_thread", _raise_shutdown)
+            res = await logger.log_event(
+                AuditEvent(server_id="srv-sd", transport="http", event_type="INIT", action="ALLOW")
+            )
+            assert res.ok is False
+            assert res.persisted is False
+            assert res.degraded is False
+
+        assert logger.audit_degraded is False
+        assert logger.last_audit_error is None
+
+        # Subsequent normal writes succeed because shutdown did not corrupt or degrade the log.
+        ok_res = await logger.log_event(
+            AuditEvent(server_id="srv-sd", transport="http", event_type="INIT", action="ALLOW")
+        )
+        assert ok_res.ok is True
+        assert logger.audit_degraded is False
+
+        # Contrast: non-shutdown BaseException failure MUST still mark degraded.
+        class _FatalAsyncError(BaseException):
+            pass
+
+        async def _raise_fatal(*args: Any, **kwargs: Any) -> Any:
+            raise _FatalAsyncError("unexpected non-shutdown base error")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(asyncio, "to_thread", _raise_fatal)
+            bad_res = await logger.log_event(
+                AuditEvent(server_id="srv-sd", transport="http", event_type="INIT", action="ALLOW")
+            )
+            assert bad_res.ok is False
+            assert bad_res.degraded is True
         assert logger.audit_degraded is True
         assert logger.last_audit_error is not None
     finally:

@@ -355,7 +355,7 @@ class OnnxSemanticClassifier:
         self._load_failed: bool = False
         self._featurizer = LexicalHeuristicScorer()
         if fail_closed:
-            self.ensure_loaded()
+            self.ensure_loaded(fail_closed=True)
 
     @property
     def name(self) -> str:
@@ -386,8 +386,10 @@ class OnnxSemanticClassifier:
         except TypeError:
             return ort.InferenceSession(str(self._model_path))
 
-    def ensure_loaded(self) -> Any:
-        """Strictly load the ONNX InferenceSession or raise OnnxClassifierError."""
+    def ensure_loaded(self, *, fail_closed: bool = True) -> Any:
+        """Load the ONNX InferenceSession; raise OnnxClassifierError when fail_closed is True."""
+        if not fail_closed:
+            return self._ensure_session()
         if self._session is not None:
             return self._session
         if not self._raw_model_path:
