@@ -4181,7 +4181,11 @@ async def _inspect_single_inbound_dict(
 
     # 3b) JSON-RPC Result response
     result = msg_obj["result"]
-    if req_method in _CATALOG_METHODS:
+    if req_method in _CATALOG_METHODS and not (
+        req_method == "prompts/get"
+        and isinstance(result, dict)
+        and result.get("resultType") == "input_required"
+    ):
         verified_res, cat_err = await verify_schema_catalog_response(
             method=req_method,
             server_id=server_id,

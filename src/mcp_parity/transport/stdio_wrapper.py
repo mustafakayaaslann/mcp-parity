@@ -1228,6 +1228,134 @@ class StdioShieldWrapper:
 
         return True, payload, False
 
+    async def _handle_prompts_or_completion_outbound(
+        self,
+        req_id: JsonRpcId,
+        method: str,
+        raw_obj: dict[str, Any],
+        params: dict[str, Any],
+    ) -> bool:
+        """Scan prompts/get and completion/complete outbound parameters."""
+        if method == "prompts/get":
+            prompt_name = params.get("name")
+            if prompt_name is not None:
+                ok_n, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    prompt_name,
+                    target_label="PROMPT_GET_NAME",
+                    tool_name=str(prompt_name) if isinstance(prompt_name, str) else None,
+                    escalate_sanitize_to_block=True,
+                )
+                if not ok_n:
+                    return False
+            tname = str(prompt_name) if isinstance(prompt_name, str) else None
+            if "requestState" in params and params["requestState"] is not None:
+                ok_rs, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["requestState"],
+                    target_label="MRTR_REQUEST_STATE",
+                    tool_name=tname,
+                    dlp_only=True,
+                )
+                if not ok_rs:
+                    return False
+            if "arguments" in params and params["arguments"] is not None:
+                ok_a, san_a, mod_a = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["arguments"],
+                    target_label="PROMPT_GET_ARGS",
+                    tool_name=tname,
+                )
+                if not ok_a:
+                    return False
+                if mod_a:
+                    if not isinstance(raw_obj.get("params"), dict):
+                        raw_obj["params"] = {}
+                    raw_obj["params"]["arguments"] = san_a
+            if "inputResponses" in params and params["inputResponses"] is not None:
+                ok_ir, san_ir, mod_ir = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["inputResponses"],
+                    target_label="MRTR_INPUT_RESPONSES",
+                    tool_name=tname,
+                )
+                if not ok_ir:
+                    return False
+                if mod_ir:
+                    if not isinstance(raw_obj.get("params"), dict):
+                        raw_obj["params"] = {}
+                    raw_obj["params"]["inputResponses"] = san_ir
+            return True
+
+        if method == "completion/complete":
+            if "ref" in params and params["ref"] is not None:
+                ok_ref, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["ref"],
+                    target_label="COMPLETION_REF",
+                    escalate_sanitize_to_block=True,
+                )
+                if not ok_ref:
+                    return False
+            arg_obj = params.get("argument")
+            if isinstance(arg_obj, dict):
+                if "name" in arg_obj and arg_obj["name"] is not None:
+                    ok_an, _, _ = await self._scan_stdio_outbound_field(
+                        req_id,
+                        method,
+                        arg_obj["name"],
+                        target_label="COMPLETION_ARGUMENT_NAME",
+                        escalate_sanitize_to_block=True,
+                    )
+                    if not ok_an:
+                        return False
+                if "value" in arg_obj and arg_obj["value"] is not None:
+                    ok_av, san_av, mod_av = await self._scan_stdio_outbound_field(
+                        req_id,
+                        method,
+                        arg_obj["value"],
+                        target_label="COMPLETION_ARGUMENT",
+                    )
+                    if not ok_av:
+                        return False
+                    if mod_av:
+                        if not isinstance(raw_obj.get("params"), dict):
+                            raw_obj["params"] = {}
+                        if not isinstance(raw_obj["params"].get("argument"), dict):
+                            raw_obj["params"]["argument"] = dict(arg_obj)
+                        raw_obj["params"]["argument"]["value"] = san_av
+            elif arg_obj is not None:
+                ok_a, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    arg_obj,
+                    target_label="COMPLETION_ARGUMENT",
+                    escalate_sanitize_to_block=True,
+                )
+                if not ok_a:
+                    return False
+            if "context" in params and params["context"] is not None:
+                ok_ctx, san_ctx, mod_ctx = await self._scan_stdio_outbound_field(
+                    req_id,
+                    method,
+                    params["context"],
+                    target_label="COMPLETION_CONTEXT",
+                )
+                if not ok_ctx:
+                    return False
+                if mod_ctx:
+                    if not isinstance(raw_obj.get("params"), dict):
+                        raw_obj["params"] = {}
+                    raw_obj["params"]["context"] = san_ctx
+            return True
+
+        return True
+
     def _sanitize_tools_catalog_sync(
         self, server_id: str, discovered: dict[str, Any]
     ) -> dict[str, Any]:
@@ -2140,6 +2268,18 @@ class StdioShieldWrapper:
                     # --- [H] başlangıç ---
                     elif not await self._scan_stdio_params_meta(
                         req_id, method, raw_obj, tool_name=target_name
+                    ):
+                        if not self._killed and getattr(self.audit, "audit_degraded", False):
+                            await self._fail_closed_audit_degraded(drain_pending=True)
+                        if self._killed and not getattr(client_reader, "_buffer", None):
+                            break
+                        continue
+                    elif (
+                        self.config.sanitizer.scan_extended_outbound
+                        and method in {"prompts/get", "completion/complete"}
+                        and not await self._handle_prompts_or_completion_outbound(
+                            req_id, method, raw_obj, params
+                        )
                     ):
                         if not self._killed and getattr(self.audit, "audit_degraded", False):
                             await self._fail_closed_audit_degraded(drain_pending=True)

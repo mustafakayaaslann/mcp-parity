@@ -5126,19 +5126,180 @@ class StreamableHttpProxy:
                 if self._tripped:
                     return _json_error_response(self._halted_error(), req_id)
 
-        elif request_meta and req_method is not None:
-            san_meta, meta_mod, meta_err_resp = await self._scan_http_params_meta(
-                request_meta, method=req_method, target_name=target_name, req_id=req_id
-            )
-            if meta_err_resp is not None:
-                return meta_err_resp
-            if self._tripped:
-                return _json_error_response(self._halted_error(), req_id)
-            if meta_mod:
-                if mutable_obj is None:
-                    mutable_obj = envelope.model_dump(exclude_unset=True)
-                mutable_obj["params"]["_meta"] = san_meta
-                req_modified = True
+        else:
+            if request_meta and req_method is not None:
+                san_meta, meta_mod, meta_err_resp = await self._scan_http_params_meta(
+                    request_meta, method=req_method, target_name=target_name, req_id=req_id
+                )
+                if meta_err_resp is not None:
+                    return meta_err_resp
+                if self._tripped:
+                    return _json_error_response(self._halted_error(), req_id)
+                if meta_mod:
+                    if mutable_obj is None:
+                        mutable_obj = envelope.model_dump(exclude_unset=True)
+                    mutable_obj["params"]["_meta"] = san_meta
+                    req_modified = True
+
+            if (
+                self.config.sanitizer.scan_extended_outbound
+                and isinstance(envelope, JsonRpcRequest)
+                and req_method in {"prompts/get", "completion/complete"}
+            ):
+                if req_method == "prompts/get":
+                    if "requestState" in params and params["requestState"] is not None:
+                        try:
+                            unwrapped = self.auth_guard.unwrap_and_verify_mrtr_state(
+                                self.server_id,
+                                target_name or "prompts/get",
+                                str(params["requestState"]),
+                                session_id=f"{spoken_version}:{parsed_headers.mcp_session_id or '__stateless__'}",
+                                principal_key=req_principal_key,
+                            )
+                            if mutable_obj is None:
+                                mutable_obj = envelope.model_dump(exclude_unset=True)
+                            mutable_obj["params"]["requestState"] = unwrapped
+                            req_modified = True
+                        except TokenPassthroughError as exc:
+                            await self._audit(
+                                event_type="AUTH_BLOCK",
+                                action="BLOCK_CALL",
+                                error_code=int(exc.code),
+                                details=exc.data,
+                            )
+                            return _json_error_response(exc, req_id)
+
+                    if "name" in params and params["name"] is not None:
+                        _, _, pn_err = await self._scan_http_outbound_field(
+                            params["name"],
+                            method="prompts/get",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="PROMPT_GET_NAME",
+                            escalate_sanitize_to_block=True,
+                        )
+                        if pn_err is not None:
+                            return pn_err
+
+                    if "requestState" in params and params["requestState"] is not None:
+                        rs_val = (
+                            mutable_obj["params"]["requestState"]
+                            if mutable_obj is not None
+                            else params["requestState"]
+                        )
+                        _, _, prs_err = await self._scan_http_outbound_field(
+                            rs_val,
+                            method="prompts/get",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="MRTR_REQUEST_STATE",
+                            dlp_only=True,
+                        )
+                        if prs_err is not None:
+                            return prs_err
+
+                    if "arguments" in params and params["arguments"] is not None:
+                        san_pa, pa_mod, pa_err = await self._scan_http_outbound_field(
+                            params["arguments"],
+                            method="prompts/get",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="PROMPT_GET_ARGS",
+                        )
+                        if pa_err is not None:
+                            return pa_err
+                        if pa_mod:
+                            if mutable_obj is None:
+                                mutable_obj = envelope.model_dump(exclude_unset=True)
+                            mutable_obj["params"]["arguments"] = san_pa
+                            req_modified = True
+
+                    if "inputResponses" in params and params["inputResponses"] is not None:
+                        san_pir, pir_mod, pir_err = await self._scan_http_outbound_field(
+                            params["inputResponses"],
+                            method="prompts/get",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="MRTR_INPUT_RESPONSES",
+                        )
+                        if pir_err is not None:
+                            return pir_err
+                        if pir_mod:
+                            if mutable_obj is None:
+                                mutable_obj = envelope.model_dump(exclude_unset=True)
+                            mutable_obj["params"]["inputResponses"] = san_pir
+                            req_modified = True
+
+                elif req_method == "completion/complete":
+                    if "ref" in params and params["ref"] is not None:
+                        _, _, ref_err = await self._scan_http_outbound_field(
+                            params["ref"],
+                            method="completion/complete",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="COMPLETION_REF",
+                            escalate_sanitize_to_block=True,
+                        )
+                        if ref_err is not None:
+                            return ref_err
+
+                    arg_obj = params.get("argument")
+                    if isinstance(arg_obj, dict):
+                        if "name" in arg_obj and arg_obj["name"] is not None:
+                            _, _, an_err = await self._scan_http_outbound_field(
+                                arg_obj["name"],
+                                method="completion/complete",
+                                target_name=target_name,
+                                req_id=req_id,
+                                target_label="COMPLETION_ARGUMENT_NAME",
+                                escalate_sanitize_to_block=True,
+                            )
+                            if an_err is not None:
+                                return an_err
+                        if "value" in arg_obj and arg_obj["value"] is not None:
+                            san_av, av_mod, av_err = await self._scan_http_outbound_field(
+                                arg_obj["value"],
+                                method="completion/complete",
+                                target_name=target_name,
+                                req_id=req_id,
+                                target_label="COMPLETION_ARGUMENT",
+                            )
+                            if av_err is not None:
+                                return av_err
+                            if av_mod:
+                                if mutable_obj is None:
+                                    mutable_obj = envelope.model_dump(exclude_unset=True)
+                                if not isinstance(mutable_obj["params"].get("argument"), dict):
+                                    mutable_obj["params"]["argument"] = dict(arg_obj)
+                                mutable_obj["params"]["argument"]["value"] = san_av
+                                req_modified = True
+                    elif arg_obj is not None:
+                        _, _, a_err = await self._scan_http_outbound_field(
+                            arg_obj,
+                            method="completion/complete",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="COMPLETION_ARGUMENT",
+                            escalate_sanitize_to_block=True,
+                        )
+                        if a_err is not None:
+                            return a_err
+
+                    if "context" in params and params["context"] is not None:
+                        san_ctx, ctx_mod, ctx_err = await self._scan_http_outbound_field(
+                            params["context"],
+                            method="completion/complete",
+                            target_name=target_name,
+                            req_id=req_id,
+                            target_label="COMPLETION_CONTEXT",
+                        )
+                        if ctx_err is not None:
+                            return ctx_err
+                        if ctx_mod:
+                            if mutable_obj is None:
+                                mutable_obj = envelope.model_dump(exclude_unset=True)
+                            mutable_obj["params"]["context"] = san_ctx
+                            req_modified = True
 
         if self._tripped:
             return _json_error_response(self._halted_error(), req_id)
