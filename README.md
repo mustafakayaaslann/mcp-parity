@@ -62,6 +62,14 @@ Measured on unmodified public datasets with the default configuration. Full deta
 
 The scanner catches canonical "ignore previous instructions" patterns and encoded variants. It does not catch paraphrased or role-play injections, and it scored 0 out of 31 on German, Spanish, French and Russian samples. I tuned it for zero false positives on real code and documents instead.
 
+## Real-world results
+
+Tested in `v0.1.1` with default settings across three experiments — full report, raw CSVs, and reproduction scripts in [experiments/realworld/REPORT.md](experiments/realworld/REPORT.md):
+- **Live compatibility (`N=50` calls/server):** `8/8` `stdio` servers (`wrap`, median overhead `+13.25` to `+14.96 ms` on fast local servers) and `1/1` Streamable HTTP server (`proxy`, `50/50` timed calls, `+0.62 ms` median overhead; fixed from `4/50` in `v0.1.0`) passed `pin`, `verify`, `tools/call`, and `audit --verify-chain` with `0` false positives.
+- **Public attack replicas (`10` sub-cases across `5` families):** `7/10` blocked (`a1` schema rug-pull, `b1`/`c2a` `<IMPORTANT>` poisoning & steering, `c1` shared-lockfile shadowing, `d1`/`d2` shared & standalone mixed-script homoglyphs, `e` env harvesting/canary leak; up from `6/10` in `v0.1.0`).
+- **Honest limits (`3/10` missed):** code-only backend rug-pulls with unchanged wire schemas (`a2`), paraphrased natural-language tool poisoning (`b2`), and plain-prose cross-tool description steering (`c2b`).
+- **Passive ecosystem scan (isolated Linux VM, `tools/list` only):** `52` public npm/PyPI packages (`638` tools) scanned — `0` true positives, `0/638` mixed-script tool-name false positives, and `0` remaining text false positives in `v0.1.1` (down from `1/638` on `@sentry/mcp-server` inline backticks in `v0.1.0`).
+
 ## Quickstart (Windows 11, Python 3.12, PowerShell)
 
 ```powershell

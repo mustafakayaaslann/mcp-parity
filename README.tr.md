@@ -141,6 +141,14 @@ Aşağıdaki rakamlar `integration` (`c928646`) üzerinde [`BENCHMARKS.md`](BENC
 - **`pydoc` düz metin modül kılavuzları** (`N = 10`, `189 KiB`'a kadar): `10/10 ALLOW` (`%0,00` FPR, `max score 0.0694`).
 - Sentetik decoder/homoglyph alt kümeleri (`encoded`, `homoglyph`), `14/14` medya doğrulama ve performans gecikme ölçümleri için [`BENCHMARKS.md`](BENCHMARKS.md) dosyasına bakın.
 
+### Gerçek Dünya Test Sonuçları
+
+Varsayılan ayarlarla (`v0.1.1`) üç deneyde ölçülmüştür; tam rapor, ham CSV verileri ve tekrar çalıştırma betikleri için [`experiments/realworld/REPORT.md`](experiments/realworld/REPORT.md) dosyasına bakın:
+- **Canlı sunucu uyumluluğu (`N=50` çağrı/sunucu):** `8/8` `stdio` sunucusu (`wrap`, hızlı yerel sunucularda medyan `+13,25` – `+14,96 ms` ek gecikme) ve `1/1` Streamable HTTP sunucusu (`proxy`, `50/50` zamanlı çağrı, `+0,62 ms` medyan ek gecikme; `v0.1.0`'daki `4/50` hatası giderildi) `0` yanlış pozitif ile `pin`, `verify`, `tools/call` ve `audit --verify-chain` adımlarını geçti.
+- **Bilinen MCP saldırı kopyaları (`5` ailede `10` alt senaryo):** `7/10` engellendi (`a1` şema rug-pull, `b1`/`c2a` `<IMPORTANT>` zehirleme ve yönlendirme, `c1` aynı kilit dosyasında gölgeleme, `d1`/`d2` ortak ve tekil karışık alfabe homoglyph, `e` ortam değişkeni sızıntısı/canary; `v0.1.0`'da `6/10`).
+- **Dürüst sınırlar (`3/10` kaçırılan):** ağ şemasını değiştirmeyen salt kod içi rug-pull (`a2`), yeniden ifade edilmiş doğal dil zehirlemesi (`b2`) ve tetikleyici etiketsiz düz metin araç yönlendirmesi (`c2b`).
+- **Pasif ekosistem taraması (izole Linux VM, yalnızca `tools/list`):** `52` açık npm/PyPI paketi (`638` araç) tarandı — `0` gerçek pozitif, `0/638` araç adı yanlış pozitifi ve `v0.1.1` ile `0` kalan metin yanlış pozitifi (`v0.1.0`'daki `@sentry/mcp-server` satır içi ters tırnak `1/638` yanlış pozitifi giderildi).
+
 ---
 
 ## Kurulum ve Hızlı Başlangıç
