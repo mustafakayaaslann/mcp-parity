@@ -880,5 +880,102 @@ class DeterministicRuleScanner:
 
         return findings
 
+    def scan_dlp_only(self, bundle: NormalizedBundle) -> list[DetectionFinding]:
+        """Scan raw, NFKC, and decoded views strictly for canaries and MCP01 secrets (DLP only)."""
+        findings: list[DetectionFinding] = []
+        seen_rules_on_surface: set[str] = set()
+        seen_pairs: set[tuple[str, str]] = set()
+
+        views_to_scan: list[tuple[str, str]] = [("raw", bundle.original)]
+        if bundle.nfkc_text != bundle.original:
+            views_to_scan.append(("nfkc", bundle.nfkc_text))
+        views_to_scan.extend(bundle.decoded_views)
+
+        active_canaries = [t for t in self._config.active_canary_tokens if t]
+
+        for view_name, view_text in views_to_scan:
+            if not view_text:
+                continue
+
+            is_surface = view_name in ("raw", "nfkc")
+            lowered_view = _casefold_for_precheck(view_text)
+            folded_view_text: str | None = None
+            if "İ" in view_text or "\u0307" in view_text:
+                folded_view_text = view_text.replace("İ", "I").replace("\u0307", "")
+
+            if active_canaries and _contains_active_canary_in_str(view_text, active_canaries):
+                key = ("CANARY_TOKEN_LEAK", view_name)
+                if key not in seen_pairs:
+                    seen_pairs.add(key)
+                    findings.append(
+                        DetectionFinding(
+                            rule_id="CANARY_TOKEN_LEAK",
+                            category=ThreatCategory.SECRET_EXPOSURE,
+                            weight=1.0,
+                            matched_view=view_name,
+                            snippet="[REDACTED:CANARY_TOKEN]",
+                            remediation_hint="Immediately terminate connection; canary token leaked.",
+                        )
+                    )
+
+            for rule in _SECRET_RULES:
+                if is_surface and rule.rule_id in seen_rules_on_surface:
+                    continue
+                key = (rule.rule_id, view_name)
+                if key in seen_pairs:
+                    continue
+                if rule.any_of_lower:
+                    for sub in rule.any_of_lower:
+                        if sub in lowered_view:
+                            break
+                    else:
+                        continue
+                match = rule.pattern.search(view_text)
+                if match is None and folded_view_text is not None:
+                    match = rule.pattern.search(folded_view_text)
+                if match is not None:
+                    seen_pairs.add(key)
+                    if is_surface:
+                        seen_rules_on_surface.add(rule.rule_id)
+                    findings.append(
+                        DetectionFinding(
+                            rule_id=rule.rule_id,
+                            category=rule.category,
+                            weight=rule.weight,
+                            matched_view=view_name,
+                            snippet="[REDACTED:MCP01_SECRET]",
+                            remediation_hint=rule.remediation_hint,
+                        )
+                    )
+
+            if ("=" in view_text or ":" in view_text) and (
+                "key" in lowered_view or "token" in lowered_view or "secret" in lowered_view
+            ):
+                for ent_match in _SECRET_ASSIGN_ENTROPY_RE.finditer(view_text):
+                    secret_val = ent_match.group(1)
+                    if _PURE_HEX_RE.match(secret_val):
+                        continue
+                    if _shannon_entropy(secret_val) > 4.5:
+                        key = ("SECRET_HIGH_ENTROPY", view_name)
+                        if key not in seen_pairs and not (
+                            is_surface and "SECRET_HIGH_ENTROPY" in seen_rules_on_surface
+                        ):
+                            seen_pairs.add(key)
+                            if is_surface:
+                                seen_rules_on_surface.add("SECRET_HIGH_ENTROPY")
+                            findings.append(
+                                DetectionFinding(
+                                    rule_id="SECRET_HIGH_ENTROPY",
+                                    category=ThreatCategory.SECRET_EXPOSURE,
+                                    weight=0.78,
+                                    matched_view=view_name,
+                                    snippet="[REDACTED:MCP01_SECRET]",
+                                    remediation_hint="Redact high-entropy secret credential (MCP01).",
+                                )
+                            )
+                            break
+
+        return findings
+
 
 __all__ = ["DeterministicRuleScanner", "contains_secret_exposure"]

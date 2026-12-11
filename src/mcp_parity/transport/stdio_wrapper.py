@@ -84,10 +84,12 @@ from mcp_parity.transport.base import (
     dumps_utf8_safe,
     emit_audit_event,
     evaluate_json_payload_async,
+    evaluate_opaque_dlp_async,
     evaluate_text_async,
     extract_id_best_effort,
     first_rule_id,
     has_configured_canaries,
+    has_scannable_strings,
     inspect_inbound_rpc_bytes,
     is_audit_degraded_result,
     is_entry_pinned_async,
@@ -1096,6 +1098,136 @@ class StdioShieldWrapper:
         return True
     # --- [H] bitiş ---
 
+    async def _scan_stdio_outbound_field(
+        self,
+        req_id: JsonRpcId | None,
+        method: str,
+        payload: Any,
+        *,
+        target_label: str,
+        tool_name: str | None = None,
+        dlp_only: bool = False,
+        escalate_sanitize_to_block: bool = False,
+    ) -> tuple[bool, Any, bool]:
+        """Scan an arbitrary outbound field with optional DLP-only or sanitize-escalation mode."""
+        if not has_scannable_strings(payload):
+            return True, payload, False
+        eff_tool = tool_name or method
+        try:
+            if dlp_only:
+                verdict = await evaluate_opaque_dlp_async(
+                    self.pipeline,
+                    payload,
+                    server_id=self.server_id,
+                    tool_name=eff_tool,
+                    method=method,
+                    config=self.config,
+                )
+                sanitized_val = payload
+            elif isinstance(payload, str):
+                verdict = await evaluate_text_async(
+                    self.pipeline,
+                    payload,
+                    target=ScanTarget.TOOL_CALL_ARGS,
+                    server_id=self.server_id,
+                    tool_name=eff_tool,
+                    method=method,
+                    config=self.config,
+                )
+                sanitized_val = (
+                    verdict.sanitized_text if verdict.sanitized_text is not None else payload
+                )
+            else:
+                verdict, sanitized_val = await evaluate_json_payload_async(
+                    self.pipeline,
+                    payload,
+                    target=ScanTarget.TOOL_CALL_ARGS,
+                    server_id=self.server_id,
+                    tool_name=eff_tool,
+                    method=method,
+                    config=self.config,
+                )
+        except PolicyViolationError as exc:
+            await self._audit(
+                event_type="POLICY_VIOLATION",
+                action="BLOCK_CALL",
+                error_code=int(exc.code),
+                details=exc.data,
+            )
+            if not self._killed and not self._tripped:
+                await self._write_to_client(exc.to_jsonrpc_error_dict(req_id))
+            return False, payload, False
+
+        if escalate_sanitize_to_block and verdict.action == RiskAction.SANITIZE:
+            verdict = EngineVerdict(
+                action=RiskAction.BLOCK_CALL,
+                risk_score=max(self.config.sanitizer.block_threshold, verdict.risk_score),
+                findings=verdict.findings,
+                sanitized_text=None,
+                blocked_error_code=verdict.blocked_error_code
+                or int(JsonRpcErrorCode.PROMPT_INJECTION_BLOCKED),
+                latency_ms=verdict.latency_ms,
+            )
+
+        if verdict.action in (RiskAction.BLOCK_CALL, RiskAction.KILL_CONNECTION):
+            field_err = build_verdict_shield_error(
+                verdict,
+                direction=TransportDirection.CLIENT_TO_SERVER,
+                extra_data={"tool": eff_tool, "target": target_label},
+            )
+            err_dict = field_err.to_jsonrpc_error_dict(req_id)
+            if verdict.action == RiskAction.KILL_CONNECTION:
+                self._latch_kill_state()
+                pending_errs = self._drain_remaining_pending_for_halt(
+                    reason=f"Session terminated: critical threat in outbound {target_label}",
+                    exclude_id=req_id,
+                )
+                await self._audit(
+                    event_type="SANITIZER_VERDICT",
+                    action=verdict.action.value,
+                    rule_id=first_rule_id(verdict),
+                    error_code=int(field_err.code),
+                    risk_score=verdict.risk_score,
+                    details={"tool": eff_tool, "target": target_label},
+                )
+                await self.kill_switch(
+                    f"Critical threat in outbound {target_label}", client_error=err_dict
+                )
+                for pe in pending_errs:
+                    await self._write_to_client(pe)
+            else:
+                await self._audit(
+                    event_type="SANITIZER_VERDICT",
+                    action=verdict.action.value,
+                    rule_id=first_rule_id(verdict),
+                    error_code=int(field_err.code),
+                    risk_score=verdict.risk_score,
+                    details={"tool": eff_tool, "target": target_label},
+                )
+                if not self._killed and not self._tripped:
+                    await self._write_to_client(err_dict)
+            safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+            return False, payload, False
+
+        if verdict.action == RiskAction.SANITIZE:
+            san_audit_res = await self._audit(
+                event_type="SANITIZER_VERDICT",
+                action="SANITIZE",
+                rule_id=first_rule_id(verdict),
+                risk_score=verdict.risk_score,
+                details={"tool": eff_tool, "target": target_label},
+            )
+            if is_audit_degraded_result(san_audit_res, self.audit):
+                await self._fail_closed_audit_degraded(
+                    client_error=make_audit_degraded_error().to_jsonrpc_error_dict(req_id),
+                    drain_pending=True,
+                )
+                return False, payload, False
+            safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+            return True, sanitized_val, True
+
+        return True, payload, False
+
     def _sanitize_tools_catalog_sync(
         self, server_id: str, discovered: dict[str, Any]
     ) -> dict[str, Any]:
@@ -1530,6 +1662,44 @@ class StdioShieldWrapper:
                 raw_obj["params"] = {}
             raw_obj["params"]["arguments"] = sanitized_args
             safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+
+        if self.config.sanitizer.scan_extended_outbound:
+            if self.config.schema_lock.pin_mode == PinMode.AUDIT and tool_name:
+                ok_name, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    "tools/call",
+                    tool_name,
+                    target_label="TOOL_CALL_NAME",
+                    tool_name=tool_name,
+                    escalate_sanitize_to_block=True,
+                )
+                if not ok_name:
+                    return False
+            if "requestState" in params and params["requestState"] is not None:
+                ok_rs, _, _ = await self._scan_stdio_outbound_field(
+                    req_id,
+                    "tools/call",
+                    params["requestState"],
+                    target_label="MRTR_REQUEST_STATE",
+                    tool_name=tool_name,
+                    dlp_only=True,
+                )
+                if not ok_rs:
+                    return False
+            if "inputResponses" in params and params["inputResponses"] is not None:
+                ok_ir, san_ir, ir_mod = await self._scan_stdio_outbound_field(
+                    req_id,
+                    "tools/call",
+                    params["inputResponses"],
+                    target_label="MRTR_INPUT_RESPONSES",
+                    tool_name=tool_name,
+                )
+                if not ok_ir:
+                    return False
+                if ir_mod:
+                    if not isinstance(raw_obj.get("params"), dict):
+                        raw_obj["params"] = {}
+                    raw_obj["params"]["inputResponses"] = san_ir
 
         if needs_reverify:
             if self._killed or self._tripped:

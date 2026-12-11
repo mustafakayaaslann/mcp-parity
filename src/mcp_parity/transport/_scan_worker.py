@@ -273,6 +273,15 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
             "payload": cleaned,
         }
 
+    if op == "eval_opaque_dlp":
+        payload = req.get("payload")
+        max_bytes = int(req.get("max_scan_text_bytes", 2_097_152))
+        if max_bytes > 0 and _payload_exceeds_max_scan_bytes(payload, max_bytes):
+            return {"ok": False, "error": "scan_payload_too_large"}
+        pipeline = _get_cached_pipeline(req.get("cfg"), req.get("canaries"))
+        verdict = pipeline.evaluate_opaque_dlp(payload)
+        return {"ok": True, "verdict": verdict.model_dump(mode="json")}
+
     if op == "parse_json_strict":
         raw_b64 = req.get("raw_b64")
         if isinstance(raw_b64, str):

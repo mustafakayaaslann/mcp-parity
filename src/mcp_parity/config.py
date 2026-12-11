@@ -101,6 +101,7 @@ class SanitizerConfig(BaseModel):
     allowed_image_hosts: list[str] = Field(default_factory=list)
     enable_spotlighting: bool = True
     block_on_output_secret: bool = False
+    scan_extended_outbound: bool = True
     active_canary_tokens: list[str] = Field(default_factory=list)
     max_scan_bytes: int = Field(default=2_097_152, ge=1024)
     max_output_scan_bytes: int = Field(default=2_097_152, ge=1024)
