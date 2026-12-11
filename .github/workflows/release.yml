@@ -1,0 +1,271 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and verify distributions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: "1"
+      PYTHONHASHSEED: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Verify package version and tag parity
+        shell: bash
+        run: |
+          python - <<'PY'
+          import ast
+          import os
+          import pathlib
+          import sys
+          import tomllib
+
+          pyproject = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
+          pkg_version = pyproject["project"]["version"]
+
+          init_tree = ast.parse(pathlib.Path("src/mcp_parity/__init__.py").read_text(encoding="utf-8"))
+          init_version = None
+          for node in init_tree.body:
+              if isinstance(node, ast.Assign):
+                  for target in node.targets:
+                      if isinstance(target, ast.Name) and target.id == "__version__":
+                          init_version = ast.literal_eval(node.value)
+
+          if not isinstance(init_version, str) or init_version != pkg_version:
+              sys.exit(
+                  f"Version mismatch: pyproject.toml={pkg_version!r} vs __init__.py={init_version!r}"
+              )
+
+          ref = os.environ.get("GITHUB_REF", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          if ref.startswith("refs/tags/v"):
+              tag_version = ref_name.removeprefix("v")
+              if tag_version != pkg_version:
+                  sys.exit(
+                      f"Tag mismatch: tag {ref_name!r} does not match pyproject.toml version {pkg_version!r}"
+                  )
+
+          print(f"Verified version parity: {pkg_version}")
+          PY
+
+      - name: Pin SOURCE_DATE_EPOCH to commit timestamp
+        shell: bash
+        run: |
+          epoch="$(git log -1 --format=%ct)"
+          if ! [[ "$epoch" =~ ^[0-9]+$ ]]; then
+            echo "Invalid SOURCE_DATE_EPOCH: $epoch" >&2
+            exit 1
+          fi
+          echo "SOURCE_DATE_EPOCH=$epoch" >> "$GITHUB_ENV"
+          echo "Pinned SOURCE_DATE_EPOCH=$epoch"
+
+      - name: Install build and validation tools
+        shell: bash
+        run: python -m pip install --upgrade pip build twine
+
+      - name: Build sdist and wheel reproducibly
+        shell: bash
+        run: |
+          rm -rf dist dist-repro-check
+          python -m build --sdist --wheel --outdir dist
+          python -m build --sdist --wheel --outdir dist-repro-check
+          python - <<'PY'
+          import hashlib
+          import pathlib
+          import sys
+
+          dist_a = sorted(pathlib.Path("dist").iterdir())
+          dist_b = sorted(pathlib.Path("dist-repro-check").iterdir())
+
+          if len(dist_a) != 2 or [p.name for p in dist_a] != [p.name for p in dist_b]:
+              sys.exit(f"Unexpected artifacts: {[p.name for p in dist_a]} vs {[p.name for p in dist_b]}")
+
+          suffixes = {p.suffix for p in dist_a}
+          if ".whl" not in suffixes or ".gz" not in suffixes:
+              sys.exit(f"Expected one wheel and one sdist, got {[p.name for p in dist_a]}")
+
+          for path_a, path_b in zip(dist_a, dist_b, strict=True):
+              sha_a = hashlib.sha256(path_a.read_bytes()).hexdigest()
+              sha_b = hashlib.sha256(path_b.read_bytes()).hexdigest()
+              if sha_a != sha_b:
+                  sys.exit(f"Non-reproducible build for {path_a.name}: {sha_a} != {sha_b}")
+              print(f"SHA256 {path_a.name}: {sha_a}")
+          PY
+          rm -rf dist-repro-check
+
+      - name: Validate distribution metadata with twine
+        shell: bash
+        run: twine check --strict dist/*
+
+      - name: Verify archive contents and clean-venv CLI execution
+        shell: bash
+        run: |
+          python - <<'PY'
+          import pathlib
+          import sys
+          import tarfile
+          import zipfile
+
+          src_root = pathlib.Path("src")
+          expected_py = {
+              p.relative_to(src_root).as_posix()
+              for p in (src_root / "mcp_parity").rglob("*.py")
+          }
+          required_runtime = {
+              "mcp_parity/__main__.py",
+              "mcp_parity/schema_lock/_unicode_scripts.py",
+              "mcp_parity/schema_lock/_filelock.py",
+              "mcp_parity/transport/_scan_worker.py",
+          }
+          missing_req = required_runtime - expected_py
+          if missing_req:
+              sys.exit(f"Expected runtime files missing from source tree: {sorted(missing_req)}")
+
+          wheels = list(pathlib.Path("dist").glob("*.whl"))
+          sdists = list(pathlib.Path("dist").glob("*.tar.gz"))
+          if len(wheels) != 1 or len(sdists) != 1:
+              sys.exit(f"Expected 1 wheel and 1 sdist, found wheels={wheels}, sdists={sdists}")
+
+          with zipfile.ZipFile(wheels[0]) as zf:
+              whl_names = set(zf.namelist())
+              missing_whl = expected_py - whl_names
+              if missing_whl:
+                  sys.exit(f"Wheel missing Python modules: {sorted(missing_whl)}")
+              license_entries = {
+                  n.split(".dist-info/licenses/", 1)[1]
+                  for n in whl_names
+                  if ".dist-info/licenses/" in n
+              }
+              for req_lic in ("LICENSE", "NOTICE"):
+                  if req_lic not in license_entries:
+                      sys.exit(f"Wheel missing license file {req_lic}; found {sorted(license_entries)}")
+              forbidden = [n for n in whl_names if n.startswith(("tests/", "experiments/"))]
+              if forbidden:
+                  sys.exit(f"Wheel unexpectedly contains excluded paths: {forbidden[:5]}")
+
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              sdist_names = {
+                  "/".join(pathlib.PurePosixPath(m.name).parts[1:])
+                  for m in tf.getmembers()
+                  if m.isfile()
+              }
+              expected_sdist_py = {f"src/{rel}" for rel in expected_py}
+              missing_sdist = expected_sdist_py - sdist_names
+              if missing_sdist:
+                  sys.exit(f"Sdist missing Python modules: {sorted(missing_sdist)}")
+              forbidden_sdist = [n for n in sdist_names if n.startswith(("tests/", "experiments/"))]
+              if forbidden_sdist:
+                  sys.exit(f"Sdist unexpectedly contains excluded paths: {forbidden_sdist[:5]}")
+
+          print(f"Verified {len(expected_py)} Python modules in wheel and sdist.")
+          PY
+
+          python -m venv "$RUNNER_TEMP/smoke-venv"
+          "$RUNNER_TEMP/smoke-venv/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/smoke-venv/bin/python" -m pip install dist/*.whl
+          (
+            cd "$RUNNER_TEMP"
+            "$RUNNER_TEMP/smoke-venv/bin/mcp-parity" --help
+            "$RUNNER_TEMP/smoke-venv/bin/mcp-parity" pin --help
+          )
+          rm -rf "$RUNNER_TEMP/smoke-venv"
+
+      - name: Upload built distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-package-distributions
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  attest:
+    name: Generate build provenance attestations
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-package-distributions
+          path: dist
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "dist/*"
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs:
+      - build
+      - attest
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/mcp-parity
+    permissions:
+      id-token: write
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-package-distributions
+          path: dist
+
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          attestations: true
+
+  publish-testpypi:
+    name: Publish to TestPyPI
+    needs:
+      - build
+      - attest
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/mcp-parity
+    permissions:
+      id-token: write
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-package-distributions
+          path: dist
+
+      - name: Publish distributions to TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          attestations: true
