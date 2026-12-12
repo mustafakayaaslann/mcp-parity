@@ -1,0 +1,10 @@
+build>=1.2.0
+hatchling>=1.27.0
+twine>=6.0.0
+# Pure-Python platform-conditional subdependencies of build and keyring
+# (win32 / linux) kept unconditional so Windows and Linux pip-compile runs
+# produce identical cross-platform hash lockfiles.
+colorama>=0.4
+jeepney>=0.6
+pywin32-ctypes>=0.2.0
+SecretStorage>=3.2

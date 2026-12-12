@@ -1,0 +1,21 @@
+# Core runtime dependencies (mirrors pyproject.toml [project.dependencies])
+PyJWT[crypto]>=2.9.0
+httpx>=0.27.0
+pydantic>=2.8.0
+rich>=13.7.0
+typer>=0.12.3
+# Optional [asgi] dependencies
+starlette>=0.38.0
+uvicorn>=0.30.0
+# Optional [dev] dependencies
+hypothesis>=6.100.0
+pytest>=8.3.0
+pytest-asyncio>=0.24.0
+pytest-cov>=5.0.0
+pytest-httpx>=0.32.0
+# PEP 517 build backend for --no-build-isolation editable install
+editables>=0.5
+hatchling>=1.27.0
+# Pure-Python Windows marker dependency of pytest/typer/click kept unconditional
+# so Windows and Linux pip-compile runs produce identical hash lockfiles.
+colorama>=0.4
