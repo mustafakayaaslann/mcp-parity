@@ -43,6 +43,7 @@ from mcp_parity.transport.stdio_wrapper import (
     _PendingRequest,
     _make_strict_id_key,
 )
+import contextlib
 
 
 def _make_pipeline(scfg: SanitizerConfig | None = None) -> SanitizerPipeline:
@@ -796,10 +797,8 @@ async def test_ak08_pump_server_to_client_drops_inflight_response_after_kill_swi
         "Outbound Kill-Switch triggered",
         client_error={"jsonrpc": "2.0", "id": 4, "error": {"code": -32091, "message": "killed"}},
     )
-    try:
+    with contextlib.suppress(asyncio.CancelledError):
         await asyncio.wait_for(pump_out_task, timeout=2.0)
-    except asyncio.CancelledError:
-        pass
 
     out_msgs = client_writer.json_lines()
     leaked_results = [m for m in out_msgs if m.get("id") == 3 and "result" in m]

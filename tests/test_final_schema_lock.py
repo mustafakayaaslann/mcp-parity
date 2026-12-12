@@ -21,6 +21,7 @@ from mcp_parity.schema_lock.lockfile import (
     compute_server_aggregate_sha256,
     compute_tool_digest,
 )
+import contextlib
 
 
 class _FakeClock:
@@ -1014,10 +1015,8 @@ def test_f12l_corpus_lockfile_meta_extra_keys_and_corpus_replay(
             raw = bin_file.read_bytes()
             c_lock = sub_dir / "mcp-parity.lock.json"
             c_lock.write_bytes(raw)
-            try:
+            with contextlib.suppress(SchemaDriftError):
                 SchemaLockStore(c_lock).load()
-            except SchemaDriftError:
-                pass
 
 
 @pytest.mark.unit

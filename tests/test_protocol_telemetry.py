@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 from mcp_parity import (
     CimdSsrfError,
@@ -150,7 +151,7 @@ mrtr_hmac_secret = "super-secret-mrtr-key"
 
     bad_toml = tmp_path / "bad.toml"
     bad_toml.write_text('unknown_field = "nope"\n', encoding="utf-8")
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         ShieldConfig.from_file(bad_toml)
 
     with pytest.raises(FileNotFoundError):

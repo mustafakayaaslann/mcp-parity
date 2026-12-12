@@ -454,8 +454,7 @@ def test_posix_wrap_stdin_regular_file_and_devnull(
         res_file = subprocess.run(
             cmd,
             stdin=fh_in,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             env=env,
             timeout=15.0,
         )
@@ -472,8 +471,7 @@ def test_posix_wrap_stdin_regular_file_and_devnull(
         res_null = subprocess.run(
             cmd,
             stdin=fh_null,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             env=env,
             timeout=15.0,
         )

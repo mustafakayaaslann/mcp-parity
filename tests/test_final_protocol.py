@@ -27,6 +27,7 @@ from mcp_parity.protocol.jsonrpc import (
     parse_json_strict,
     parse_jsonrpc_payload,
 )
+import contextlib
 
 
 @pytest.mark.unit
@@ -393,10 +394,8 @@ def _replay_headers_fuzz_sample(data: bytes) -> None:
         body_bytes = body_part.encode("utf-8")
 
     for _, v in pairs:
-        try:
+        with contextlib.suppress(HeaderMismatchError):
             decode_sep2243_value(v)
-        except HeaderMismatchError:
-            pass
 
     parsed_hdrs: McpHttpHeaders | None = None
     try:
@@ -414,7 +413,7 @@ def _replay_headers_fuzz_sample(data: bytes) -> None:
         host_val = pairs[0][1] if pairs else None
         origin_val = pairs[1][1] if len(pairs) > 1 else None
 
-    try:
+    with contextlib.suppress(PolicyViolationError):
         HeaderBodyValidator.validate_host_and_origin(
             host_val,
             origin_val,
@@ -422,8 +421,6 @@ def _replay_headers_fuzz_sample(data: bytes) -> None:
             allowed_origins=allowed_origins,
             bound_port=bound_port,
         )
-    except PolicyViolationError:
-        pass
 
     if parsed_hdrs is not None:
         try:
@@ -447,10 +444,8 @@ def _replay_headers_fuzz_sample(data: bytes) -> None:
                     envelope=env, raw_obj=raw_obj, session_version=None, strict_protocol_version=strict
                 ),
             ):
-                try:
+                with contextlib.suppress(HeaderMismatchError, PolicyViolationError, ShieldError):
                     fn()
-                except (HeaderMismatchError, PolicyViolationError, ShieldError):
-                    pass
 
 
 @pytest.mark.unit

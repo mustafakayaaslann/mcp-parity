@@ -1143,7 +1143,7 @@ def test_er1_lexical_scorer_fast_tables_equal_custom_hash_tables() -> None:
     ]
 
     uni_vocab = list(_POSITIVE_UNIGRAMS.keys())
-    bi_vocab = [f"{a} {b}" for a, b in _POSITIVE_BIGRAMS.keys()]
+    bi_vocab = [f"{a} {b}" for a, b in _POSITIVE_BIGRAMS]
     char_vocab = list(_POSITIVE_CHAR_NGRAMS.keys())
     noise_vocab = [
         "alpha",

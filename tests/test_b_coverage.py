@@ -2103,9 +2103,8 @@ async def test_b_final_92pct_branches(
     # 2) audit_log re-entrant file lock, missing parent, empty-with-corrupt-anchor, and corrupt-tail degrade
     monkeypatch.setenv("MCP_PARITY_STATE_DIR", str(tmp_path / "st_aud_fin"))
     al_re = AuditLogger(tmp_path / "nested_dir" / "sub" / "re.jsonl", require_key=True)
-    with al_re._acquire_log_lock():
-        with al_re._acquire_log_lock():
-            assert al_re.log_event_sync(AuditEvent(server_id="s", transport="stdio", event_type="X", action="ALLOW")).ok
+    with al_re._acquire_log_lock(), al_re._acquire_log_lock():
+        assert al_re.log_event_sync(AuditEvent(server_id="s", transport="stdio", event_type="X", action="ALLOW")).ok
 
     empty_log = tmp_path / "empty_bad_anchor.jsonl"
     empty_log.write_text("\n", encoding="utf-8")

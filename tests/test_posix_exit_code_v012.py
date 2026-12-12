@@ -27,6 +27,7 @@ from mcp_parity.schema_lock.manager import SchemaLockManager
 from mcp_parity.telemetry.audit_log import AuditLogger
 from mcp_parity.telemetry.console import RichTelemetrySink
 from mcp_parity.transport.stdio_wrapper import StdioShieldWrapper
+import contextlib
 
 
 class _FakePipeWriter:
@@ -45,10 +46,8 @@ class _FakePipeWriter:
             line = bytes(self._buf[:idx]).decode("utf-8", errors="replace").strip()
             del self._buf[: idx + 1]
             if line:
-                try:
+                with contextlib.suppress(Exception):
                     self.lines.append(json.loads(line))
-                except Exception:
-                    pass
 
     async def drain(self) -> None:
         return None
