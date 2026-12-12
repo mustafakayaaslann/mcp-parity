@@ -679,10 +679,9 @@ class _DeferredTelemetrySink:
         ops = list(self._ops)
         self._ops.clear()
         for op in ops:
-            try:
+            # Deferred telemetry op, display only; one failure must not drop the rest.
+            with contextlib.suppress(Exception):
                 op()
-            except Exception:  # noqa: S110 - deferred telemetry op; display only
-                pass
 
 
 class StdioShieldWrapper:

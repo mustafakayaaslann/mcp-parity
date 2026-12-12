@@ -3614,7 +3614,7 @@ def _extract_candidates(
 
     def _add(family: list[str], val: str | None, span: tuple[int, int]) -> bool:
         nonlocal span_cap_hit
-        if not val or val == text or val == masked:
+        if not val or val in (text, masked):
             return False
         existing_spans = spans_by_val.get(val)
         if existing_spans is not None:

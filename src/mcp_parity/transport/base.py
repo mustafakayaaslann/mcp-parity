@@ -1242,10 +1242,9 @@ def safe_console_print(telemetry: RichTelemetrySink | None, message: Any) -> Non
     """Safely print to Rich stderr console, suppressing any Rich/IO runtime exceptions."""
     if telemetry is None:
         return
-    try:
+    # Console rendering only; it must never break request handling.
+    with contextlib.suppress(Exception):
         telemetry.console.print(message)
-    except Exception:  # noqa: S110 - console/telemetry rendering only; must never break request handling
-        pass
 
 
 def safe_render_schema_drift_diff(
