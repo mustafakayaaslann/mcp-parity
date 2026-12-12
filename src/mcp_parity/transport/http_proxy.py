@@ -130,6 +130,10 @@ _MAX_INTERIM_1XX = 4
 _MAX_SESSION_VERSIONS = 4096
 _MAX_UPSTREAM_SESSION_ID_LEN = 128
 _MAX_CATALOG_PAGES = 64
+# Upper bound on how long a POST waits for an in-flight upstream GET stream of the same session
+# to be accepted (response headers received). Keeps the client's GET-before-POST order upstream
+# without ever stalling a POST indefinitely behind an upstream that holds GET headers back.
+_GET_STREAM_READY_WAIT_S = 1.0
 
 
 @dataclass(slots=True)
@@ -141,6 +145,10 @@ class _ProxySessionRecord:
     origin_key: str | None
     closing: bool = False
     closed_event: asyncio.Event = field(default_factory=asyncio.Event)
+    # One event per upstream GET (standalone SSE) request still waiting for its response headers.
+    # POSTs for the session wait on these so the upstream sees the GET first (see
+    # StreamableHttpProxy._wait_for_pending_get_streams).
+    pending_get_opens: set[asyncio.Event] = field(default_factory=set)
 
 
 def _normalize_origin_key(origin: str | None) -> str | None:
@@ -1023,6 +1031,50 @@ class StreamableHttpProxy:
                 abort_task.cancel()
                 with contextlib.suppress(BaseException):
                     await abort_task
+
+    async def _send_get_tracking_readiness(
+        self,
+        client: httpx.AsyncClient,
+        req: httpx.Request,
+        rec: _ProxySessionRecord | None,
+    ) -> httpx.Response:
+        """Send an upstream GET and mark the session's GET stream as opening until headers arrive.
+
+        Streamable HTTP servers commonly deliver server-initiated requests that are not tied to a
+        client request (e.g. ``server.createMessage()`` from a tool handler) only on the standalone
+        GET stream, and silently discard them when no GET stream is registered yet (the TypeScript
+        SDK does this). A client typically opens the GET right after ``notifications/initialized``
+        and sends its first ``tools/call`` immediately; without ordering, the proxy's fresh upstream
+        GET connection can lose that race against the pooled POST, the server drops the sampling
+        request and the tool call hangs until timeout without parity ever seeing the request.
+        """
+        ready = asyncio.Event()
+        if rec is not None:
+            rec.pending_get_opens.add(ready)
+        try:
+            return await client.send(req, stream=True)
+        finally:
+            ready.set()
+            if rec is not None:
+                rec.pending_get_opens.discard(ready)
+
+    async def _wait_for_pending_get_streams(self, rec: _ProxySessionRecord | None) -> None:
+        """Before forwarding a POST, wait (bounded) for in-flight upstream GETs of the session.
+
+        Only delays forwarding; never skips policy. Kill switch and session close still abort.
+        """
+        if rec is None or not rec.pending_get_opens:
+            return
+        pending = [ev for ev in list(rec.pending_get_opens) if not ev.is_set()]
+        if not pending:
+            return
+        wait_s = min(_GET_STREAM_READY_WAIT_S, float(self.config.upstream_timeout_seconds))
+        with contextlib.suppress(TimeoutError):
+            await self._await_with_abort(
+                asyncio.gather(*(ev.wait() for ev in pending)),
+                timeout=wait_s,
+                abort_event=rec.closed_event,
+            )
 
     async def _cancel_and_wait_bg_error_posts(self) -> None:
         tasks = [t for t in list(self._bg_error_post_tasks) if not t.done()]
@@ -4814,7 +4866,9 @@ class StreamableHttpProxy:
             )
             try:
                 req = client.build_request("GET", self.upstream_url, headers=outbound_headers)
-                upstream_resp = await self._await_with_abort(client.send(req, stream=True))
+                upstream_resp = await self._await_with_abort(
+                    self._send_get_tracking_readiness(client, req, bound_sess_rec)
+                )
             except (_KillSwitchAbortedError, _SessionClosedAbortedError):
                 return _json_error_response(self._halted_error(), None)
             except CimdSsrfError as exc:
@@ -5753,6 +5807,13 @@ class StreamableHttpProxy:
 
         is_client_request = isinstance(envelope, JsonRpcRequest)
         expect_bodyless_202 = (not is_client_request) and spoken_version >= MODERN_PROTOCOL_VERSION
+
+        try:
+            await self._wait_for_pending_get_streams(bound_sess_rec)
+        except (_KillSwitchAbortedError, _SessionClosedAbortedError):
+            return _json_error_response(self._halted_error(), req_id)
+        if self._tripped:
+            return _json_error_response(self._halted_error(), req_id)
 
         try:
             res = await self._send_upstream_post(
