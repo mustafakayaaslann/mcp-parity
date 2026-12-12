@@ -68,12 +68,10 @@ def _pin_http_tools(tmp_path: Path, name: str, url: str) -> Path:
     return lock_path
 
 
-@pytest.mark.security
-@pytest.mark.integration
-async def test_wrap_blocked_sampling_returns_immediate_jsonrpc_error_to_server(
+async def _scenario_wrap_blocked_sampling_error(
     tmp_path: Path,
-) -> None:
-    """When wrap blocks sampling/createMessage, the child receives an immediate JSON-RPC error."""
+) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     child_script = """
 import json, select, sys
 
@@ -137,7 +135,7 @@ for raw in sys.stdin:
         )
         resp = await asyncio.wait_for(writer.lines.get(), timeout=2.0)
         elapsed = time.monotonic() - t0
-        assert elapsed < 2.0
+        timings["elapsed"] = elapsed
         assert resp["id"] == 1
         server_reply = json.loads(resp["result"]["content"][0]["text"])
         assert server_reply["jsonrpc"] == "2.0"
@@ -152,6 +150,30 @@ for raw in sys.stdin:
         with contextlib.suppress(Exception):
             await asyncio.wait_for(task, timeout=5.0)
         wrapper.audit.close()
+    return timings
+
+
+@pytest.mark.security
+@pytest.mark.integration
+async def test_wrap_blocked_sampling_returns_immediate_jsonrpc_error_to_server(
+    tmp_path: Path,
+) -> None:
+    """When wrap blocks sampling/createMessage, the child receives an immediate JSON-RPC error."""
+    timings = await _scenario_wrap_blocked_sampling_error(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed"] < 40.0, f"catastrophic slowdown: elapsed={timings['elapsed']:.3f}s (CI guard < 40.0s; tight budget in _perf twin)"
+
+
+@pytest.mark.security
+@pytest.mark.integration
+@pytest.mark.perf
+async def test_wrap_blocked_sampling_returns_immediate_jsonrpc_error_to_server_perf(
+    tmp_path: Path,
+) -> None:
+    """When wrap blocks sampling/createMessage, the child receives an immediate JSON-RPC error."""
+    timings = await _scenario_wrap_blocked_sampling_error(tmp_path)
+    assert timings["elapsed"] < 2.0
 
 
 @pytest.mark.security
@@ -476,12 +498,10 @@ def _build_http_proxy(tmp_path: Path, upstream_url: str, server_id: str) -> Stre
     )
 
 
-@pytest.mark.security
-@pytest.mark.integration
-async def test_proxy_post_sse_blocked_sampling_returns_immediate_jsonrpc_error_to_server(
+async def _scenario_proxy_post_sse_blocked_sampling_error(
     tmp_path: Path,
-) -> None:
-    """When proxy blocks sampling/createMessage on POST SSE, it immediately POSTs an error upstream."""
+) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     upstream = _SamplingUpstreamServer(push_via_get=False)
     await upstream.start()
     proxy = _build_http_proxy(tmp_path, upstream.url, "proxy-post-sse-err")
@@ -539,7 +559,7 @@ async def test_proxy_post_sse_blocked_sampling_returns_immediate_jsonrpc_error_t
                 },
             )
             elapsed = time.monotonic() - t0
-            assert elapsed < 2.0
+            timings["elapsed"] = elapsed
             assert r_call.status_code == 200
             frames = [
                 json.loads(ln[6:])
@@ -562,14 +582,36 @@ async def test_proxy_post_sse_blocked_sampling_returns_immediate_jsonrpc_error_t
         await proxy.stop()
         await upstream.stop()
         proxy.audit.close()
+    return timings
 
 
 @pytest.mark.security
 @pytest.mark.integration
-async def test_proxy_get_sse_blocked_sampling_returns_immediate_jsonrpc_error_to_server(
+async def test_proxy_post_sse_blocked_sampling_returns_immediate_jsonrpc_error_to_server(
     tmp_path: Path,
 ) -> None:
-    """When proxy blocks sampling/createMessage on GET SSE, it immediately POSTs an error upstream."""
+    """When proxy blocks sampling/createMessage on POST SSE, it immediately POSTs an error upstream."""
+    timings = await _scenario_proxy_post_sse_blocked_sampling_error(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed"] < 40.0, f"catastrophic slowdown: elapsed={timings['elapsed']:.3f}s (CI guard < 40.0s; tight budget in _perf twin)"
+
+
+@pytest.mark.security
+@pytest.mark.integration
+@pytest.mark.perf
+async def test_proxy_post_sse_blocked_sampling_returns_immediate_jsonrpc_error_to_server_perf(
+    tmp_path: Path,
+) -> None:
+    """When proxy blocks sampling/createMessage on POST SSE, it immediately POSTs an error upstream."""
+    timings = await _scenario_proxy_post_sse_blocked_sampling_error(tmp_path)
+    assert timings["elapsed"] < 2.0
+
+
+async def _scenario_proxy_get_sse_blocked_sampling_error(
+    tmp_path: Path,
+) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     upstream = _SamplingUpstreamServer(push_via_get=True)
     await upstream.start()
     proxy = _build_http_proxy(tmp_path, upstream.url, "proxy-get-sse-err")
@@ -635,7 +677,7 @@ async def test_proxy_get_sse_blocked_sampling_returns_immediate_jsonrpc_error_to
                 },
             )
             elapsed = time.monotonic() - t0
-            assert elapsed < 2.0
+            timings["elapsed"] = elapsed
             assert r_call.status_code == 200
             reply_to_server = json.loads(r_call.json()["result"]["content"][0]["text"])
             assert reply_to_server["id"] == "srv-get-1"
@@ -655,6 +697,30 @@ async def test_proxy_get_sse_blocked_sampling_returns_immediate_jsonrpc_error_to
         await proxy.stop()
         await upstream.stop()
         proxy.audit.close()
+    return timings
+
+
+@pytest.mark.security
+@pytest.mark.integration
+async def test_proxy_get_sse_blocked_sampling_returns_immediate_jsonrpc_error_to_server(
+    tmp_path: Path,
+) -> None:
+    """When proxy blocks sampling/createMessage on GET SSE, it immediately POSTs an error upstream."""
+    timings = await _scenario_proxy_get_sse_blocked_sampling_error(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed"] < 40.0, f"catastrophic slowdown: elapsed={timings['elapsed']:.3f}s (CI guard < 40.0s; tight budget in _perf twin)"
+
+
+@pytest.mark.security
+@pytest.mark.integration
+@pytest.mark.perf
+async def test_proxy_get_sse_blocked_sampling_returns_immediate_jsonrpc_error_to_server_perf(
+    tmp_path: Path,
+) -> None:
+    """When proxy blocks sampling/createMessage on GET SSE, it immediately POSTs an error upstream."""
+    timings = await _scenario_proxy_get_sse_blocked_sampling_error(tmp_path)
+    assert timings["elapsed"] < 2.0
 
 
 @pytest.mark.security
@@ -906,12 +972,10 @@ async def test_proxy_kill_connection_sampling_produces_zero_upstream_posts(
         proxy.audit.close()
 
 
-@pytest.mark.security
-@pytest.mark.integration
-async def test_proxy_background_error_post_does_not_stall_client_and_cancels_on_close(
+async def _scenario_proxy_background_error_post(
     tmp_path: Path,
-) -> None:
-    """Slow upstream error POST must run in background without stalling client and cancel on stop()."""
+) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     upstream = _SamplingUpstreamServer(
         push_via_get=False,
         delay_reply_ack_seconds=4.0,
@@ -961,7 +1025,7 @@ async def test_proxy_background_error_post_does_not_stall_client_and_cancels_on_
             )
             elapsed = time.monotonic() - t0
             # Client stream returns immediately without waiting for the 4s upstream POST response
-            assert elapsed < 1.5
+            timings["elapsed"] = elapsed
             assert r_call.status_code == 200
             await asyncio.wait_for(upstream.reply_post_started.wait(), timeout=2.0)
             assert len(proxy._bg_error_post_tasks) == 1
@@ -977,9 +1041,35 @@ async def test_proxy_background_error_post_does_not_stall_client_and_cancels_on_
 
             t_stop = time.monotonic()
             await proxy.stop()
-            assert (time.monotonic() - t_stop) < 1.5
+            timings["stop_elapsed"] = time.monotonic() - t_stop
             assert len(proxy._bg_error_post_tasks) == 0
     finally:
         await proxy.stop()
         await upstream.stop()
         proxy.audit.close()
+    return timings
+
+
+@pytest.mark.security
+@pytest.mark.integration
+async def test_proxy_background_error_post_does_not_stall_client_and_cancels_on_close(
+    tmp_path: Path,
+) -> None:
+    """Slow upstream error POST must run in background without stalling client and cancel on stop()."""
+    timings = await _scenario_proxy_background_error_post(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed"] < 30.0, f"catastrophic slowdown: elapsed={timings['elapsed']:.3f}s (CI guard < 30.0s; tight budget in _perf twin)"
+    assert timings["stop_elapsed"] < 30.0, f"catastrophic slowdown: stop_elapsed={timings['stop_elapsed']:.3f}s (CI guard < 30.0s; tight budget in _perf twin)"
+
+
+@pytest.mark.security
+@pytest.mark.integration
+@pytest.mark.perf
+async def test_proxy_background_error_post_does_not_stall_client_and_cancels_on_close_perf(
+    tmp_path: Path,
+) -> None:
+    """Slow upstream error POST must run in background without stalling client and cancel on stop()."""
+    timings = await _scenario_proxy_background_error_post(tmp_path)
+    assert timings["elapsed"] < 1.5
+    assert timings["stop_elapsed"] < 1.5

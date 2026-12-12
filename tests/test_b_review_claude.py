@@ -938,13 +938,11 @@ def test_r5_non_ascii_digests_and_macs_fail_closed_cleanly(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.security
-@pytest.mark.integration
-async def test_r6_audit_throughput_and_nonblocking_async(
+async def _scenario_r6_audit_throughput_and_nonblocking_async(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """R6: 300 sync events must finish in <1.5s with valid chain; async log_event must not block loop."""
+) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     log_sync = tmp_path / "perf_sync.jsonl"
     logger_sync = AuditLogger(log_sync)
     detail_200 = {"payload": "x" * 200}
@@ -961,7 +959,7 @@ async def test_r6_audit_throughput_and_nonblocking_async(
             )
         )
     elapsed = time.perf_counter() - t0
-    assert elapsed < 1.5, f"300 audit writes took {elapsed:.2f}s (expected < 1.5s)"
+    timings["elapsed"] = elapsed
     assert logger_sync.verify_chain() == (True, 300, None)
 
     # Async non-blocking check: verify disk I/O runs off the event-loop thread and ticker makes progress
@@ -1014,6 +1012,30 @@ async def test_r6_audit_throughput_and_nonblocking_async(
         "AuditLogger.log_event performed blocking file I/O on the asyncio event loop thread"
     )
     assert logger_async.verify_chain() == (True, 30, None)
+    return timings
+
+
+@pytest.mark.security
+@pytest.mark.integration
+async def test_r6_audit_throughput_and_nonblocking_async(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R6: 300 sync events must finish in <1.5s with valid chain; async log_event must not block loop."""
+    await _scenario_r6_audit_throughput_and_nonblocking_async(tmp_path, monkeypatch)
+
+
+@pytest.mark.security
+@pytest.mark.integration
+@pytest.mark.perf
+async def test_r6_audit_throughput_and_nonblocking_async_perf(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R6: 300 sync events must finish in <1.5s with valid chain; async log_event must not block loop."""
+    timings = await _scenario_r6_audit_throughput_and_nonblocking_async(tmp_path, monkeypatch)
+    elapsed = timings["elapsed"]
+    assert elapsed < 1.5, f"300 audit writes took {elapsed:.2f}s (expected < 1.5s)"
 
 
 # ---------------------------------------------------------------------------

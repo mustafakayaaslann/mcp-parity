@@ -885,10 +885,8 @@ for raw in sys.stdin:
 # ===========================================================================
 
 
-@pytest.mark.integration
-@pytest.mark.security
-async def test_r_a3_real_redos_8mb_json_worker_isolation_timeout_and_queue_limit(tmp_path: Path) -> None:
-    """R-A3: Real ReDoS & 8 MB JSON must not stall event loop; timeout & concurrency queue must fail closed."""
+async def _scenario_r_a3_real_redos_8mb_json(tmp_path: Path) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     big_filler = "{[" * 4_000_000
     big_json_bytes = _jr(
         {"jsonrpc": "2.0", "id": 20, "result": {"content": [{"type": "text", "text": "ok"}], "pad": big_filler}}
@@ -971,8 +969,8 @@ async def test_r_a3_real_redos_8mb_json_worker_isolation_timeout_and_queue_limit
 
                 assert r_heavy.status_code in (200, 403)
                 assert r_benign.status_code == 200
-                assert max_gap_redos < 0.10, f"40 KB ReDoS stalled event loop for {max_gap_redos:.3f}s"
-                assert benign_dt < 0.10, f"Benign concurrent request took {benign_dt:.3f}s (expected < 0.10s)"
+                timings["max_gap_redos"] = max_gap_redos
+                timings["benign_dt"] = benign_dt
 
                 # 8 MB JSON -> max_gap < 0.15, blocked 403 scan_payload_too_large
                 hb_big = _Heartbeat().start()
@@ -987,7 +985,7 @@ async def test_r_a3_real_redos_8mb_json_worker_isolation_timeout_and_queue_limit
                     },
                 )
                 max_gap_big = await hb_big.stop()
-                assert max_gap_big < 0.15, f"8 MB JSON stalled event loop for {max_gap_big:.3f}s"
+                timings["max_gap_big"] = max_gap_big
                 assert r_big.status_code == 403, f"8 MB JSON expected 403, got {r_big.status_code}"
                 assert r_big.json()["error"]["data"].get("reason") == "scan_payload_too_large"
         finally:
@@ -1033,7 +1031,7 @@ async def test_r_a3_real_redos_8mb_json_worker_isolation_timeout_and_queue_limit
                     },
                 )
                 gap_to = await hb_to.stop()
-                assert gap_to < 0.10, f"Scan timeout path stalled loop for {gap_to:.3f}s"
+                timings["gap_to"] = gap_to
                 assert r_to.status_code == 403, f"Expected 403 scan_timeout, got {r_to.status_code}: {r_to.text}"
                 assert r_to.json()["error"]["data"].get("reason") == "scan_timeout"
 
@@ -1096,7 +1094,7 @@ async def test_r_a3_real_redos_8mb_json_worker_isolation_timeout_and_queue_limit
                     ),
                 )
                 gap_q = await hb_q.stop()
-                assert gap_q < 0.10, f"Concurrent scans stalled loop for {gap_q:.3f}s"
+                timings["gap_q"] = gap_q
                 reasons = [
                     r.json().get("error", {}).get("data", {}).get("reason")
                     for r in (r_q1, r_q2)
@@ -1107,6 +1105,39 @@ async def test_r_a3_real_redos_8mb_json_worker_isolation_timeout_and_queue_limit
             await proxy3.stop()
     finally:
         await upstream.stop()
+    return timings
+
+
+@pytest.mark.integration
+@pytest.mark.security
+async def test_r_a3_real_redos_8mb_json_worker_isolation_timeout_and_queue_limit(tmp_path: Path) -> None:
+    """R-A3: Real ReDoS & 8 MB JSON must not stall event loop; timeout & concurrency queue must fail closed."""
+    timings = await _scenario_r_a3_real_redos_8mb_json(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["max_gap_redos"] < 2.0, f"catastrophic slowdown: max_gap_redos={timings['max_gap_redos']:.3f}s (CI guard < 2.0s; tight budget in _perf twin)"
+    assert timings["benign_dt"] < 2.0, f"catastrophic slowdown: benign_dt={timings['benign_dt']:.3f}s (CI guard < 2.0s; tight budget in _perf twin)"
+    assert timings["max_gap_big"] < 3.0, f"catastrophic slowdown: max_gap_big={timings['max_gap_big']:.3f}s (CI guard < 3.0s; tight budget in _perf twin)"
+    assert timings["gap_to"] < 2.0, f"catastrophic slowdown: gap_to={timings['gap_to']:.3f}s (CI guard < 2.0s; tight budget in _perf twin)"
+    assert timings["gap_q"] < 2.0, f"catastrophic slowdown: gap_q={timings['gap_q']:.3f}s (CI guard < 2.0s; tight budget in _perf twin)"
+
+
+@pytest.mark.integration
+@pytest.mark.security
+@pytest.mark.perf
+async def test_r_a3_real_redos_8mb_json_worker_isolation_timeout_and_queue_limit_perf(tmp_path: Path) -> None:
+    """R-A3: Real ReDoS & 8 MB JSON must not stall event loop; timeout & concurrency queue must fail closed."""
+    timings = await _scenario_r_a3_real_redos_8mb_json(tmp_path)
+    max_gap_redos = timings["max_gap_redos"]
+    benign_dt = timings["benign_dt"]
+    max_gap_big = timings["max_gap_big"]
+    gap_to = timings["gap_to"]
+    gap_q = timings["gap_q"]
+    assert max_gap_redos < 0.10, f"40 KB ReDoS stalled event loop for {max_gap_redos:.3f}s"
+    assert benign_dt < 0.10, f"Benign concurrent request took {benign_dt:.3f}s (expected < 0.10s)"
+    assert max_gap_big < 0.15, f"8 MB JSON stalled event loop for {max_gap_big:.3f}s"
+    assert gap_to < 0.10, f"Scan timeout path stalled loop for {gap_to:.3f}s"
+    assert gap_q < 0.10, f"Concurrent scans stalled loop for {gap_q:.3f}s"
 
 
 # ===========================================================================
@@ -1114,12 +1145,10 @@ async def test_r_a3_real_redos_8mb_json_worker_isolation_timeout_and_queue_limit
 # ===========================================================================
 
 
-@pytest.mark.integration
-@pytest.mark.security
-async def test_r_a4_401_www_authenticate_async_dns_timeout_and_param_cap(
+async def _scenario_r_a4_401_www_authenticate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """R-A4: 401 resource_metadata DNS validation must be non-blocking, bounded by timeout, and cap param count."""
+) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     orig_getaddrinfo = socket.getaddrinfo
 
     def _patched_getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any) -> list[Any]:
@@ -1170,7 +1199,7 @@ async def test_r_a4_401_www_authenticate_async_dns_timeout_and_param_cap(
                     json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "x", "arguments": {}}},
                 )
                 max_gap = await hb.stop()
-                assert max_gap < 0.10, f"401 WWW-Authenticate DNS stalled event loop for {max_gap:.3f}s"
+                timings["max_gap"] = max_gap
                 assert r_slow.status_code == 401
 
                 # 3) 5 resource_metadata parameters (exceeds cap 4) -> fail closed 403 -32094
@@ -1232,6 +1261,31 @@ async def test_r_a4_401_www_authenticate_async_dns_timeout_and_param_cap(
             await proxy2.stop()
     finally:
         await upstream.stop()
+    return timings
+
+
+@pytest.mark.integration
+@pytest.mark.security
+async def test_r_a4_401_www_authenticate_async_dns_timeout_and_param_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-A4: 401 resource_metadata DNS validation must be non-blocking, bounded by timeout, and cap param count."""
+    timings = await _scenario_r_a4_401_www_authenticate(tmp_path, monkeypatch)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["max_gap"] < 2.0, f"catastrophic slowdown: max_gap={timings['max_gap']:.3f}s (CI guard < 2.0s; tight budget in _perf twin)"
+
+
+@pytest.mark.integration
+@pytest.mark.security
+@pytest.mark.perf
+async def test_r_a4_401_www_authenticate_async_dns_timeout_and_param_cap_perf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-A4: 401 resource_metadata DNS validation must be non-blocking, bounded by timeout, and cap param count."""
+    timings = await _scenario_r_a4_401_www_authenticate(tmp_path, monkeypatch)
+    max_gap = timings["max_gap"]
+    assert max_gap < 0.10, f"401 WWW-Authenticate DNS stalled event loop for {max_gap:.3f}s"
 
 
 # ===========================================================================

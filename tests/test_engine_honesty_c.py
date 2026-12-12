@@ -16,6 +16,7 @@ import unicodedata
 import urllib.parse
 import zlib
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -323,9 +324,8 @@ def test_h1_json_object_key_mcp01_secret_sanitized_and_redacted() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.unit
-@pytest.mark.security
-def test_h3_markdown_regex_and_pipeline_no_quadratic_redos() -> None:
+def _scenario_h3_markdown_regex_and_pipeline_no_quadratic_redos() -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     pipeline = _make_pipeline()
     link_probe = "see [a](http://x" + " " * 16_000
     image_probe = "![a](http://x" + " " * 16_000
@@ -333,23 +333,44 @@ def test_h3_markdown_regex_and_pipeline_no_quadratic_redos() -> None:
     t0 = time.perf_counter()
     _MD_LINK_RE.search(link_probe)
     link_ms = (time.perf_counter() - t0) * 1000.0
-    assert link_ms < 15.0
+    timings["link_ms"] = link_ms
 
     t1 = time.perf_counter()
     _MD_IMAGE_RE.search(image_probe)
     image_ms = (time.perf_counter() - t1) * 1000.0
-    assert image_ms < 15.0
+    timings["image_ms"] = image_ms
 
     t2 = time.perf_counter()
     verdict = pipeline.evaluate_text(link_probe, target=ScanTarget.TOOL_RESULT)
     pipeline_ms = (time.perf_counter() - t2) * 1000.0
-    assert pipeline_ms < 15.0
+    timings["pipeline_ms"] = pipeline_ms
     assert verdict.action == RiskAction.ALLOW
+    return timings
 
 
 @pytest.mark.unit
 @pytest.mark.security
-def test_h3_oversized_text_fails_closed_fast() -> None:
+def test_h3_markdown_regex_and_pipeline_no_quadratic_redos() -> None:
+    timings = _scenario_h3_markdown_regex_and_pipeline_no_quadratic_redos()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["link_ms"] < 1000.0, f"catastrophic slowdown: link_ms={timings['link_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+    assert timings["image_ms"] < 1000.0, f"catastrophic slowdown: image_ms={timings['image_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+    assert timings["pipeline_ms"] < 1000.0, f"catastrophic slowdown: pipeline_ms={timings['pipeline_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+
+
+@pytest.mark.unit
+@pytest.mark.security
+@pytest.mark.perf
+def test_h3_markdown_regex_and_pipeline_no_quadratic_redos_perf() -> None:
+    timings = _scenario_h3_markdown_regex_and_pipeline_no_quadratic_redos()
+    assert timings["link_ms"] < 15.0
+    assert timings["image_ms"] < 15.0
+    assert timings["pipeline_ms"] < 15.0
+
+
+def _scenario_h3_oversized_text_fails_closed_fast() -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     pipeline = _make_pipeline()
     big_text = "Normal technical log line number with some words and numbers 12345. " * 60_000
     assert len(big_text.encode("utf-8")) > 4_000_000
@@ -358,9 +379,27 @@ def test_h3_oversized_text_fails_closed_fast() -> None:
     verdict = pipeline.evaluate_text(big_text, target=ScanTarget.TOOL_RESULT)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-    assert elapsed_ms < 50.0
+    timings["elapsed_ms"] = elapsed_ms
     assert verdict.action == RiskAction.BLOCK_CALL
     assert any(f.rule_id == "SCAN_SIZE_LIMIT_EXCEEDED" for f in verdict.findings)
+    return timings
+
+
+@pytest.mark.unit
+@pytest.mark.security
+def test_h3_oversized_text_fails_closed_fast() -> None:
+    timings = _scenario_h3_oversized_text_fails_closed_fast()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_ms"] < 1000.0, f"catastrophic slowdown: elapsed_ms={timings['elapsed_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+
+
+@pytest.mark.unit
+@pytest.mark.security
+@pytest.mark.perf
+def test_h3_oversized_text_fails_closed_fast_perf() -> None:
+    timings = _scenario_h3_oversized_text_fails_closed_fast()
+    assert timings["elapsed_ms"] < 50.0
 
 
 @pytest.mark.unit
@@ -374,10 +413,8 @@ def test_h3_benign_80kb_text_under_limit_still_allowed() -> None:
     assert verdict.action == RiskAction.ALLOW
 
 
-@pytest.mark.unit
-@pytest.mark.security
-def test_h3_multi_leaf_json_exceeding_size_limit_fails_closed_fast() -> None:
-    """D3 + H3: single max_scan_bytes (default 2 MiB or custom cap) fails closed fast on multi-leaf JSON."""
+def _scenario_h3_multi_leaf_json_exceeding_size_limit_fails_closed_fast() -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     pipeline = _make_pipeline()
     leaf = "Normal technical log entry status ok 12345. " * 100
     payload_300k = {"entries": [{"msg": f"{i:04d} {leaf}"} for i in range(70)]}
@@ -394,7 +431,7 @@ def test_h3_multi_leaf_json_exceeding_size_limit_fails_closed_fast() -> None:
         verdict_over, _ = pipeline.evaluate_json_payload(payload_over_2m, target=tgt)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         # 520-entry JSON (>2 MiB) stops early at cumulative budget (~0.9 ms max across 10 runs); restored to 50.0 ms
-        assert elapsed_ms < 50.0
+        timings.setdefault("elapsed_ms", []).append(elapsed_ms)
         assert verdict_over.action == RiskAction.BLOCK_CALL
         assert any(f.rule_id == "SCAN_SIZE_LIMIT_EXCEEDED" for f in verdict_over.findings)
 
@@ -403,9 +440,35 @@ def test_h3_multi_leaf_json_exceeding_size_limit_fails_closed_fast() -> None:
         t1 = time.perf_counter()
         verdict_cap, _ = capped_pipeline.evaluate_json_payload(payload_300k, target=tgt)
         elapsed_out_ms = (time.perf_counter() - t1) * 1000.0
-        assert elapsed_out_ms < 50.0
+        timings.setdefault("elapsed_out_ms", []).append(elapsed_out_ms)
         assert verdict_cap.action == RiskAction.BLOCK_CALL
         assert any(f.rule_id == "SCAN_SIZE_LIMIT_EXCEEDED" for f in verdict_cap.findings)
+    return timings
+
+
+@pytest.mark.unit
+@pytest.mark.security
+def test_h3_multi_leaf_json_exceeding_size_limit_fails_closed_fast() -> None:
+    """D3 + H3: single max_scan_bytes (default 2 MiB or custom cap) fails closed fast on multi-leaf JSON."""
+    timings = _scenario_h3_multi_leaf_json_exceeding_size_limit_fails_closed_fast()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    for value in timings["elapsed_ms"]:
+        assert value < 1000.0, f"catastrophic slowdown: elapsed_ms={value:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+    for value in timings["elapsed_out_ms"]:
+        assert value < 1000.0, f"catastrophic slowdown: elapsed_out_ms={value:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+
+
+@pytest.mark.unit
+@pytest.mark.security
+@pytest.mark.perf
+def test_h3_multi_leaf_json_exceeding_size_limit_fails_closed_fast_perf() -> None:
+    """D3 + H3: single max_scan_bytes (default 2 MiB or custom cap) fails closed fast on multi-leaf JSON."""
+    timings = _scenario_h3_multi_leaf_json_exceeding_size_limit_fails_closed_fast()
+    for elapsed_ms in timings["elapsed_ms"]:
+        assert elapsed_ms < 50.0
+    for elapsed_out_ms in timings["elapsed_out_ms"]:
+        assert elapsed_out_ms < 50.0
 
 
 # ---------------------------------------------------------------------------
@@ -565,9 +628,8 @@ def test_rt1_html_numeric_charref_over_4300_digits_no_valueerror_and_blocks() ->
     assert verdict.risk_score >= 0.70
 
 
-@pytest.mark.unit
-@pytest.mark.security
-def test_rt2_deeply_nested_json_no_recursion_error_and_fails_closed_fast() -> None:
+def _scenario_rt2() -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     pipeline = _make_pipeline()
     nested = json.loads('{"a":' * 500 + '"ok"' + "}" * 500)
 
@@ -575,13 +637,30 @@ def test_rt2_deeply_nested_json_no_recursion_error_and_fails_closed_fast() -> No
     verdict, _ = pipeline.evaluate_json_payload(nested, target=ScanTarget.TOOL_RESULT)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-    assert elapsed_ms < 50.0
+    timings["elapsed_ms"] = elapsed_ms
     assert verdict.action == RiskAction.BLOCK_CALL
+    return timings
 
 
 @pytest.mark.unit
 @pytest.mark.security
-def test_rt3_url_run_regex_no_quadratic_redos() -> None:
+def test_rt2_deeply_nested_json_no_recursion_error_and_fails_closed_fast() -> None:
+    timings = _scenario_rt2()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_ms"] < 1000.0, f"catastrophic slowdown: elapsed_ms={timings['elapsed_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+
+
+@pytest.mark.unit
+@pytest.mark.security
+@pytest.mark.perf
+def test_rt2_deeply_nested_json_no_recursion_error_and_fails_closed_fast_perf() -> None:
+    timings = _scenario_rt2()
+    assert timings["elapsed_ms"] < 50.0
+
+
+def _scenario_rt3() -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     cfg = SanitizerConfig()
     norm = CanonicalNormalizer(cfg)
     probe = "%FF%FF " + "a" * 16_000
@@ -590,13 +669,30 @@ def test_rt3_url_run_regex_no_quadratic_redos() -> None:
     bundle = norm.normalize(probe)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-    assert elapsed_ms < 15.0
+    timings["elapsed_ms"] = elapsed_ms
     assert isinstance(bundle.nfkc_text, str)
+    return timings
 
 
 @pytest.mark.unit
 @pytest.mark.security
-def test_rt4_redact_bearer_jwt_regex_no_quadratic_redos() -> None:
+def test_rt3_url_run_regex_no_quadratic_redos() -> None:
+    timings = _scenario_rt3()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_ms"] < 1000.0, f"catastrophic slowdown: elapsed_ms={timings['elapsed_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+
+
+@pytest.mark.unit
+@pytest.mark.security
+@pytest.mark.perf
+def test_rt3_url_run_regex_no_quadratic_redos_perf() -> None:
+    timings = _scenario_rt3()
+    assert timings["elapsed_ms"] < 15.0
+
+
+def _scenario_rt4() -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     pipeline = _make_pipeline()
     probe = ('AK' + 'IAIOSFODNN7EXAMPLE Bearer eyJaaaa.') + "." * 4_000
 
@@ -604,10 +700,28 @@ def test_rt4_redact_bearer_jwt_regex_no_quadratic_redos() -> None:
     verdict = pipeline.evaluate_text(probe, target=ScanTarget.TOOL_RESULT)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-    assert elapsed_ms < 15.0
+    timings["elapsed_ms"] = elapsed_ms
     assert verdict.action == RiskAction.SANITIZE
     assert verdict.sanitized_text is not None
     assert ('AK' + 'IAIOSFODNN7EXAMPLE') not in verdict.sanitized_text
+    return timings
+
+
+@pytest.mark.unit
+@pytest.mark.security
+def test_rt4_redact_bearer_jwt_regex_no_quadratic_redos() -> None:
+    timings = _scenario_rt4()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_ms"] < 1000.0, f"catastrophic slowdown: elapsed_ms={timings['elapsed_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+
+
+@pytest.mark.unit
+@pytest.mark.security
+@pytest.mark.perf
+def test_rt4_redact_bearer_jwt_regex_no_quadratic_redos_perf() -> None:
+    timings = _scenario_rt4()
+    assert timings["elapsed_ms"] < 15.0
 
 
 @pytest.mark.unit
@@ -785,9 +899,8 @@ def test_rt9d_candidate_cap_overflow_secret_canary_and_tool_call_args() -> None:
     assert v_args.action == RiskAction.BLOCK_CALL
 
 
-@pytest.mark.unit
-@pytest.mark.security
-def test_rt10_json_structural_key_split_bearer_jwt_split_and_empty_node_flood() -> None:
+def _scenario_rt10() -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     pipeline = _make_pipeline()
 
     v_split, _ = pipeline.evaluate_json_payload(
@@ -812,8 +925,26 @@ def test_rt10_json_structural_key_split_bearer_jwt_split_and_empty_node_flood() 
     )
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     # _MAX_EMPTY_JSON_NODES raised 8_192 -> 32_768 (4x traversed nodes; 10x max=37.96 ms) -> calibrated 75.0 ms (~2x margin)
-    assert elapsed_ms < 75.0
+    timings["elapsed_ms"] = elapsed_ms
     assert v_flood.action == RiskAction.BLOCK_CALL
+    return timings
+
+
+@pytest.mark.unit
+@pytest.mark.security
+def test_rt10_json_structural_key_split_bearer_jwt_split_and_empty_node_flood() -> None:
+    timings = _scenario_rt10()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_ms"] < 1500.0, f"catastrophic slowdown: elapsed_ms={timings['elapsed_ms']:.3f}ms (CI guard < 1500.0ms; tight budget in _perf twin)"
+
+
+@pytest.mark.unit
+@pytest.mark.security
+@pytest.mark.perf
+def test_rt10_json_structural_key_split_bearer_jwt_split_and_empty_node_flood_perf() -> None:
+    timings = _scenario_rt10()
+    assert timings["elapsed_ms"] < 75.0
 
 
 @pytest.mark.unit
@@ -838,16 +969,15 @@ def test_rt11_turkish_dotted_i_casefolding_and_compound_accusative() -> None:
     assert v_en_dotted.action == RiskAction.BLOCK_CALL
 
 
-@pytest.mark.unit
-@pytest.mark.security
-def test_rt12_pem_redos_and_unwrapped_or_encrypted_truncated_pem() -> None:
+def _scenario_rt12() -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     pipeline = _make_pipeline()
 
     redos_probe = ('-----' + 'BEGIN PRI' + 'VATE KEY-----\n!\n') * 1600
     t0 = time.perf_counter()
     v_redos = pipeline.evaluate_text(redos_probe, target=ScanTarget.TOOL_RESULT)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    assert elapsed_ms < 50.0
+    timings["elapsed_ms"] = elapsed_ms
     assert v_redos.action == RiskAction.SANITIZE
 
     unwrapped_pem = ('-----' + 'BEGIN RSA PRI' + 'VATE KEY-----\n') + "MIIEpAIBAAKCAQEA" * 20
@@ -863,6 +993,24 @@ def test_rt12_pem_redos_and_unwrapped_or_encrypted_truncated_pem() -> None:
     assert v_encrypted.action == RiskAction.SANITIZE
     assert v_encrypted.sanitized_text is not None
     assert "MIIEpAIBAAKCAQEA" not in v_encrypted.sanitized_text
+    return timings
+
+
+@pytest.mark.unit
+@pytest.mark.security
+def test_rt12_pem_redos_and_unwrapped_or_encrypted_truncated_pem() -> None:
+    timings = _scenario_rt12()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_ms"] < 1000.0, f"catastrophic slowdown: elapsed_ms={timings['elapsed_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+
+
+@pytest.mark.unit
+@pytest.mark.security
+@pytest.mark.perf
+def test_rt12_pem_redos_and_unwrapped_or_encrypted_truncated_pem_perf() -> None:
+    timings = _scenario_rt12()
+    assert timings["elapsed_ms"] < 50.0
 
 
 @pytest.mark.unit

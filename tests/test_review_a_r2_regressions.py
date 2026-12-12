@@ -1334,10 +1334,8 @@ async def test_r3_sse_realtime_progress_elicitation_multiline_probe_head_and_not
         await srv.wait_closed()
 
 
-@pytest.mark.integration
-@pytest.mark.security
-async def test_r3_split_content_worker_redaction_and_large_multiblock(tmp_path: Path) -> None:
-    """Verify R2-2 (multi-item SANITIZE offloaded to worker, no GIL freeze) and R2-3 (benign >256KB multi-block passes, huge seam secret still blocked/redacted)."""
+async def _scenario_r3_split_content_worker_redaction(tmp_path: Path) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     mode: dict[str, str] = {"kind": "large_benign"}
     redos_suffix = "ODNN7EXAMPLE see [a](http://x" + (" " * 26_000)
     heavy_suffix = "ODNN7EXAMPLE " + (("\u202e" + "word " * 10) * 35_000)[:1_800_000]
@@ -1456,10 +1454,31 @@ async def test_r3_split_content_worker_redaction_and_large_multiblock(tmp_path: 
             assert r_redos.status_code == 403
             assert r_redos.json()["error"]["data"]["reason"] == "scan_timeout"
             assert _AWS_KEY not in r_redos.text
-            assert max(loop_gaps) < 0.25, f"Main event loop stalled during split-content SANITIZE: max_gap={max(loop_gaps):.3f}s"
+            timings["max_loop_gap"] = max(loop_gaps)
     finally:
         await proxy.stop()
         await upstream.stop()
+    return timings
+
+
+@pytest.mark.integration
+@pytest.mark.security
+async def test_r3_split_content_worker_redaction_and_large_multiblock(tmp_path: Path) -> None:
+    """Verify R2-2 (multi-item SANITIZE offloaded to worker, no GIL freeze) and R2-3 (benign >256KB multi-block passes, huge seam secret still blocked/redacted)."""
+    timings = await _scenario_r3_split_content_worker_redaction(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["max_loop_gap"] < 5.0, f"catastrophic slowdown: max_loop_gap={timings['max_loop_gap']:.3f}s (CI guard < 5.0s; tight budget in _perf twin)"
+
+
+@pytest.mark.integration
+@pytest.mark.security
+@pytest.mark.perf
+async def test_r3_split_content_worker_redaction_and_large_multiblock_perf(tmp_path: Path) -> None:
+    """Verify R2-2 (multi-item SANITIZE offloaded to worker, no GIL freeze) and R2-3 (benign >256KB multi-block passes, huge seam secret still blocked/redacted)."""
+    timings = await _scenario_r3_split_content_worker_redaction(tmp_path)
+    max_gap = timings["max_loop_gap"]
+    assert max_gap < 0.25, f"Main event loop stalled during split-content SANITIZE: max_gap={max_gap:.3f}s"
 
 
 @pytest.mark.integration

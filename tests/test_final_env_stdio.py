@@ -6,6 +6,7 @@ import asyncio
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -196,13 +197,12 @@ def test_f02_windows_cmd_bat_batbadbut_and_npx_direct_node_resolution(tmp_path: 
             prepare_safe_subprocess_argv([str(tmp_path / bad_exe)])
 
 
-@pytest.mark.security
-@pytest.mark.unit
-def test_f05e_secret_env_value_re_no_redos_2mib() -> None:
+def _scenario_f05e_secret_env_value_re_no_redos_2mib() -> dict[str, Any]:
     import time
 
     from mcp_parity.env_allowlist import _SECRET_ENV_VALUE_RE, looks_like_secret_env_value
 
+    timings: dict[str, Any] = {}
     two_mib = 2 * 1024 * 1024
     adversarial_inputs = [
         "a" * two_mib,
@@ -216,12 +216,12 @@ def test_f05e_secret_env_value_re_no_redos_2mib() -> None:
         t0 = time.perf_counter()
         assert looks_like_secret_env_value(sample) is False
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        assert elapsed_ms < 50.0, f"looks_like_secret_env_value took {elapsed_ms:.1f} ms on 2 MiB"
+        timings.setdefault("elapsed_ms", []).append(elapsed_ms)
 
         t1 = time.perf_counter()
         assert _SECRET_ENV_VALUE_RE.search(sample) is None
         re_ms = (time.perf_counter() - t1) * 1000.0
-        assert re_ms < 500.0, f"_SECRET_ENV_VALUE_RE took {re_ms:.1f} ms on 2 MiB"
+        timings.setdefault("re_ms", []).append(re_ms)
 
     # Real secret patterns must still be detected accurately
     assert looks_like_secret_env_value("ghp_1234567890abcdef") is True
@@ -229,6 +229,30 @@ def test_f05e_secret_env_value_re_no_redos_2mib() -> None:
     assert looks_like_secret_env_value("https://user:pass123@example.com/db") is True
     assert looks_like_secret_env_value("https://example.com/path") is False
     assert looks_like_secret_env_value('{"type": "service_account", "private_key_id": "k1"}') is True
+    return timings
+
+
+@pytest.mark.security
+@pytest.mark.unit
+def test_f05e_secret_env_value_re_no_redos_2mib() -> None:
+    timings = _scenario_f05e_secret_env_value_re_no_redos_2mib()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    for value in timings["elapsed_ms"]:
+        assert value < 1000.0, f"catastrophic slowdown: elapsed_ms={value:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+    for value in timings["re_ms"]:
+        assert value < 10000.0, f"catastrophic slowdown: re_ms={value:.3f}ms (CI guard < 10000.0ms; tight budget in _perf twin)"
+
+
+@pytest.mark.security
+@pytest.mark.unit
+@pytest.mark.perf
+def test_f05e_secret_env_value_re_no_redos_2mib_perf() -> None:
+    timings = _scenario_f05e_secret_env_value_re_no_redos_2mib()
+    for elapsed_ms in timings["elapsed_ms"]:
+        assert elapsed_ms < 50.0, f"looks_like_secret_env_value took {elapsed_ms:.1f} ms on 2 MiB"
+    for re_ms in timings["re_ms"]:
+        assert re_ms < 500.0, f"_SECRET_ENV_VALUE_RE took {re_ms:.1f} ms on 2 MiB"
 
 
 @pytest.mark.security

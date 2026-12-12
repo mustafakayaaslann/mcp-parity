@@ -71,9 +71,8 @@ def _make_pipeline(scfg: SanitizerConfig | None = None) -> SanitizerPipeline:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.security
-def test_s3_f01_b64_whitespace_redos_linear() -> None:
-    """S3-F01: Whitespace-laden non-Base64 strings must not trigger O(N^2) ReDoS in canary check."""
+def _scenario_s3_f01_b64_whitespace_redos_linear() -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     canary = "prty_canary_redos_0123456789abcdef"
     pipe = _make_pipeline(SanitizerConfig(active_canary_tokens=[canary]))
 
@@ -90,7 +89,7 @@ def test_s3_f01_b64_whitespace_redos_linear() -> None:
 
     assert v_std.action == RiskAction.ALLOW
     assert v_url.action == RiskAction.ALLOW
-    assert elapsed < 0.25, f"Base64 whitespace check took {elapsed:.3f}s (expected <0.25s)"
+    timings["elapsed"] = elapsed
 
     # Positive control: wrapped standard & URL-safe Base64 containing canary still detected
     wrapped_std = "\n".join(
@@ -103,11 +102,29 @@ def test_s3_f01_b64_whitespace_redos_linear() -> None:
     )
     assert pipe.evaluate_text(wrapped_std, target=ScanTarget.TOOL_RESULT).action == RiskAction.KILL_CONNECTION
     assert pipe.evaluate_text(wrapped_url, target=ScanTarget.TOOL_RESULT).action == RiskAction.KILL_CONNECTION
+    return timings
 
 
 @pytest.mark.security
-def test_s3_f02_split_secret_regexes_linear() -> None:
-    """S3-F02: Split URL/HTML/hex secret candidate regexes must run in O(N) time."""
+def test_s3_f01_b64_whitespace_redos_linear() -> None:
+    """S3-F01: Whitespace-laden non-Base64 strings must not trigger O(N^2) ReDoS in canary check."""
+    timings = _scenario_s3_f01_b64_whitespace_redos_linear()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed"] < 5.0, f"catastrophic slowdown: elapsed={timings['elapsed']:.3f}s (CI guard < 5.0s; tight budget in _perf twin)"
+
+
+@pytest.mark.security
+@pytest.mark.perf
+def test_s3_f01_b64_whitespace_redos_linear_perf() -> None:
+    """S3-F01: Whitespace-laden non-Base64 strings must not trigger O(N^2) ReDoS in canary check."""
+    timings = _scenario_s3_f01_b64_whitespace_redos_linear()
+    elapsed = timings["elapsed"]
+    assert elapsed < 0.25, f"Base64 whitespace check took {elapsed:.3f}s (expected <0.25s)"
+
+
+def _scenario_s3_f02_split_secret_regexes_linear() -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     n = 24_576
     url_evil = "%" * n
     html_evil = "a&" * (n // 2)
@@ -118,7 +135,7 @@ def test_s3_f02_split_secret_regexes_linear() -> None:
     assert list(_SPLIT_HTML_SECRET_CAND_RE.finditer(html_evil)) == []
     assert list(_SPLIT_ESC_HEX_SECRET_CAND_RE.finditer(hex_evil)) == []
     elapsed_24k = time.perf_counter() - t0
-    assert elapsed_24k < 0.25, f"Split secret regexes took {elapsed_24k:.3f}s at 24 KiB"
+    timings["elapsed_24k"] = elapsed_24k
 
     # End-to-end evaluate_json_payload with co-occurring secret trigger
     pipe = _make_pipeline()
@@ -136,12 +153,34 @@ def test_s3_f02_split_secret_regexes_linear() -> None:
     )
     elapsed_e2e = time.perf_counter() - t1
     assert v.action in (RiskAction.SANITIZE, RiskAction.BLOCK_CALL)
-    assert elapsed_e2e < 0.5, f"evaluate_json_payload took {elapsed_e2e:.3f}s"
+    timings["elapsed_e2e"] = elapsed_e2e
 
     # Positive controls: encoded split secrets still detected
     assert _find_encoded_secret_spans("token=AKIA%49OSFODNN7EXAMPLE")
     assert _find_encoded_secret_spans("token=AKIA&#73;OSFODNN7EXAMPLE")
     assert _find_encoded_secret_spans(r"token=AKIA\x49OSFODNN7EXAMPLE")
+    return timings
+
+
+@pytest.mark.security
+def test_s3_f02_split_secret_regexes_linear() -> None:
+    """S3-F02: Split URL/HTML/hex secret candidate regexes must run in O(N) time."""
+    timings = _scenario_s3_f02_split_secret_regexes_linear()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_24k"] < 5.0, f"catastrophic slowdown: elapsed_24k={timings['elapsed_24k']:.3f}s (CI guard < 5.0s; tight budget in _perf twin)"
+    assert timings["elapsed_e2e"] < 10.0, f"catastrophic slowdown: elapsed_e2e={timings['elapsed_e2e']:.3f}s (CI guard < 10.0s; tight budget in _perf twin)"
+
+
+@pytest.mark.security
+@pytest.mark.perf
+def test_s3_f02_split_secret_regexes_linear_perf() -> None:
+    """S3-F02: Split URL/HTML/hex secret candidate regexes must run in O(N) time."""
+    timings = _scenario_s3_f02_split_secret_regexes_linear()
+    elapsed_24k = timings["elapsed_24k"]
+    elapsed_e2e = timings["elapsed_e2e"]
+    assert elapsed_24k < 0.25, f"Split secret regexes took {elapsed_24k:.3f}s at 24 KiB"
+    assert elapsed_e2e < 0.5, f"evaluate_json_payload took {elapsed_e2e:.3f}s"
 
 
 # ---------------------------------------------------------------------------
@@ -823,11 +862,11 @@ async def test_f09g_a5_10_list_changed_notifications_invalidate_catalog_ttl(
     assert res_plain.is_notification is True
 
 
-def test_c2_c0_split_utf8_redos_linear() -> None:
-    """R4 Cycle-2: _C0_SPLIT_UTF8_RE and _NUL_SPLIT_UTF8_RE must stay O(N) on ASCII runs after bad UTF-8."""
+def _scenario_c2_c0_split_utf8_redos_linear() -> dict[str, Any]:
     import time
     from mcp_parity.engine.normalizer import _extract_metadata_texts
 
+    timings: dict[str, Any] = {}
     for payload in (
         b"aa\x01bb\xff" + (b" " * 20_000),
         b"aa\x00bb\xff" + (b" " * 20_000),
@@ -835,4 +874,22 @@ def test_c2_c0_split_utf8_redos_linear() -> None:
         t0 = time.perf_counter()
         _extract_metadata_texts(payload)
         elapsed = time.perf_counter() - t0
+        timings.setdefault("elapsed", []).append(elapsed)
+    return timings
+
+
+def test_c2_c0_split_utf8_redos_linear() -> None:
+    """R4 Cycle-2: _C0_SPLIT_UTF8_RE and _NUL_SPLIT_UTF8_RE must stay O(N) on ASCII runs after bad UTF-8."""
+    timings = _scenario_c2_c0_split_utf8_redos_linear()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    for value in timings["elapsed"]:
+        assert value < 2.0, f"catastrophic slowdown: elapsed={value:.3f}s (CI guard < 2.0s; tight budget in _perf twin)"
+
+
+@pytest.mark.perf
+def test_c2_c0_split_utf8_redos_linear_perf() -> None:
+    """R4 Cycle-2: _C0_SPLIT_UTF8_RE and _NUL_SPLIT_UTF8_RE must stay O(N) on ASCII runs after bad UTF-8."""
+    timings = _scenario_c2_c0_split_utf8_redos_linear()
+    for elapsed in timings["elapsed"]:
         assert elapsed < 0.10, f"ReDoS regression in _extract_metadata_texts: {elapsed:.3f}s"
