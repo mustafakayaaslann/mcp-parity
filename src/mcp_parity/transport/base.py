@@ -3421,6 +3421,35 @@ async def _verify_or_pin_catalog_lock(
         )
         return mal_err
 
+    implicit_tofu_check = getattr(schema_lock, "_is_implicit_tofu_enabled", None)
+    implicit_tofu = bool(implicit_tofu_check()) if callable(implicit_tofu_check) else True
+    if (
+        bool(getattr(report, "verified", False))
+        and bool(getattr(report, "newly_pinned", False))
+        and method != "initialize"
+        and not implicit_tofu
+    ):
+        # Finding C (0.2.3): with implicit TOFU off (the banner says "explicit-pin only"), a pin
+        # written while the proxy runs (a prompts/get body, or a catalog that `pin` never saw)
+        # used to leave no trace. Record it so a reviewer can tell which pins were taken on first
+        # sight rather than by `mcp-parity pin`. Best effort: the pin is already in the lockfile,
+        # so a degraded audit log does not block the call here.
+        pin_details: dict[str, Any] = {
+            "method": method,
+            "reason": "pin_recorded_on_first_sight",
+        }
+        if method == "prompts/get":
+            pin_details["prompt"] = target_name or "default"
+        await emit_audit_event(
+            audit,
+            server_id=server_id,
+            transport=transport,
+            event_type="SCHEMA_PIN",
+            action="AUDIT",
+            rule_id="RUNTIME_PIN_ADDED",
+            details=pin_details,
+        )
+
     if not report.verified:
         changed = [f"{d.name}.{d.field}" for d in report.drift_items]
         if config.schema_lock.pin_mode == PinMode.STRICT and any(
