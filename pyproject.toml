@@ -138,10 +138,6 @@ filterwarnings = [
     # warnings use pytest.warns, which records them regardless of this filter.
     "ignore:SECURITY WARNING:UserWarning",
     "ignore:Malformed .*ttlMs.*failing safe:UserWarning",
-    # Subprocess pipes that are already closing when a test's event loop shuts
-    # down: killed scan workers are reaped by a background task that a short test
-    # loop does not wait for. Pipes that were never closed still fail the run.
-    "ignore:unclosed transport <_Unix(Read|Write)PipeTransport closing:ResourceWarning",
 ]
 
 

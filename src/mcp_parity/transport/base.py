@@ -689,12 +689,16 @@ def _kill_proc_sync(proc: asyncio.subprocess.Process) -> None:
             for proto in list(pipes.values()):
                 pipe_tr = getattr(proto, "pipe", None)
                 if pipe_tr is not None:
-                    raw_sock = getattr(pipe_tr, "_sock", None)
-                    if raw_sock is not None:
-                        with contextlib.suppress(Exception):
-                            raw_sock.close()
-                        with contextlib.suppress(Exception):
-                            pipe_tr._sock = None
+                    # The event loop may close before the pipe transports'
+                    # deferred connection_lost callbacks run, so close the raw
+                    # handle now: _sock on Windows (Proactor), _pipe on POSIX.
+                    for raw_attr in ("_sock", "_pipe"):
+                        raw_obj = getattr(pipe_tr, raw_attr, None)
+                        if raw_obj is not None:
+                            with contextlib.suppress(Exception):
+                                raw_obj.close()
+                            with contextlib.suppress(Exception):
+                                setattr(pipe_tr, raw_attr, None)
         with contextlib.suppress(Exception):
             transport._closed = True
     if inner_popen is not None:
@@ -885,6 +889,10 @@ class _ScanWorkerPool:
         self._slot_sem = asyncio.Semaphore(max(1, min(2, max_workers)))
         self._idle_procs: list[asyncio.subprocess.Process] = []
         self._all_procs: set[asyncio.subprocess.Process] = set()
+        # Discarded workers whose background reap task has not finished yet.
+        # close_sync() force-closes them too, so their pipes are not left open
+        # when the event loop closes before the reap task completes.
+        self._reaping: set[asyncio.subprocess.Process] = set()
         self._closed = False
         self._ping_frame = _pack_frame({"op": "ping"})
         self._job_object = _Win32WorkerJobObject() if sys.platform == "win32" else None
@@ -908,6 +916,7 @@ class _ScanWorkerPool:
 
     def _discard_proc(self, proc: asyncio.subprocess.Process) -> None:
         self._all_procs.discard(proc)
+        self._reaping.add(proc)
         if proc.stdin is not None:
             with contextlib.suppress(Exception):
                 proc.stdin.close()
@@ -917,7 +926,8 @@ class _ScanWorkerPool:
         if hasattr(signal, "SIGKILL"):
             _kill_posix_pgid_sync(proc, signal.SIGKILL)
         with contextlib.suppress(RuntimeError):
-            asyncio.create_task(_reap_killed_proc_async(proc))
+            reap_task = asyncio.create_task(_reap_killed_proc_async(proc))
+            reap_task.add_done_callback(lambda _t, p=proc: self._reaping.discard(p))
 
     async def _spawn_worker(self) -> asyncio.subprocess.Process:
         spawn_kwargs: dict[str, Any] = {
@@ -1046,9 +1056,10 @@ class _ScanWorkerPool:
         if self._closed:
             return
         self._closed = True
-        procs = set(self._all_procs) | set(self._idle_procs)
+        procs = set(self._all_procs) | set(self._idle_procs) | set(self._reaping)
         self._idle_procs.clear()
         self._all_procs.clear()
+        self._reaping.clear()
         for proc in procs:
             _kill_proc_sync(proc)
         if self._job_object is not None:
