@@ -73,7 +73,8 @@ Mapped to CWE entries that apply to this kind of software.
 | CWE-345 / CWE-347 Insufficient verification of authenticity | HMAC-SHA256 over the canonical lockfile and the audit chain, compared in constant time; JWT signatures verified with an explicit algorithm allowlist. |
 | CWE-327 Broken or risky cryptography | HMAC-SHA256, SHA-256 and the JWT algorithms RS256, ES256 and EdDSA by default; no MD5 or SHA-1 in `src/`. Keys are generated with Python's `secrets` module. |
 | CWE-352 / DNS rebinding | `Host` and `Origin` validation on the loopback proxy; same-port loopback origin check by default. |
-| CWE-200 / CWE-532 Exposure of sensitive information | Secrets and canaries are redacted in forwarded content and in the audit log; error responses for blocked server-initiated requests carry no rule details. |
+| CWE-200 / CWE-532 Exposure of sensitive information | Secrets and canaries are redacted in forwarded content and in the audit log; error responses for blocked server-initiated requests carry no rule details; configuration validation errors do not echo the rejected values. |
+| CWE-260 / CWE-798 Credentials in configuration or code | No credentials are built into the code. The lockfile and audit HMAC keys come from environment variables or the separate `integrity.key` file; the JWT and MRTR HMAC secrets can be read from their own files (`jwt_hmac_secret_file`, `mrtr_hmac_secret_file`), so every credential can be replaced without editing the configuration or the code. |
 | CWE-502 Deserialization of untrusted data | Only JSON is parsed from untrusted sources; no `pickle`, `marshal` or `eval` in `src/`. |
 | CWE-367 Time-of-check/time-of-use | File locks and atomic writes for state files; DNS results are pinned for the connection so a later DNS change cannot redirect it. |
 
@@ -81,6 +82,6 @@ Mapped to CWE entries that apply to this kind of software.
 
 - Automated tests on every push and pull request on Windows, Ubuntu and macOS (Python 3.12 and 3.13), including regression tests for each fix (test-first rule in [`CONTRIBUTING.md`](../CONTRIBUTING.md)).
 - Property-based tests with Hypothesis and weekly coverage-guided fuzzing with Atheris ([`fuzz/`](../fuzz)).
-- Lint in CI with Ruff; OpenSSF Scorecard workflow.
+- Lint in CI with Ruff, including the flake8-bandit security rules (`S`) and flake8-bugbear (`B`); pytest fails on warnings; CodeQL code scanning; OpenSSF Scorecard workflow.
 - Reproducible release builds and signed release provenance (see [`SECURITY.md`](../SECURITY.md#5-verifying-a-release)).
 - Lab measurements against deliberately vulnerable MCP servers, published with their limits in the README and [`BENCHMARKS.md`](../BENCHMARKS.md).
