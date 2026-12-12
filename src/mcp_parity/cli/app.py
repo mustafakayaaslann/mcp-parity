@@ -1185,7 +1185,7 @@ async def _fetch_schemas_http(
                                 opt_tools[LEGACY_PROTOCOL_VERSION] = full_tools_res
                 except _CatalogPaginationError:
                     raise
-                except Exception:
+                except Exception:  # noqa: S110 - optional legacy-variant probe; the base catalog stays authoritative
                     pass
                 finally:
                     if opt_sid:
@@ -1448,7 +1448,7 @@ async def _fetch_schemas_stdio(
                     opt_tools[LEGACY_PROTOCOL_VERSION] = opt_tup[1]
             except _CatalogPaginationError:
                 raise
-            except Exception:
+            except Exception:  # noqa: S110 - optional legacy-variant probe; the base catalog stays authoritative
                 pass
 
     holder = _LAST_FETCHED_PROTOCOL_VARIANTS.get(None)

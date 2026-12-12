@@ -1244,7 +1244,7 @@ def safe_console_print(telemetry: RichTelemetrySink | None, message: Any) -> Non
         return
     try:
         telemetry.console.print(message)
-    except Exception:
+    except Exception:  # noqa: S110 - console/telemetry rendering only; must never break request handling
         pass
 
 
@@ -1293,7 +1293,7 @@ def safe_render_schema_drift_diff(
                 )
             )
         telemetry.render_schema_drift_diff(safe_sid, safe_drifts)
-    except Exception:
+    except Exception:  # noqa: S110 - console/telemetry rendering only; must never break request handling
         pass
 
 
@@ -1360,7 +1360,7 @@ def safe_render_verdict_alert(
             "findings": safe_findings,
         }
         telemetry.render_verdict_alert(safe_sid, safe_verdict_dict)
-    except Exception:
+    except Exception:  # noqa: S110 - console/telemetry rendering only; must never break request handling
         pass
 
 

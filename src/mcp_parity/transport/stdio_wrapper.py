@@ -681,7 +681,7 @@ class _DeferredTelemetrySink:
         for op in ops:
             try:
                 op()
-            except Exception:
+            except Exception:  # noqa: S110 - deferred telemetry op; display only
                 pass
 
 
@@ -829,7 +829,7 @@ class StdioShieldWrapper:
                         self._ensure_stdout_executor().submit(_sync_stdout_write, encoded)
             if not write_task.done():
                 write_task.cancel()
-        except Exception:
+        except Exception:  # noqa: S110 - best-effort write on the cancellation path; the caller sees was_cancelled
             pass
         return was_cancelled
 
@@ -892,7 +892,7 @@ class StdioShieldWrapper:
                         data = line.encode("utf-8", errors="replace") if isinstance(line, str) else bytes(line)
                         with contextlib.suppress(RuntimeError):
                             loop.call_soon_threadsafe(reader.feed_data, data)
-                except Exception:
+                except Exception:  # noqa: S110 - stdin reader thread; the finally block below always feeds EOF
                     pass
                 finally:
                     with contextlib.suppress(RuntimeError):
@@ -3964,7 +3964,7 @@ class StdioShieldWrapper:
                 safe_text = sanitize_console_text(text[:1000], self.pipeline)
                 if safe_text:
                     safe_console_print(self.telemetry, f"[dim]{prefix} {safe_text}[/dim]")
-        except Exception:
+        except Exception:  # noqa: S110 - server stderr is display only
             pass
 
     async def _pump_server_stderr(self) -> None:
@@ -4033,7 +4033,7 @@ class StdioShieldWrapper:
                 self._emit_stderr_line(prefix, line)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception:  # noqa: S110 - server stderr is display only
             pass
 
     async def run(

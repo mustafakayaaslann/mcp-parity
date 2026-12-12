@@ -612,7 +612,7 @@ class TokenAndAuthGuard:
                     continue
             try:
                 key_obj = PyJWK.from_dict(jwk_item).key
-            except Exception:
+            except Exception:  # noqa: S112 - unparseable JWK is skipped; with no usable key the token is rejected below
                 continue
             if _is_compatible_asymmetric_key(key_obj, alg):
                 key_weakness = _weak_asymmetric_key_message(key_obj)

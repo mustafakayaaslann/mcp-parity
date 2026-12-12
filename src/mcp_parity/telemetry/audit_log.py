@@ -1095,7 +1095,7 @@ class AuditLogger:
                 ):
                     self._sentinel_verified_dir = state_dir
                     return
-            except Exception:
+            except Exception:  # noqa: S110 - unreadable sentinel is handled like a mismatched one and rewritten below
                 pass
         sentinel_payload = (
             json.dumps(
@@ -1700,7 +1700,7 @@ class AuditLogger:
                                 False,
                                 "External audit anchor registry was deleted/corrupt after initialization",
                             )
-                    except Exception:
+                    except Exception:  # noqa: S110 - the failure verdict is returned right below either way
                         pass
                     return (
                         False,

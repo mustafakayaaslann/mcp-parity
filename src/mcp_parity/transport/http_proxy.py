@@ -6473,7 +6473,7 @@ class StreamableHttpProxy:
                 await self._write_buffered_http(writer, _service_unavailable_response(), close_conn=True)
                 with contextlib.suppress(Exception):
                     writer.write_eof()
-            except Exception:
+            except Exception:  # noqa: S110 - best-effort 503 to a connection that is being rejected and closed
                 pass
             finally:
                 with contextlib.suppress(Exception):

@@ -813,7 +813,7 @@ def extract_embedded_utf16_runs(
                 continue
             try:
                 seg = raw_seg.decode(enc, errors="replace").strip()
-            except Exception:
+            except Exception:  # noqa: S112 - an undecodable candidate is skipped; the original text is still scanned
                 continue
             if not _is_valid_utf16_segment(seg, min_run_len=min_run_len):
                 continue
@@ -845,7 +845,7 @@ def extract_embedded_utf32_runs(
                 continue
             try:
                 seg = raw_seg.decode(enc, errors="replace").strip()
-            except Exception:
+            except Exception:  # noqa: S112 - an undecodable candidate is skipped; the original text is still scanned
                 continue
             if not _is_valid_utf16_segment(seg, min_run_len=min_run_len):
                 continue
@@ -3178,7 +3178,7 @@ def _decode_misaligned_b64_subtoken(
                 continue
             try:
                 raw_phase = a2b(tb_bytes[phase:p_end])
-            except Exception:
+            except Exception:  # noqa: S112 - an undecodable candidate is skipped; the original text is still scanned
                 continue
             raw_p_len = len(raw_phase)
             if p_end - phase <= 16:

@@ -55,7 +55,7 @@ def _start_parent_watchdog(parent_pid: int) -> None:
                     finally:
                         k32.CloseHandle(h_parent)
                 k32.TerminateProcess(k32.GetCurrentProcess(), 0)
-            except Exception:
+            except Exception:  # noqa: S110 - parent watchdog; the worker exits right below either way
                 pass
             os._exit(0)
         else:
