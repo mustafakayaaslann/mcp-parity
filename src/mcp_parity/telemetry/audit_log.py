@@ -186,7 +186,31 @@ def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
+_MAX_DETAIL_STRING_CHARS = 4096
+
+
+def _utf8_safe_bounded(text: str) -> str:
+    """Make a detail string UTF-8 encodable (escape lone surrogates) and bound its length.
+
+    Detail strings can carry attacker-controlled values such as tool names. A lone surrogate
+    used to raise UnicodeEncodeError while hashing/writing the entry, which degraded the
+    logger for every session and dropped the triggering event; a huge value grew the log
+    without limit.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = text.encode("utf-8", errors="backslashreplace").decode("utf-8")
+    if len(text) > _MAX_DETAIL_STRING_CHARS:
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+        text = (
+            f"{text[:_MAX_DETAIL_STRING_CHARS]}...[truncated {len(text)} chars sha256={digest}]"
+        )
+    return text
+
+
 def _redact_string(text: str) -> str:
+    text = _utf8_safe_bounded(text)
     if not _SECRET_PREFILTER.search(text):
         return text
     out = text
@@ -206,7 +230,9 @@ def _redact_value(value: Any, *, key_hint: str | None = None) -> Any:
     if isinstance(value, str):
         return _redact_string(value)
     if isinstance(value, dict):
-        return {str(k): _redact_value(v, key_hint=str(k)) for k, v in value.items()}
+        return {
+            _utf8_safe_bounded(str(k)): _redact_value(v, key_hint=str(k)) for k, v in value.items()
+        }
     if isinstance(value, list):
         return [_redact_value(item) for item in value]
     if isinstance(value, tuple):
@@ -2191,7 +2217,10 @@ class AuditLogger:
         if not isinstance(redacted_details, dict):
             redacted_details = {"value": redacted_details}
 
-        dumped = event.model_dump()
+        dumped = {
+            k: (_utf8_safe_bounded(v) if isinstance(v, str) else v)
+            for k, v in event.model_dump().items()
+        }
         dumped["details"] = redacted_details
         dumped["rule_id"] = _resolve_rule_id(dumped)
         dumped["seq"] = seq
