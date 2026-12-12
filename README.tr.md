@@ -16,6 +16,7 @@ ve olanların kurcalanmaya dayanıklı kaydını tutan yerel bir güvenlik proxy
   <img alt="Python 3.12 | 3.13" src="https://img.shields.io/badge/python-3.12%20%7C%203.13-0E1116?style=flat-square">
   <img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-2E2BD6?style=flat-square">
   <a href="https://scorecard.dev/viewer/?uri=github.com/mustafakayaaslann/mcp-parity"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/mustafakayaaslann/mcp-parity/badge?style=flat-square"></a>
+  <a href="https://www.bestpractices.dev/projects/18064"><img alt="OpenSSF Best Practices" src="https://www.bestpractices.dev/projects/18064/badge"></a>
   <a href="https://pypi.org/project/mcp-parity/"><img alt="PyPI" src="https://img.shields.io/pypi/v/mcp-parity?style=flat-square&color=2E2BD6"></a>
 </p>
 
@@ -33,14 +34,14 @@ Model Context Protocol (MCP) için yerel bir çalışma zamanı güvenlik proxy'
 > **Erken alfa (0.2.x). Tek korumanız olarak kullanmayın.**
 > Elle yapılan testlerin çoğu Windows 11 ve Python 3.12 üzerinde yapıldı. Test paketi CI'da Ubuntu (Python 3.12 ve 3.13) ve macOS (Python 3.12) üzerinde de çalışıyor.
 
-## Bilinen sorunlar (0.2.0)
+## Bilinen sorunlar (0.2.1)
 
 - Çok turlu (multi-round-trip) isteklerde `requestState` bağlaması HTTP proxy'de uygulanır, stdio sarmalayıcısında uygulanmaz.
 - Metin tarayıcısı best-effort çalışır. Yeniden ifade edilmiş prompt injection'ları (`b2`), düz metinle açıklama yönlendirmesini (`c2b`) ve İngilizce ile Türkçe dışındaki her şeyi kaçırır (sayılar aşağıda).
 - `tools/list` şemalarını veya ağ yanıtlarını değiştirmeden arka uç davranışını değiştiren, yalnızca sunucu koduyla yapılan rug-pull'lar (`a2`) protokol sınırından görünmez.
 - Denetim günlüğünde aynı boyutta yapılan dış bir değişiklik, dosya sistemi zaman damgası çözünürlüğü içinde kalırsa Windows'ta canlı olarak yakalanmayabilir. Her kayıt HMAC ile zincirlendiği için `mcp-parity audit --verify-chain` bunu yine tespit eder.
 
-0.2.0 ile gelen düzeltmeler (fail-closed anahtar, ONNX ve denetim çıpası davranışı, katı kipte kaynak ve prompt'lar için sabitleme kapısı ve bağlantı anındaki sampling yarışı) [CHANGELOG.md](CHANGELOG.md) içinde listelenir.
+0.2.0 ile gelen düzeltmeler (fail-closed anahtar, ONNX ve denetim çıpası davranışı, katı kipte kaynak ve prompt'lar için sabitleme kapısı ve bağlantı anındaki sampling yarışı) [CHANGELOG.md](CHANGELOG.md) içinde listelenir. 0.2.1, AI'a seslenen gizli HTML yorumlarını ve araç açıklamalarındaki gizleme ifadelerini yakalıyor, `pin` ile `wrap`'in protokol sürümünde aynı kararı vermesini sağlıyor, sürümü sabitlenmemiş `npx`/`uvx` paketleri için uyarıyor ve JWT anahtarları ile HMAC sırları için minimum uzunluk zorunlu kılıyor.
 
 Başka bir şey mi buldun? Lütfen GitHub'daki "Report a vulnerability" ile gizli olarak bildir (bkz. [SECURITY.md](SECURITY.md)).
 
@@ -227,4 +228,4 @@ Bu projeyi kod yazımının çoğunu yapay zekâ kodlama ajanlarının (Gemini v
 
 ## Lisans
 
-AGPL-3.0-only. Bkz. [LICENSE](LICENSE) ve [NOTICE](NOTICE). AGPL koşulları dışında ticari lisans için mcpparity@gmail.com adresine yaz. Katkılar için CLA gerekir, bkz. [CONTRIBUTING.md](CONTRIBUTING.md).
+AGPL-3.0-only. Bkz. [LICENSE](LICENSE) ve [NOTICE](NOTICE). AGPL koşulları dışındaki ticari lisans yalnızca bakımcının yazdığı kodu kapsayabilir; DCO ile kabul edilen katkılar AGPL-3.0-only olarak kalır. Ticari lisans için mcpparity@gmail.com adresine yaz. Katkılardaki her commit için DCO onayı (`git commit -s`) gerekir, bkz. [CONTRIBUTING.md](CONTRIBUTING.md).

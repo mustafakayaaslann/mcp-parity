@@ -4,14 +4,19 @@
 
 Do not open security vulnerabilities as **public** GitHub Issues or Pull Requests. For security reports, follow the private reporting process in [`SECURITY.md`](SECURITY.md).
 
+Participation in this project is governed by the [Code of Conduct](CODE_OF_CONDUCT.md). How decisions are made and who holds which role is described in [`GOVERNANCE.md`](GOVERNANCE.md).
+
 ---
 
-## 1. Contributor License Agreement (CLA — Required)
+## 1. Developer Certificate of Origin (DCO — Required)
 
-`mcp-parity` is distributed as open source under the **GNU AGPL-3.0** and also offers a parallel commercial licensing option (see the License section in `README.md`). For this reason, signing a **Contributor License Agreement (CLA)** is required for every contribution to the project (including code, tests, configuration and documentation).
+`mcp-parity` is licensed under the **GNU AGPL-3.0**. Every commit in a pull request must carry a `Signed-off-by` line. By adding it you certify the [Developer Certificate of Origin 1.1](https://developercertificate.org/): in short, that you wrote the change or otherwise have the right to submit it under the project's license.
 
-- **How do I sign it?** It is signed online through the **GitHub CLA Assistant** comment when your first Pull Request (PR) is opened.
-- **Setup status:** The GitHub CLA Assistant integration will be enabled when the repository is released publicly. PRs are not merged until CLA approval is complete.
+- **How:** commit with `git commit -s`. Git adds a line such as `Signed-off-by: Jane Doe <jane@example.com>` using your `user.name` and `user.email`.
+- **Forgot it?** Add it to the last commit with `git commit --amend -s --no-edit`, or to every commit of your branch with `git rebase --signoff main`, then force-push your branch.
+- **Check:** the `DCO` workflow fails a pull request that contains a commit without a `Signed-off-by` line. Merge commits and commits authored by bots (for example Dependabot) are skipped.
+- **Earlier history:** commits merged before this policy was adopted are not re-signed.
+- **Maintainer:** the maintainer signs off their own commits too.
 
 ---
 
@@ -19,7 +24,7 @@ Do not open security vulnerabilities as **public** GitHub Issues or Pull Request
 
 1. **Open an issue:** For bug reports and feature requests other than security vulnerabilities, open an Issue to clarify the scope before you start writing code.
 2. **Fork and create a branch:** Fork the repository and open a working branch focused on a single topic (e.g. `fix/...`, `feat/...`, `test/...`, `docs/...`).
-3. **Use small, separate commits:** Record each logical change in a separate, descriptive commit (`fix(...)`, `test(...)`, `docs(...)`).
+3. **Use small, separate commits:** Record each logical change in a separate, descriptive commit (`fix(...)`, `test(...)`, `docs(...)`), signed off with `git commit -s` (see §1).
 4. **Follow the honesty and security rules:**
    - Do not loosen thresholds, skip validations, or add `@pytest.mark.skip` / `@pytest.mark.xfail` to get past security checks or false positives.
    - Do not add hard-coded strings tailored to specific test/evaluation inputs (fixture memorization) to the sanitizer rules or the lexical scorer.
@@ -28,7 +33,19 @@ Do not open security vulnerabilities as **public** GitHub Issues or Pull Request
 
 ---
 
-## 3. Test-First Rule (Test-First / TDD Required)
+## 3. Coding Standards
+
+- **Python style:** follow [PEP 8](https://peps.python.org/pep-0008/) and [PEP 257](https://peps.python.org/pep-0257/) docstring conventions, with type hints on public functions.
+- **Enforced rules:** the rule set in `pyproject.toml` (`[tool.ruff.lint]`) is the project's enforced standard. CI runs `ruff check src tests` on every push and pull request, and a pull request must pass it. Run it locally before you push:
+  ```bash
+  ruff check src tests
+  ```
+- **Exceptions:** a rule may be suppressed only on the line that needs it, with `# noqa: <code>` and a short reason in the same comment. Exceptions must be rare.
+- **Security-sensitive code:** fail closed on errors, keep size limits on anything read from an MCP server or client, and do not use `shell=True`, `eval`, `pickle` or unbounded regular expressions on untrusted input.
+
+---
+
+## 4. Test-First Rule (Test-First / TDD Required)
 
 In this project, the **test-first rule** is mandatory for every bug fix and every security/bypass patch:
 
@@ -39,7 +56,7 @@ In this project, the **test-first rule** is mandatory for every bug fix and ever
 
 ---
 
-## 4. Development Environment and Running Tests
+## 5. Development Environment and Running Tests
 
 - **Requirement:** Python `>= 3.12` (verified environment: Windows 11 + Python 3.12; `PYTHONUTF8=1` is recommended for Unicode consistency).
 - **Test markers (`pyproject.toml`):** `unit`, `integration`, `security`, `perf`.
