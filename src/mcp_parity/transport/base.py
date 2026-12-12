@@ -712,12 +712,16 @@ def _kill_proc_sync(proc: asyncio.subprocess.Process) -> None:
 
 
 async def _reap_killed_proc_async(proc: asyncio.subprocess.Process) -> None:
-    with contextlib.suppress(Exception):
-        await asyncio.wait_for(proc.wait(), timeout=1.0)
-    transport = getattr(proc, "_transport", None)
-    if transport is not None:
+    try:
         with contextlib.suppress(Exception):
-            transport.close()
+            await asyncio.wait_for(proc.wait(), timeout=1.0)
+    finally:
+        # Also on cancellation (for example when the event loop shuts down
+        # while the killed worker has not been reaped yet).
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            with contextlib.suppress(Exception):
+                transport.close()
 
 
 if sys.platform == "win32":
@@ -927,7 +931,13 @@ class _ScanWorkerPool:
             _kill_posix_pgid_sync(proc, signal.SIGKILL)
         with contextlib.suppress(RuntimeError):
             reap_task = asyncio.create_task(_reap_killed_proc_async(proc))
-            reap_task.add_done_callback(lambda _t, p=proc: self._reaping.discard(p))
+            reap_task.add_done_callback(lambda t, p=proc: self._on_reap_done(t, p))
+
+    def _on_reap_done(self, task: asyncio.Task[None], proc: asyncio.subprocess.Process) -> None:
+        # A cancelled reap (event loop shutting down) leaves the worker in
+        # _reaping, so close_sync() still force-closes its process and pipes.
+        if not task.cancelled():
+            self._reaping.discard(proc)
 
     async def _spawn_worker(self) -> asyncio.subprocess.Process:
         spawn_kwargs: dict[str, Any] = {
