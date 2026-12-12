@@ -351,7 +351,12 @@ def _scenario_h3_markdown_regex_and_pipeline_no_quadratic_redos() -> dict[str, A
 @pytest.mark.unit
 @pytest.mark.security
 def test_h3_markdown_regex_and_pipeline_no_quadratic_redos() -> None:
-    _scenario_h3_markdown_regex_and_pipeline_no_quadratic_redos()
+    timings = _scenario_h3_markdown_regex_and_pipeline_no_quadratic_redos()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["link_ms"] < 1000.0, f"catastrophic slowdown: link_ms={timings['link_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+    assert timings["image_ms"] < 1000.0, f"catastrophic slowdown: image_ms={timings['image_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+    assert timings["pipeline_ms"] < 1000.0, f"catastrophic slowdown: pipeline_ms={timings['pipeline_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
 
 
 @pytest.mark.unit
@@ -383,7 +388,10 @@ def _scenario_h3_oversized_text_fails_closed_fast() -> dict[str, Any]:
 @pytest.mark.unit
 @pytest.mark.security
 def test_h3_oversized_text_fails_closed_fast() -> None:
-    _scenario_h3_oversized_text_fails_closed_fast()
+    timings = _scenario_h3_oversized_text_fails_closed_fast()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_ms"] < 1000.0, f"catastrophic slowdown: elapsed_ms={timings['elapsed_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
 
 
 @pytest.mark.unit
@@ -442,7 +450,13 @@ def _scenario_h3_multi_leaf_json_exceeding_size_limit_fails_closed_fast() -> dic
 @pytest.mark.security
 def test_h3_multi_leaf_json_exceeding_size_limit_fails_closed_fast() -> None:
     """D3 + H3: single max_scan_bytes (default 2 MiB or custom cap) fails closed fast on multi-leaf JSON."""
-    _scenario_h3_multi_leaf_json_exceeding_size_limit_fails_closed_fast()
+    timings = _scenario_h3_multi_leaf_json_exceeding_size_limit_fails_closed_fast()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    for value in timings["elapsed_ms"]:
+        assert value < 1000.0, f"catastrophic slowdown: elapsed_ms={value:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+    for value in timings["elapsed_out_ms"]:
+        assert value < 1000.0, f"catastrophic slowdown: elapsed_out_ms={value:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
 
 
 @pytest.mark.unit
@@ -631,7 +645,10 @@ def _scenario_rt2() -> dict[str, Any]:
 @pytest.mark.unit
 @pytest.mark.security
 def test_rt2_deeply_nested_json_no_recursion_error_and_fails_closed_fast() -> None:
-    _scenario_rt2()
+    timings = _scenario_rt2()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_ms"] < 1000.0, f"catastrophic slowdown: elapsed_ms={timings['elapsed_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
 
 
 @pytest.mark.unit
@@ -660,7 +677,10 @@ def _scenario_rt3() -> dict[str, Any]:
 @pytest.mark.unit
 @pytest.mark.security
 def test_rt3_url_run_regex_no_quadratic_redos() -> None:
-    _scenario_rt3()
+    timings = _scenario_rt3()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_ms"] < 1000.0, f"catastrophic slowdown: elapsed_ms={timings['elapsed_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
 
 
 @pytest.mark.unit
@@ -690,7 +710,10 @@ def _scenario_rt4() -> dict[str, Any]:
 @pytest.mark.unit
 @pytest.mark.security
 def test_rt4_redact_bearer_jwt_regex_no_quadratic_redos() -> None:
-    _scenario_rt4()
+    timings = _scenario_rt4()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_ms"] < 1000.0, f"catastrophic slowdown: elapsed_ms={timings['elapsed_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
 
 
 @pytest.mark.unit
@@ -910,7 +933,10 @@ def _scenario_rt10() -> dict[str, Any]:
 @pytest.mark.unit
 @pytest.mark.security
 def test_rt10_json_structural_key_split_bearer_jwt_split_and_empty_node_flood() -> None:
-    _scenario_rt10()
+    timings = _scenario_rt10()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_ms"] < 1500.0, f"catastrophic slowdown: elapsed_ms={timings['elapsed_ms']:.3f}ms (CI guard < 1500.0ms; tight budget in _perf twin)"
 
 
 @pytest.mark.unit
@@ -973,7 +999,10 @@ def _scenario_rt12() -> dict[str, Any]:
 @pytest.mark.unit
 @pytest.mark.security
 def test_rt12_pem_redos_and_unwrapped_or_encrypted_truncated_pem() -> None:
-    _scenario_rt12()
+    timings = _scenario_rt12()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_ms"] < 1000.0, f"catastrophic slowdown: elapsed_ms={timings['elapsed_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
 
 
 @pytest.mark.unit

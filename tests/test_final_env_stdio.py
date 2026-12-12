@@ -235,7 +235,13 @@ def _scenario_f05e_secret_env_value_re_no_redos_2mib() -> dict[str, Any]:
 @pytest.mark.security
 @pytest.mark.unit
 def test_f05e_secret_env_value_re_no_redos_2mib() -> None:
-    _scenario_f05e_secret_env_value_re_no_redos_2mib()
+    timings = _scenario_f05e_secret_env_value_re_no_redos_2mib()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    for value in timings["elapsed_ms"]:
+        assert value < 1000.0, f"catastrophic slowdown: elapsed_ms={value:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
+    for value in timings["re_ms"]:
+        assert value < 10000.0, f"catastrophic slowdown: re_ms={value:.3f}ms (CI guard < 10000.0ms; tight budget in _perf twin)"
 
 
 @pytest.mark.security

@@ -1596,7 +1596,10 @@ async def _scenario_h3_inbound_read_timeout(shield_http_proxy) -> dict[str, Any]
 @pytest.mark.security
 async def test_h3_inbound_read_timeout_and_max_concurrent_connections(shield_http_proxy) -> None:
     """H-3: Slowloris partial TCP closes after inbound_read_timeout_seconds; excess connections get 503."""
-    await _scenario_h3_inbound_read_timeout(shield_http_proxy)
+    timings = await _scenario_h3_inbound_read_timeout(shield_http_proxy)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed"] < 24.0, f"catastrophic slowdown: elapsed={timings['elapsed']:.3f}s (CI guard < 24.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.integration
@@ -1757,7 +1760,11 @@ async def test_h3_large_payload_scan_does_not_block_event_loop(
     tmp_path: Path, fake_clock
 ) -> None:
     """H-3 / R-A3: Real CPU-bound ReDoS scan must NOT stall the event loop or block concurrent benign calls."""
-    await _scenario_h3_large_payload_scan_nonblocking(tmp_path, fake_clock)
+    timings = await _scenario_h3_large_payload_scan_nonblocking(tmp_path, fake_clock)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["benign_elapsed"] < 3.0, f"catastrophic slowdown: benign_elapsed={timings['benign_elapsed']:.3f}s (CI guard < 3.0s; tight budget in _perf twin)"
+    assert timings["max_gap"] < 2.0, f"catastrophic slowdown: max_gap={timings['max_gap']:.3f}s (CI guard < 2.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.integration

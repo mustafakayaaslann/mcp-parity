@@ -3452,7 +3452,10 @@ async def _scenario_http_and_stdio_error_recovery_branches(
 async def test_http_and_stdio_error_recovery_branches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await _scenario_http_and_stdio_error_recovery_branches(tmp_path, monkeypatch)
+    timings = await _scenario_http_and_stdio_error_recovery_branches(tmp_path, monkeypatch)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["flush_timeout_elapsed"] < 24.0, f"catastrophic slowdown: flush_timeout_elapsed={timings['flush_timeout_elapsed']:.3f}s (CI guard < 24.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.integration

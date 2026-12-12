@@ -1112,7 +1112,14 @@ async def _scenario_r_a3_real_redos_8mb_json(tmp_path: Path) -> dict[str, Any]:
 @pytest.mark.security
 async def test_r_a3_real_redos_8mb_json_worker_isolation_timeout_and_queue_limit(tmp_path: Path) -> None:
     """R-A3: Real ReDoS & 8 MB JSON must not stall event loop; timeout & concurrency queue must fail closed."""
-    await _scenario_r_a3_real_redos_8mb_json(tmp_path)
+    timings = await _scenario_r_a3_real_redos_8mb_json(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["max_gap_redos"] < 2.0, f"catastrophic slowdown: max_gap_redos={timings['max_gap_redos']:.3f}s (CI guard < 2.0s; tight budget in _perf twin)"
+    assert timings["benign_dt"] < 2.0, f"catastrophic slowdown: benign_dt={timings['benign_dt']:.3f}s (CI guard < 2.0s; tight budget in _perf twin)"
+    assert timings["max_gap_big"] < 3.0, f"catastrophic slowdown: max_gap_big={timings['max_gap_big']:.3f}s (CI guard < 3.0s; tight budget in _perf twin)"
+    assert timings["gap_to"] < 2.0, f"catastrophic slowdown: gap_to={timings['gap_to']:.3f}s (CI guard < 2.0s; tight budget in _perf twin)"
+    assert timings["gap_q"] < 2.0, f"catastrophic slowdown: gap_q={timings['gap_q']:.3f}s (CI guard < 2.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.integration
@@ -1263,7 +1270,10 @@ async def test_r_a4_401_www_authenticate_async_dns_timeout_and_param_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """R-A4: 401 resource_metadata DNS validation must be non-blocking, bounded by timeout, and cap param count."""
-    await _scenario_r_a4_401_www_authenticate(tmp_path, monkeypatch)
+    timings = await _scenario_r_a4_401_www_authenticate(tmp_path, monkeypatch)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["max_gap"] < 2.0, f"catastrophic slowdown: max_gap={timings['max_gap']:.3f}s (CI guard < 2.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.integration

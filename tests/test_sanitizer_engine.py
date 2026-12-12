@@ -252,7 +252,10 @@ def _scenario_ts004_six_layer_base64_depth_bomb() -> dict[str, Any]:
 @pytest.mark.security
 def test_ts004_six_layer_base64_depth_bomb_sanitizes_fast() -> None:
     """TS-004 / K4: 6-layer Base64 depth bomb fails closed with BLOCK_CALL (-32092 ENC_DEPTH_LIMIT_EXCEEDED)."""
-    _scenario_ts004_six_layer_base64_depth_bomb()
+    timings = _scenario_ts004_six_layer_base64_depth_bomb()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_ms"] < 1000.0, f"catastrophic slowdown: elapsed_ms={timings['elapsed_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
 
 
 @pytest.mark.unit
@@ -667,7 +670,10 @@ def _scenario_rules_redos_bounded_latency() -> dict[str, Any]:
 
 @pytest.mark.unit
 def test_rules_redos_bounded_latency_and_classifier_budget() -> None:
-    _scenario_rules_redos_bounded_latency()
+    timings = _scenario_rules_redos_bounded_latency()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["dt_ms"] < 1000.0, f"catastrophic slowdown: dt_ms={timings['dt_ms']:.3f}ms (CI guard < 1000.0ms; tight budget in _perf twin)"
 
 
 @pytest.mark.unit

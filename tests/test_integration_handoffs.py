@@ -174,7 +174,10 @@ async def test_handoff_b_r6_schema_lock_filelock_contention_does_not_block_event
     tmp_path: Path,
 ) -> None:
     """B R6: Sync filelock contention in schema_lock must not freeze the asyncio event loop."""
-    await _scenario_handoff_b_r6_schema_lock_filelock_contention(tmp_path)
+    timings = await _scenario_handoff_b_r6_schema_lock_filelock_contention(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["hb_elapsed"] < 5.0, f"catastrophic slowdown: hb_elapsed={timings['hb_elapsed']:.3f}s (CI guard < 5.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.asyncio

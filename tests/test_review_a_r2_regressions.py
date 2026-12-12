@@ -1465,7 +1465,10 @@ async def _scenario_r3_split_content_worker_redaction(tmp_path: Path) -> dict[st
 @pytest.mark.security
 async def test_r3_split_content_worker_redaction_and_large_multiblock(tmp_path: Path) -> None:
     """Verify R2-2 (multi-item SANITIZE offloaded to worker, no GIL freeze) and R2-3 (benign >256KB multi-block passes, huge seam secret still blocked/redacted)."""
-    await _scenario_r3_split_content_worker_redaction(tmp_path)
+    timings = await _scenario_r3_split_content_worker_redaction(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["max_loop_gap"] < 5.0, f"catastrophic slowdown: max_loop_gap={timings['max_loop_gap']:.3f}s (CI guard < 5.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.integration

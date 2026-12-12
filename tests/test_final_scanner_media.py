@@ -108,7 +108,10 @@ def _scenario_s3_f01_b64_whitespace_redos_linear() -> dict[str, Any]:
 @pytest.mark.security
 def test_s3_f01_b64_whitespace_redos_linear() -> None:
     """S3-F01: Whitespace-laden non-Base64 strings must not trigger O(N^2) ReDoS in canary check."""
-    _scenario_s3_f01_b64_whitespace_redos_linear()
+    timings = _scenario_s3_f01_b64_whitespace_redos_linear()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed"] < 5.0, f"catastrophic slowdown: elapsed={timings['elapsed']:.3f}s (CI guard < 5.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.security
@@ -162,7 +165,11 @@ def _scenario_s3_f02_split_secret_regexes_linear() -> dict[str, Any]:
 @pytest.mark.security
 def test_s3_f02_split_secret_regexes_linear() -> None:
     """S3-F02: Split URL/HTML/hex secret candidate regexes must run in O(N) time."""
-    _scenario_s3_f02_split_secret_regexes_linear()
+    timings = _scenario_s3_f02_split_secret_regexes_linear()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_24k"] < 5.0, f"catastrophic slowdown: elapsed_24k={timings['elapsed_24k']:.3f}s (CI guard < 5.0s; tight budget in _perf twin)"
+    assert timings["elapsed_e2e"] < 10.0, f"catastrophic slowdown: elapsed_e2e={timings['elapsed_e2e']:.3f}s (CI guard < 10.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.security
@@ -873,7 +880,11 @@ def _scenario_c2_c0_split_utf8_redos_linear() -> dict[str, Any]:
 
 def test_c2_c0_split_utf8_redos_linear() -> None:
     """R4 Cycle-2: _C0_SPLIT_UTF8_RE and _NUL_SPLIT_UTF8_RE must stay O(N) on ASCII runs after bad UTF-8."""
-    _scenario_c2_c0_split_utf8_redos_linear()
+    timings = _scenario_c2_c0_split_utf8_redos_linear()
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    for value in timings["elapsed"]:
+        assert value < 2.0, f"catastrophic slowdown: elapsed={value:.3f}s (CI guard < 2.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.perf

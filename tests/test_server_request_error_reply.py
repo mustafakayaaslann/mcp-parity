@@ -159,7 +159,10 @@ async def test_wrap_blocked_sampling_returns_immediate_jsonrpc_error_to_server(
     tmp_path: Path,
 ) -> None:
     """When wrap blocks sampling/createMessage, the child receives an immediate JSON-RPC error."""
-    await _scenario_wrap_blocked_sampling_error(tmp_path)
+    timings = await _scenario_wrap_blocked_sampling_error(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed"] < 40.0, f"catastrophic slowdown: elapsed={timings['elapsed']:.3f}s (CI guard < 40.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.security
@@ -588,7 +591,10 @@ async def test_proxy_post_sse_blocked_sampling_returns_immediate_jsonrpc_error_t
     tmp_path: Path,
 ) -> None:
     """When proxy blocks sampling/createMessage on POST SSE, it immediately POSTs an error upstream."""
-    await _scenario_proxy_post_sse_blocked_sampling_error(tmp_path)
+    timings = await _scenario_proxy_post_sse_blocked_sampling_error(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed"] < 40.0, f"catastrophic slowdown: elapsed={timings['elapsed']:.3f}s (CI guard < 40.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.security
@@ -700,7 +706,10 @@ async def test_proxy_get_sse_blocked_sampling_returns_immediate_jsonrpc_error_to
     tmp_path: Path,
 ) -> None:
     """When proxy blocks sampling/createMessage on GET SSE, it immediately POSTs an error upstream."""
-    await _scenario_proxy_get_sse_blocked_sampling_error(tmp_path)
+    timings = await _scenario_proxy_get_sse_blocked_sampling_error(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed"] < 40.0, f"catastrophic slowdown: elapsed={timings['elapsed']:.3f}s (CI guard < 40.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.security
@@ -1047,7 +1056,11 @@ async def test_proxy_background_error_post_does_not_stall_client_and_cancels_on_
     tmp_path: Path,
 ) -> None:
     """Slow upstream error POST must run in background without stalling client and cancel on stop()."""
-    await _scenario_proxy_background_error_post(tmp_path)
+    timings = await _scenario_proxy_background_error_post(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed"] < 30.0, f"catastrophic slowdown: elapsed={timings['elapsed']:.3f}s (CI guard < 30.0s; tight budget in _perf twin)"
+    assert timings["stop_elapsed"] < 30.0, f"catastrophic slowdown: stop_elapsed={timings['stop_elapsed']:.3f}s (CI guard < 30.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.security

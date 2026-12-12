@@ -555,7 +555,10 @@ async def test_3a_unified_limits_benign_large_surrogate_and_fail_closed(
     tmp_path: Path,
 ) -> None:
     """Verify coherent limits: stdlib/257KiB/1.5MiB benign ALLOW, N2 surrogate safe, >256KiB args & >2MiB output fail closed."""
-    await _scenario_3a_unified_limits(tmp_path)
+    timings = await _scenario_3a_unified_limits(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["elapsed_8m"] < 20.0, f"catastrophic slowdown: elapsed_8m={timings['elapsed_8m']:.3f}s (CI guard < 20.0s; tight budget in _perf twin)"
 
 
 @pytest.mark.integration
@@ -800,7 +803,10 @@ async def test_3a_worst_case_headroom_and_bulk_dos_worker_pool_isolation(
     tmp_path: Path,
 ) -> None:
     """1.9 MiB worst-case completes inside 4.0s default; tight timeout fails closed; 2MiB flood never starves normal lane or second client."""
-    await _scenario_3a_worst_case_headroom_and_bulk_dos(tmp_path)
+    timings = await _scenario_3a_worst_case_headroom_and_bulk_dos(tmp_path)
+    # Catastrophic-regression guard (~20x the perf-twin budget, >= 1 s) so CI still
+    # fails on a real ReDoS / quadratic blow-up / hang; tight budget lives in the _perf twin.
+    assert timings["normal_p50_ms"] < 10000.0, f"catastrophic slowdown: normal_p50_ms={timings['normal_p50_ms']:.3f}ms (CI guard < 10000.0ms; tight budget in _perf twin)"
 
 
 @pytest.mark.integration
