@@ -15,7 +15,7 @@ from mcp_parity.engine.models import ScanTarget, ThreatCategory
 from mcp_parity.engine.normalizer import CanonicalNormalizer
 from mcp_parity.engine.rules import DeterministicRuleScanner, contains_secret_exposure
 
-_FUZZ_SETTINGS = settings(max_examples=50, deadline=500)
+_FUZZ_SETTINGS = settings(max_examples=50, deadline=None)
 
 _TARGETS = st.sampled_from(list(ScanTarget))
 

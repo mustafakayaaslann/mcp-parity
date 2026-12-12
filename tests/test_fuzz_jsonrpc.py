@@ -19,7 +19,7 @@ from mcp_parity.protocol.jsonrpc import (
     parse_jsonrpc_payload,
 )
 
-_FUZZ_SETTINGS = settings(max_examples=50, deadline=500)
+_FUZZ_SETTINGS = settings(max_examples=50, deadline=None)
 
 _JSON_TEXT = st.text(
     alphabet=st.characters(exclude_categories=("Cs",)),

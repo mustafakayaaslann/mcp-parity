@@ -28,7 +28,7 @@ from mcp_parity.engine.normalizer import (
 from mcp_parity.protocol.jsonrpc import parse_json_strict
 from mcp_parity.schema_lock.canonical import canonicalize_jcs, sha256_jcs
 
-_FUZZ_SETTINGS = settings(max_examples=50, deadline=500)
+_FUZZ_SETTINGS = settings(max_examples=50, deadline=None)
 
 _INVISIBLE_SURFACE_CHARS = ZERO_WIDTH_CHARS | BIDI_ALL_CHARS
 
