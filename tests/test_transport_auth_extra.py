@@ -747,7 +747,7 @@ async def test_async_cimd_client_id_binding_and_cache() -> None:
     assert await guard.validate_inbound_bearer_async(None, request_meta={"client_id": "plain"}) == {}
 
 
-def _mrtr_token(payload_b64: str, secret: str = "mrtr-secret") -> str:
+def _mrtr_token(payload_b64: str, secret: str = "mrtr-secret-16b!") -> str:
     sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).hexdigest()
     return f"prty_v1.{payload_b64}.{sig}"
 
@@ -756,7 +756,7 @@ def _mrtr_token(payload_b64: str, secret: str = "mrtr-secret") -> str:
 @pytest.mark.security
 def test_mrtr_state_binding_expiry_and_crafted_payloads(fake_clock: Any) -> None:
     guard = TokenAndAuthGuard(
-        AuthGuardConfig(mrtr_hmac_secret="mrtr-secret", mrtr_state_ttl_seconds=1.0), clock=fake_clock
+        AuthGuardConfig(mrtr_hmac_secret="mrtr-secret-16b!", mrtr_state_ttl_seconds=1.0), clock=fake_clock
     )
     tok = guard.wrap_mrtr_state("srv", "tool", "raw-state")
     assert guard.unwrap_and_verify_mrtr_state("srv", "tool", tok) == "raw-state"

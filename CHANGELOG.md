@@ -17,6 +17,9 @@ All notable changes to `mcp-parity` will be documented in this file.
 ### Changed
 - **Lint in CI (`.github/workflows/ci.yml`, `pyproject.toml`, `requirements/ci.in`, `requirements/ci.txt`):** A `lint` job runs `ruff check src tests` with a conservative rule set (pyflakes `F` plus pycodestyle `E4`/`E7`/`E9`); `ruff` is installed from the hash-pinned `requirements/ci.txt`. Existing findings were cleared without behaviour changes: unused imports and variables removed, missing `collections.abc` imports added for annotation-only names (`Sequence`, `Awaitable`), and a few test-only cleanups.
 
+### Security
+- **Minimum key lengths (`auth/token_guard.py`, `config.py`, `mcp-parity.example.toml`):** Inbound JWT verification now refuses RSA public keys shorter than 2048 bits and elliptic-curve keys on curves shorter than 224 bits, following NIST SP 800-57 Part 1 Rev. 5 and SP 800-131A Rev. 2 (at least 112 bits of security through 2030). A short `jwt_public_key` (PEM, SSH or JWK) fails closed with `-32093` and `reason: "weak_jwt_key"`; a short key in a JWKS document is never used for verification, and when it is the only matching key the request fails with the same reason. Previously a 1024-bit RSA key was accepted and PyJWT only emitted a warning. Ed25519 and Ed448 have fixed sizes that already meet the floor, so EdDSA keys are unchanged. `auth.mrtr_hmac_secret` and `auth.jwt_hmac_secret` must now be at least 16 UTF-8 bytes (32 or more recommended), the same floor already enforced for operator lockfile and audit HMAC keys; a shorter value is rejected when the configuration loads, and `TokenAndAuthGuard` repeats the check for configurations built without validation. An unset `mrtr_hmac_secret` still means a random 32-byte per-process key. **Upgrade note:** configurations with a shorter secret or a weak verification key stop at startup or reject tokens; replace the key.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added
