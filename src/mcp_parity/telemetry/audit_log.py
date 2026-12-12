@@ -29,7 +29,7 @@ import weakref
 from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
@@ -183,7 +183,7 @@ def _safe_compare_digest(a: Any, b: Any) -> bool:
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _redact_string(text: str) -> str:
@@ -2468,40 +2468,39 @@ class AuditLogger:
     def close(self) -> None:
         """Flush any pending anchor/fsync state (when log still exists) and release open OS handles."""
         self._res.cancel_timer()
-        with self._flush_lock:
-            with self._thread_lock:
-                if (
-                    self.enable_hash_chain
-                    and not self._audit_degraded
-                    and not self._cached_corrupt
-                    and (self._pending_fsync or self._pending_anchor_sync)
-                    and self.log_path.exists()
-                    and self._head_path.exists()
-                ):
-                    try:
-                        with self._acquire_log_lock():
-                            if self._res.log_fd is not None:
-                                _fsync_strict(self._res.log_fd)
-                            if self._res.head_fd is not None:
-                                _fsync_strict(self._res.head_fd)
-                            if (
-                                self._pending_anchor_sync
-                                and self._cached_seq >= 1
-                                and self._cached_hash
-                            ):
-                                self._upsert_external_anchor_locked(
-                                    seq=self._cached_seq,
-                                    head_hash=self._cached_hash,
-                                    resolved_path=self._get_resolved_anchor_path(),
-                                    sync=True,
-                                )
-                                self._last_anchored_seq = self._cached_seq
-                    except Exception as exc:
-                        self._mark_degraded(f"Audit close flush failed: {exc}")
-                self._pending_fsync = False
-                self._pending_anchor_sync = False
-                self._pending_flush_since_mono = 0.0
-                self._res.close_fds()
+        with self._flush_lock, self._thread_lock:
+            if (
+                self.enable_hash_chain
+                and not self._audit_degraded
+                and not self._cached_corrupt
+                and (self._pending_fsync or self._pending_anchor_sync)
+                and self.log_path.exists()
+                and self._head_path.exists()
+            ):
+                try:
+                    with self._acquire_log_lock():
+                        if self._res.log_fd is not None:
+                            _fsync_strict(self._res.log_fd)
+                        if self._res.head_fd is not None:
+                            _fsync_strict(self._res.head_fd)
+                        if (
+                            self._pending_anchor_sync
+                            and self._cached_seq >= 1
+                            and self._cached_hash
+                        ):
+                            self._upsert_external_anchor_locked(
+                                seq=self._cached_seq,
+                                head_hash=self._cached_hash,
+                                resolved_path=self._get_resolved_anchor_path(),
+                                sync=True,
+                            )
+                            self._last_anchored_seq = self._cached_seq
+                except Exception as exc:
+                    self._mark_degraded(f"Audit close flush failed: {exc}")
+            self._pending_fsync = False
+            self._pending_anchor_sync = False
+            self._pending_flush_since_mono = 0.0
+            self._res.close_fds()
 
     def _write_batch_locked(
         self,
@@ -2838,25 +2837,24 @@ class AuditLogger:
         if min_key is not None and min_key in _ACTION_SEVERITY:
             min_sev = _ACTION_SEVERITY[min_key]
 
-        with self._thread_lock:
-            with self._acquire_log_lock():
-                if not self.log_path.exists():
-                    return []
-                with self.log_path.open("r", encoding="utf-8") as fh:
-                    for raw_line in fh:
-                        stripped = raw_line.strip()
-                        if not stripped:
-                            continue
-                        event = AuditEvent.model_validate_json(stripped)
-                        if min_key is not None:
-                            act_key = event.action.upper()
-                            if min_sev is not None:
-                                act_sev = _ACTION_SEVERITY.get(act_key, 1)
-                                if act_sev < min_sev:
-                                    continue
-                            elif act_key != min_key:
+        with self._thread_lock, self._acquire_log_lock():
+            if not self.log_path.exists():
+                return []
+            with self.log_path.open("r", encoding="utf-8") as fh:
+                for raw_line in fh:
+                    stripped = raw_line.strip()
+                    if not stripped:
+                        continue
+                    event = AuditEvent.model_validate_json(stripped)
+                    if min_key is not None:
+                        act_key = event.action.upper()
+                        if min_sev is not None:
+                            act_sev = _ACTION_SEVERITY.get(act_key, 1)
+                            if act_sev < min_sev:
                                 continue
-                        events.append(event)
+                        elif act_key != min_key:
+                            continue
+                    events.append(event)
 
         if len(events) > limit:
             return events[-limit:]
@@ -3417,7 +3415,7 @@ class AuditLogger:
         archived_sha256 = obj.get("archived_sha256")
         archived_bytes = obj.get("archived_bytes", 0)
         stamp = str(
-            obj.get("stamp") or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            obj.get("stamp") or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         )
         prev_ok = bool(obj.get("previous_chain_valid", True))
         prev_err_raw = obj.get("previous_error")
@@ -3972,7 +3970,7 @@ class AuditLogger:
                 self._rotation_epoch += 1
                 self._res.close_data_fds()
                 with self._acquire_log_lock():
-                    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
                     intent_path: Path | None = None
                     if self.enable_hash_chain:
                         state_dir_pre = self._refresh_state_dir_cache()

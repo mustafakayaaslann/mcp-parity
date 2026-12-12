@@ -1238,7 +1238,7 @@ async def test_proto_03_sse_initialize_validates_result_version_and_jsonrpc_erro
     sse_mode = {"payload": {}}
 
     async def _handler(req: httpx.Request) -> httpx.Response:
-        sse_bytes = f"event: message\ndata: {json.dumps(sse_mode['payload'])}\n\n".encode("utf-8")
+        sse_bytes = f"event: message\ndata: {json.dumps(sse_mode['payload'])}\n\n".encode()
         return httpx.Response(
             200,
             headers={"Content-Type": "text/event-stream", "Mcp-Session-Id": "up-sse-1"},

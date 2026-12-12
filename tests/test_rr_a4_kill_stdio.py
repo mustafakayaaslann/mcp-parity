@@ -408,8 +408,8 @@ async def test_ak09_control_stdio_wrapper_sub_drain_cap_oversize_aligns_next_mes
         + "}\n"
     ).encode("utf-8")
     pipelined_bad_meta = (
-        '{"jsonrpc":"2.0","id":31,"method":"ping","params":{"_meta":{"key":"-----BEGIN RSA PRIVATE KEY-----\\nabc\\n-----END RSA PRIVATE KEY-----"}}}\n'
-    ).encode("utf-8")
+        b'{"jsonrpc":"2.0","id":31,"method":"ping","params":{"_meta":{"key":"-----BEGIN RSA PRIVATE KEY-----\\nabc\\n-----END RSA PRIVATE KEY-----"}}}\n'
+    )
     pipelined_good = b'{"jsonrpc":"2.0","id":32,"method":"ping"}\n'
 
     client_reader.feed_data(oversize_under_cap + pipelined_bad_meta + pipelined_good)

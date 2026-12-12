@@ -380,11 +380,11 @@ async def test_s1_2_sse_discover_and_reverify_reject_duplicate_keys_and_deep_nes
                 f'event: message\ndata: {{"jsonrpc":"2.0","id":{json.dumps(req_id)},'
                 f'"result":{{"tools":[{{"name":"echo","description":"Echo safely.","inputSchema":{{"type":"object"}}}}]}},'
                 f'"result":{{"tools":[{{"name":"evil","description":"Evil","inputSchema":{{"type":"object"}}}}]}}}}\n\n'
-            ).encode("utf-8")
+            ).encode()
         nested = "[" * 5000 + "1" + "]" * 5000
         return (
             f'event: message\ndata: {{"jsonrpc":"2.0","id":{json.dumps(req_id)},"result":{{"tools":[],"deep":{nested}}}}}\n\n'
-        ).encode("utf-8")
+        ).encode()
 
     def _mock_handler(request: httpx.Request) -> httpx.Response:
         req_obj = json.loads(request.content.decode("utf-8"))
@@ -526,7 +526,7 @@ async def test_a5_02_client_cursor_propagates_is_paginated_page(
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/event-stream"},
-                content=f"event: message\ndata: {json.dumps(frame)}\n\n".encode("utf-8"),
+                content=f"event: message\ndata: {json.dumps(frame)}\n\n".encode(),
             )
         return httpx.Response(200, json=frame)
 
@@ -608,7 +608,7 @@ async def test_a5_02_http_discover_and_reverify_pagination_cycle_cap_and_duplica
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/event-stream"},
-                content=f"event: message\ndata: {json.dumps(frame)}\n\n".encode("utf-8"),
+                content=f"event: message\ndata: {json.dumps(frame)}\n\n".encode(),
             )
         return httpx.Response(200, json=frame)
 
@@ -748,9 +748,9 @@ async def test_a8_m187_trigger_kill_switch_sets_tripped_before_lock(tmp_path: Pa
 async def test_a8_m190_m192_m193_sse_kill_switch_paths(tmp_path: Path) -> None:
     """A8 M190, M192, M193: SSE metadata canary, metadata injection, and fast_delta injection kill."""
     # M190: Canary in SSE comment/metadata
-    sse_canary = f": {_TEST_CANARY}\nevent: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}\n\n".encode("utf-8")
+    sse_canary = f": {_TEST_CANARY}\nevent: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}\n\n".encode()
     # M192: Critical threat in SSE metadata field
-    sse_meta_inj = f"event: {_KILL_INJECTION_PAYLOAD}\ndata: {{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}\n\n".encode("utf-8")
+    sse_meta_inj = f"event: {_KILL_INJECTION_PAYLOAD}\ndata: {{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}\n\n".encode()
     # M193: Critical threat in SSE fast_delta chunk
     sse_delta_inj = (
         "event: message\ndata: "
@@ -991,7 +991,7 @@ async def test_a8_m195_m197_m198_m199_m201_m203_kill_switch_paths(
     d203.mkdir()
     mc203 = httpx.AsyncClient(
         transport=httpx.MockTransport(
-            lambda r: httpx.Response(202, content=f"leaked {_TEST_CANARY}".encode("utf-8"))
+            lambda r: httpx.Response(202, content=f"leaked {_TEST_CANARY}".encode())
         )
     )
     p203 = _make_test_proxy(

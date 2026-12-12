@@ -93,11 +93,11 @@ def _scenario_s3_f01_b64_whitespace_redos_linear() -> dict[str, Any]:
 
     # Positive control: wrapped standard & URL-safe Base64 containing canary still detected
     wrapped_std = "\n".join(
-        base64.b64encode(f"hello {canary} world".encode("utf-8")).decode("ascii")[i : i + 12]
+        base64.b64encode(f"hello {canary} world".encode()).decode("ascii")[i : i + 12]
         for i in range(0, 80, 12)
     )
     wrapped_url = "\n".join(
-        base64.urlsafe_b64encode(f"hello {canary} world".encode("utf-8")).decode("ascii")[i : i + 12]
+        base64.urlsafe_b64encode(f"hello {canary} world".encode()).decode("ascii")[i : i + 12]
         for i in range(0, 80, 12)
     )
     assert pipe.evaluate_text(wrapped_std, target=ScanTarget.TOOL_RESULT).action == RiskAction.KILL_CONNECTION
@@ -259,7 +259,7 @@ def test_s3_f04_png_prefix_canary_still_kills_before_budget_exhaustion() -> None
     canary = "prty_canary_s3f04_0123456789abcdef"
     chunk_size = 2 * 1024 * 1024
     chunks: list[tuple[bytes, bytes]] = [
-        (b"zTXt", b"k0\x00\x00" + zlib.compress(f"prefix {canary} suffix".encode("utf-8"), level=6))
+        (b"zTXt", b"k0\x00\x00" + zlib.compress(f"prefix {canary} suffix".encode(), level=6))
     ]
     for idx in range(1, 10):
         filler = (f"pad{idx}_" * (chunk_size // 5 + 1))[:chunk_size].encode("ascii")

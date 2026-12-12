@@ -36,7 +36,7 @@ def test_f04a_oversized_int_rejected_without_valueerror() -> None:
     huge_digits = "9" * 4400
 
     # 1. >4300-digit integer in JSON-RPC payload raises ShieldError(PARSE_ERROR, http_status=400), not ValueError
-    raw_json = f'{{"jsonrpc":"2.0","id":1,"method":"ping","params":{{"n":{huge_digits}}}}}'.encode("utf-8")
+    raw_json = f'{{"jsonrpc":"2.0","id":1,"method":"ping","params":{{"n":{huge_digits}}}}}'.encode()
     with pytest.raises(ShieldError) as json_exc:
         parse_json_strict(raw_json)
     assert json_exc.value.code == JsonRpcErrorCode.PARSE_ERROR

@@ -2515,11 +2515,11 @@ async def emit_audit_event(
             _AUDIT_DEGRADED_COUNT += 1
             with contextlib.suppress(Exception):
                 prev = int(getattr(audit, "_degraded_count", 0) or 0)
-                setattr(audit, "_degraded_count", prev + 1)
+                audit._degraded_count = prev + 1
                 err_msg = str(getattr(res, "error", None) or "audit write degraded")
                 if not getattr(audit, "audit_degraded", False):
-                    setattr(audit, "_audit_degraded", True)
-                    setattr(audit, "_last_audit_error", err_msg)
+                    audit._audit_degraded = True
+                    audit._last_audit_error = err_msg
                 if not already_marked:
                     safe_msg = err_msg.replace("\r", " ").replace("\n", " ")[:240]
                     sys.stderr.write(f"[MCP-PARITY AUDIT ERROR] {safe_msg}\n")
@@ -2532,9 +2532,9 @@ async def emit_audit_event(
         err_msg = f"{type(exc).__name__}: {exc}"
         with contextlib.suppress(Exception):
             prev = int(getattr(audit, "_degraded_count", 0) or 0)
-            setattr(audit, "_degraded_count", prev + 1)
-            setattr(audit, "_audit_degraded", True)
-            setattr(audit, "_last_audit_error", err_msg)
+            audit._degraded_count = prev + 1
+            audit._audit_degraded = True
+            audit._last_audit_error = err_msg
             safe_msg = str(exc).replace("\r", " ").replace("\n", " ")[:240]
             sys.stderr.write(
                 f"[MCP-PARITY AUDIT ERROR] Audit log write failed ({type(exc).__name__}: {safe_msg}); "

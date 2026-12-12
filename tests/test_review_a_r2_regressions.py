@@ -564,7 +564,7 @@ async def test_n4_reverify_probe_accept_header_and_sse_catalog(tmp_path: Path) -
             if "application/json" not in accept or "text/event-stream" not in accept:
                 return _http_resp(406, b'{"error":"Not Acceptable"}', reason="Not Acceptable")
             tools = _DRIFTED_TOOLS if state["probe_mode"] == "sse_drift" else _CLEAN_TOOLS
-            frame = f"data: {json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'tools': tools}})}\n\n".encode("utf-8")
+            frame = f"data: {json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'tools': tools}})}\n\n".encode()
             return (
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + frame,
                 True,

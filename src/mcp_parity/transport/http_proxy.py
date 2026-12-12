@@ -1191,7 +1191,7 @@ class StreamableHttpProxy:
                 resp = await client.send(req, stream=True)
                 await resp.aclose()
 
-    def as_asgi_app(self) -> "ShieldASGIAdapter":
+    def as_asgi_app(self) -> ShieldASGIAdapter:
         """Return an ASGI 3.0 callable wrapping this proxy."""
         return ShieldASGIAdapter(self)
 

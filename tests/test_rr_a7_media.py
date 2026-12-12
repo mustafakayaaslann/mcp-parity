@@ -724,7 +724,7 @@ async def test_lo08_oversize_2_5mib_png_zlib_itxt_canary_kills_connection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Compressed iTXt: keyword + \x00 + comp_flag=1 + comp_method=0 + \x00 + \x00 + zlib(canary)
-    itxt_data = b"Comment\x00\x01\x00\x00\x00" + zlib.compress(f"prefix {_CANARY} suffix".encode("utf-8"))
+    itxt_data = b"Comment\x00\x01\x00\x00\x00" + zlib.compress(f"prefix {_CANARY} suffix".encode())
 
     # 1) Within default 2 MiB (~1 MiB raw PNG) -> KILL_CONNECTION
     scfg_def = SanitizerConfig(active_canary_tokens=[_CANARY])

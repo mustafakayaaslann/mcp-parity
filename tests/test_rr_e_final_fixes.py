@@ -241,7 +241,7 @@ def test_d6_02_bad_crc_png_ztxt_urlsafe_canary_and_large_zlib_stream() -> None:
     pipe = _make_pipeline(SanitizerConfig(active_canary_tokens=[_CANARY]))
 
     # 1) zTXt with flipped CRC bit + secret/injection in TOOL_RESULT
-    ztxt_sec = b"Comment\x00\x00" + zlib.compress(f"api_key={_AWS_KEY}\n{_INJECTION}".encode("utf-8"))
+    ztxt_sec = b"Comment\x00\x00" + zlib.compress(f"api_key={_AWS_KEY}\n{_INJECTION}".encode())
     png_bad_ztxt = _build_png(idat_size=2048, extra_chunks=((b"zTXt", ztxt_sec, True),))
     v1, _ = pipe.evaluate_json_payload(_tool_media(base64.b64encode(png_bad_ztxt).decode("ascii")), target=ScanTarget.TOOL_RESULT)
     assert v1.action in (RiskAction.BLOCK_CALL, RiskAction.KILL_CONNECTION), f"D6-02 bad CRC zTXt escaped: {v1}"
@@ -421,9 +421,9 @@ async def test_d1_02_http_get_protocol_validation_and_sse_server_request_blocked
             body = json.loads(req.content.decode("utf-8"))
             if body.get("method") == "tools/call":
                 sse = (
-                    'event: message\ndata: {"jsonrpc":"2.0","id":501,"method":"roots/list","params":{}}\n\n'
-                    'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok"}]}}\n\n'
-                ).encode("utf-8")
+                    b'event: message\ndata: {"jsonrpc":"2.0","id":501,"method":"roots/list","params":{}}\n\n'
+                    b'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok"}]}}\n\n'
+                )
                 return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=sse)
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=b": ping\n\n")
 
@@ -643,9 +643,9 @@ async def test_d3_h01_post_sse_pending_frames_flush_checks_tripped_mid_yield(
 
     async def _sse_handler(req: httpx.Request) -> httpx.Response:
         sse = (
-            'event: message\ndata: {"jsonrpc":"2.0","id":20,"result":{"delta":"HELD_1 ","resultType":"partial"}}\n\n'
-            'event: message\ndata: {"jsonrpc":"2.0","id":20,"result":{"delta":"HELD_2 ","resultType":"partial"}}\n\n'
-        ).encode("utf-8")
+            b'event: message\ndata: {"jsonrpc":"2.0","id":20,"result":{"delta":"HELD_1 ","resultType":"partial"}}\n\n'
+            b'event: message\ndata: {"jsonrpc":"2.0","id":20,"result":{"delta":"HELD_2 ","resultType":"partial"}}\n\n'
+        )
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=sse)
 
     proxy = StreamableHttpProxy(
@@ -936,7 +936,7 @@ async def test_d5_03_max_sse_buffer_bytes_synced_allows_1_2_mib_frame(
 
     async def _sse_12m(req: httpx.Request) -> httpx.Response:
         frame = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": big_text}]}})
-        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=f"event: message\ndata: {frame}\n\n".encode("utf-8"))
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=f"event: message\ndata: {frame}\n\n".encode())
 
     proxy = StreamableHttpProxy(
         "http://127.0.0.1:9/mcp",

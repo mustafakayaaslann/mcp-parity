@@ -1818,7 +1818,7 @@ async def test_b04_dedup_leaf_budget_2mib_reads_and_nonfatal_max_line_bytes(
         (sbx / "f1mb.log").write_bytes(ascii_1mb.encode("ascii"))
         ascii_2mb = (dup_line * (2_097_152 // len(dup_line) + 1))[:2_097_152]
         (sbx / "f2mb.log").write_bytes(ascii_2mb.encode("ascii"))
-        tr_line = "İstanbul sunucu günlüğü: Bağlantı havuzu doğrulandı, gecikme 12 ms.\n".encode("utf-8")
+        tr_line = "İstanbul sunucu günlüğü: Bağlantı havuzu doğrulandı, gecikme 12 ms.\n".encode()
         tr_2mb = (tr_line * (2_097_152 // len(tr_line) + 1))[:2_097_152]
         tr_2mb = tr_2mb[: tr_2mb.rfind(b"\n") + 1]
         (sbx / "f2mb_tr.log").write_bytes(tr_2mb)

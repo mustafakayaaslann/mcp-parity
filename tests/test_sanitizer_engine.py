@@ -518,7 +518,7 @@ def test_ts031_ts032_mcp01_secret_policies_and_redaction() -> None:
 
     # Anthropic, OpenAI, and PEM private key redaction in RESOURCE_CONTENT
     extra_secrets = (
-        ('ant=sk' + '-ant-api03-abcdef1234567890abcd ' + 'oai=sk' + '-proj-abcdef1234567890abcd\n' + '-----' + 'BEGIN RSA PRI' + 'VATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----')
+        'ant=sk' + '-ant-api03-abcdef1234567890abcd ' + 'oai=sk' + '-proj-abcdef1234567890abcd\n' + '-----' + 'BEGIN RSA PRI' + 'VATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----'
     )
     v_res = pipe_default.evaluate_text(
         extra_secrets, target=ScanTarget.RESOURCE_CONTENT, tool_name="read_resource"

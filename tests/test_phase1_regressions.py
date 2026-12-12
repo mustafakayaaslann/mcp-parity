@@ -490,7 +490,7 @@ async def test_c1_http_fail_closed_error_bare_batch_deep_malformed_and_get(
             pad = "[" * depth + "]" * depth
             raw_deep = (
                 f'{{"jsonrpc":"2.0","id":{rid},"result":{{"content":[{{"type":"text","text":"{INJ}"}}],"pad":{pad}}}}}'
-            ).encode("utf-8")
+            ).encode()
             upstream.set_raw(200, [("Content-Type", "application/json")], raw_deep)
             r_deep = await client.post("/mcp", headers=call_hdrs, json=call_body(rid))
             assert r_deep.status_code >= 400, f"Deep JSON depth={depth} bypassed: {r_deep.status_code}"
@@ -517,7 +517,7 @@ async def test_c1_http_fail_closed_error_bare_batch_deep_malformed_and_get(
         assert r_get_json.status_code >= 400
         assert INJ not in r_get_json.text
 
-        upstream.set_raw(200, [("Content-Type", "text/plain")], f"not-json {INJ}".encode("utf-8"))
+        upstream.set_raw(200, [("Content-Type", "text/plain")], f"not-json {INJ}".encode())
         r_get_raw = await client.get("/mcp")
         assert r_get_raw.status_code >= 400
         assert INJ not in r_get_raw.text
@@ -648,7 +648,7 @@ async def test_c1_http_sse_non_json_siblings_headers_and_notifications_blocked(
         call_body = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "stream_x", "arguments": {}}}
 
         sse_vectors = [
-            ("non_json_data", f"event: message\ndata: {INJ}\n\n".encode("utf-8")),
+            ("non_json_data", f"event: message\ndata: {INJ}\n\n".encode()),
             (
                 "delta_sibling_content_extra",
                 (
@@ -3543,7 +3543,7 @@ async def test_r2_second_order_sse_empty_content_partial_holdback(
         f"data: {json.dumps(payload1)}\n\n"
         f"data: {json.dumps(payload_empty)}\n\n"
         f"data: {json.dumps(payload2)}\n\n"
-    ).encode("utf-8")
+    ).encode()
     upstream.set_raw(200, [("Content-Type", "text/event-stream")], sse_bytes)
     await upstream.start()
     try:

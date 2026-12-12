@@ -307,7 +307,7 @@ def test_cache03_overlapping_window_does_not_poison_misaligned_b64_decode() -> N
 @pytest.mark.security
 def test_cache03_mis_cache_null_x_key_collision_not_present() -> None:
     """CACHE-03: '\\x00x:' key collision / type pollution must not exist in _decode_misaligned_b64_subtoken."""
-    fn = getattr(normalizer_mod, "_decode_misaligned_b64_subtoken")
+    fn = normalizer_mod._decode_misaligned_b64_subtoken
     sig = inspect.signature(fn)
     if "mis_cache" not in sig.parameters:
         return

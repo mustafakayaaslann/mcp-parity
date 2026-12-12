@@ -852,9 +852,8 @@ def test_f09d_reject_windows_ads_trailing_dots_spaces_and_dos_devices(
         SchemaLockStore(bad_path)
     with pytest.raises(SchemaDriftError):
         normalize_anchor_path(bad_path)
-    with pytest.raises(SchemaDriftError):
-        with exclusive_file_lock(bad_path):
-            pass
+    with pytest.raises(SchemaDriftError), exclusive_file_lock(bad_path):
+        pass
     with pytest.raises(SchemaDriftError):
         atomic_write_bytes(bad_path, b"{}")
 

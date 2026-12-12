@@ -864,7 +864,7 @@ def _iter_zlib_candidate_slices(buf: bytes, *, max_probes: int = 4) -> list[byte
     seen_offs: set[int] = set()
 
     def _maybe_add(off: int) -> None:
-        if 0 <= off and off + 8 <= n and off not in seen_offs:
+        if off >= 0 and off + 8 <= n and off not in seen_offs:
             cmf = buf[off]
             flg = buf[off + 1]
             if cmf == 0x78 and ((cmf << 8) | flg) % 31 == 0:

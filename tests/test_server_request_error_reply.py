@@ -332,7 +332,7 @@ class _SamplingUpstreamServer:
                     await writer.drain()
                     while True:
                         ev = await self._get_queue.get()
-                        frame = f"event: message\ndata: {json.dumps(ev)}\n\n".encode("utf-8")
+                        frame = f"event: message\ndata: {json.dumps(ev)}\n\n".encode()
                         writer.write(frame)
                         await writer.drain()
 
@@ -451,7 +451,7 @@ class _SamplingUpstreamServer:
                                 "Connection: close\r\n\r\n"
                             ).encode("latin-1")
                         )
-                        writer.write(f"event: message\ndata: {json.dumps(sampling_req)}\n\n".encode("utf-8"))
+                        writer.write(f"event: message\ndata: {json.dumps(sampling_req)}\n\n".encode())
                         await writer.drain()
                         reply = (
                             {"skipped": True}
@@ -463,7 +463,7 @@ class _SamplingUpstreamServer:
                             "id": rpc_id,
                             "result": {"content": [{"type": "text", "text": json.dumps(reply)}]},
                         }
-                        writer.write(f"event: message\ndata: {json.dumps(done_obj)}\n\n".encode("utf-8"))
+                        writer.write(f"event: message\ndata: {json.dumps(done_obj)}\n\n".encode())
                         await writer.drain()
                         break
         except (asyncio.CancelledError, ConnectionResetError, BrokenPipeError, EOFError):
