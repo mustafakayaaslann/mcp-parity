@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import json
 import os
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +19,6 @@ from mcp_parity.engine.normalizer import CanonicalNormalizer
 from mcp_parity.engine.pipeline import SanitizerPipeline
 from mcp_parity.engine.rules import DeterministicRuleScanner
 from mcp_parity.errors import (
-    CanaryLeakError,
     JsonRpcErrorCode,
     PolicyViolationError,
     SchemaDriftError,
@@ -1251,7 +1249,6 @@ async def test_a8_kill_remaining_http_proxy_tripped_guards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A8: Kill M194, M195, M200, M202, M203 (self._tripped guards in http_proxy.py)."""
-    from mcp_parity.errors import SessionHaltedError
     from mcp_parity.transport import http_proxy as hp_mod
     from mcp_parity.transport.http_proxy import ShieldASGIAdapter
 

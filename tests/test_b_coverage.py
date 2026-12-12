@@ -6,7 +6,6 @@ import asyncio
 import io
 import json
 import sys
-import warnings
 from pathlib import Path
 from typing import Any
 
@@ -440,7 +439,7 @@ async def test_b_cli_and_bridge_branch_coverage(
     await mock_client.aclose()
     assert rc == 0
 
-    out_lines = [json.loads(l) for l in out_buf.getvalue().decode("utf-8").splitlines() if l.strip()]
+    out_lines = [json.loads(line) for line in out_buf.getvalue().decode("utf-8").splitlines() if line.strip()]
     by_id = {m.get("id"): m for m in out_lines if m.get("id") is not None}
     assert by_id[1]["result"]["instructions"] == "Safe usage instructions."
     assert by_id[2]["result"]["contents"][0]["text"] == "ok"
@@ -1467,7 +1466,6 @@ async def test_b_strict_branch_depth_for_92_coverage(
         _parse_header_env_specs,
         _redact_single_url,
     )
-    from mcp_parity.config import SanitizerConfig
 
     monkeypatch.delenv("MCP_PARITY_ALLOW_IMPLICIT_TOFU", raising=False)
     monkeypatch.setenv("MCP_PARITY_LOCK_KEY", "strict-deep-lock-key-material-32!!")
@@ -1930,7 +1928,7 @@ async def test_b_strict_residual_branches_for_92_coverage(
     ag = AuditLogger(ag_log)
     ag.log_event_sync(AuditEvent(server_id="s", transport="stdio", event_type="X", action="ALLOW"))
     ag.log_event_sync(AuditEvent(server_id="s", transport="stdio", event_type="X", action="ALLOW"))
-    rows = [json.loads(l) for l in ag_log.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [json.loads(line) for line in ag_log.read_text(encoding="utf-8").splitlines() if line.strip()]
     rows[1]["seq"] = 99
     ag_log.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
     assert ag.verify_chain()[0] is False

@@ -10,10 +10,10 @@ import re
 import secrets
 import struct
 import time
-import unicodedata
 import zlib
+from collections.abc import Sequence
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 import mcp_parity.engine.normalizer as _norm_mod
 from mcp_parity.config import SanitizerConfig
@@ -50,7 +50,6 @@ from mcp_parity.engine.normalizer import (
     _contains_active_canary_in_str,
     _decode_base64_token,
     _decode_misaligned_b64_subtoken,
-    _decode_wrapped_base64,
     _extract_metadata_texts,
     _extract_wrapped_b64_subspan,
     _is_realistic_multiline_b64,
@@ -5096,7 +5095,10 @@ class SanitizerPipeline:
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
             )
 
-        effective_max_bytes = self._effective_scan_limit(ScanTarget.TOOL_CALL_ARGS)
+        # Opaque tokens travel client -> server, so they are scanned (budget and key=value secret
+        # rules) as outbound tool-call arguments.
+        target = ScanTarget.TOOL_CALL_ARGS
+        effective_max_bytes = self._effective_scan_limit(target)
         canaries = self._all_canaries()
         canary_sigs = (
             [(tok, *_encoded_canary_signatures(tok)) for tok in canaries]

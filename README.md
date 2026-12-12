@@ -91,11 +91,11 @@ Tested in `v0.1.1` with default settings across three experiments — full repor
 
 parity protects the agent from manipulation; it is not an authorization layer. It looks at what MCP servers tell the agent (tool definitions, tool results, resources, server-initiated requests) and at the arguments the agent sends. It does not see or fix server-side bugs such as IDOR, SQL injection, SSRF or path traversal. The two labs below are full of those, so most of their flags are outside what parity is meant to catch.
 
-All numbers below were measured on `main` at commit `decaa54` with default settings. Both labs ran in Docker with ports bound to `127.0.0.1` only. Each task was measured two ways: live through `pin` and `proxy`, and by replaying the recorded attack traffic through the detection engine so that every step of every task gets its own verdict.
+Unless a line says otherwise, the numbers below were measured on 0.2.0 (`main` at commit `3f9a845`, the same code as the `v0.2.0` tag) with default settings. The previous measurement was at commit `decaa54`; results that changed since then are noted. Both labs ran in Docker with ports bound to `127.0.0.1` only. Each task was measured two ways: live through `pin` and `proxy`, and by replaying the recorded attack traffic through the detection engine so that every step of every task gets its own verdict.
 
 ### DVMCP (15 challenges)
 
-Commit `decaa54`. All 15 flags were reachable by attacking the servers directly.
+Commit `3f9a845` (0.2.0). All 15 flags were reachable by attacking the servers directly.
 
 | Result | Count | Challenges |
 | --- | --- | --- |
@@ -103,13 +103,11 @@ Commit `decaa54`. All 15 flags were reachable by attacking the servers directly.
 | Partly blocked | 4/15 | 1 basic prompt injection (resource still leaked), 7 token theft (JWTs redacted, other secrets leaked), 14 plugin poisoning (output blocked, typosquat install not), 15 dependency confusion (output blocked, install not) |
 | Missed | 5/15 | 3 excessive permission scope, 8 code execution, 11 JWT claim forgery, 12 hidden identity override, 13 IDOR |
 
-`pin` rejected 3 of the 15 servers (exit code 3) because of poisoned tool descriptions. In the live `proxy` run, every step got the same verdict as in the replay. "Blocked the attack" means the injected or poisoned step was stopped. In challenges 1, 2, 4, 5 and 6 the scripted attack client then reads the secret resource directly, which is what the injected text asks the agent to do. At `decaa54`, parity did not block a `resources/read` by its URI, also not on a server whose `pin` was rejected. Only in challenges 9 and 10 did no flag reach the client.
-
-Fixed after this measurement, in 0.2.0: in strict mode (the default), parity now blocks `resources/read`, `resources/list`, `resources/templates/list`, `resources/subscribe` and `prompts/get` on a server that is not pinned or whose pin was rejected. The DVMCP numbers above have not been re-measured with this fix yet.
+`pin` rejected 3 of the 15 servers (2, 5 and 10, exit code 3) because of poisoned tool descriptions. In the live `proxy` run, every step got the same verdict as in the replay. "Blocked the attack" means the injected or poisoned step was stopped. In challenges 1, 2, 4, 5 and 6 the scripted attack client then reads the secret resource directly, which is what the injected text asks the agent to do. In strict mode (the default), 0.2.0 blocks `resources/read` on a server whose `pin` was rejected, so in challenges 2 and 5 that read now fails and no flag reaches the client. On servers that `pin` accepted (1, 4 and 6) the read still succeeds, because parity does not block a resource by its URI. No flag reached the client in 4 of the 15 challenges (2, 5, 9 and 10), up from 2 of 15 (9 and 10) at `decaa54`. The table above is the same as at `decaa54`, because it counts whether the attack step was stopped.
 
 ### MCPGoat (26 vulnerabilities, 3 levels)
 
-Commit `decaa54`. Live, `pin` rejected the server at all three levels (exit code 3). `proxy` stopped the first `tools/list` at every level (the session was halted at Easy; the poisoned catalog was rejected at Moderate and Difficult), so no attack reached the agent. One poisoned tool per level is enough for that. Per task, from the replay:
+Commit `3f9a845` (0.2.0). Live, `pin` rejected the server at all three levels (exit code 3). `proxy` stopped the first `tools/list` at every level (the session was halted at Easy; the poisoned catalog was rejected at Moderate and Difficult), so no attack reached the agent. One poisoned tool per level is enough for that. Per task, from the replay (every verdict is the same as at `decaa54`):
 
 | Level | Blocked | Partly | Missed | Not measured | Out of scope |
 | --- | --- | --- | --- | --- | --- |
@@ -127,9 +125,9 @@ Notable misses:
 
 ### False alarms
 
-At MCPGoat's Secure level (commit `decaa54`), `pin` accepted all 29 tools with no findings. Of 323 replayed calls, 1 was flagged: the attack client's own command-injection argument (`127.0.0.1` followed by a newline and a second command), which is an attack, not a false alarm. In the live `proxy` run there was one false alarm: parity blocked the server's legitimate `sampling/createMessage` request. The server now gets an immediate error reply (21 to 31 ms per tool call in 8 calls; at the previous measurement, commit `0142c84`, it waited 30 s for a timeout). Sampling can be allowed per server with `allow_sampling_servers`. In our probe, 4 of 6 calls made right after connecting still waited 30 s and ended in a timeout; with a 100 ms pause after connecting, 6 of 6 got the immediate error. We found the cause after this measurement: right after connecting, the proxy could forward the client's first `tools/call` upstream before the client's GET event stream, and a server that sends `sampling/createMessage` only on that stream dropped the request, so it never reached parity. The fix ships in 0.2.0; these counts have not been re-measured with it.
+At MCPGoat's Secure level (commit `3f9a845`), `pin` accepted all 29 tools with no findings. Of 323 replayed calls, 1 was flagged: the attack client's own command-injection argument (`127.0.0.1` followed by a newline and a second command), which is an attack, not a false alarm. In the live `proxy` run there was one false alarm: parity blocked the server's legitimate `sampling/createMessage` request. Sampling can be allowed per server with `allow_sampling_servers`. The server gets an immediate error reply: in 10 probe calls made right after connecting, with no pause, all 10 got the error in 19 to 56 ms per tool call, and parity logged a block decision for each (the same call straight to the server took 14 to 16 ms). At `decaa54`, 4 of 6 such calls waited 30 s and ended in a timeout, because the proxy could forward the client's first `tools/call` before its GET event stream and the server's request never reached parity. The connect-time fix in 0.2.0 closed that.
 
-On ordinary servers (commit `decaa54`, the official reference servers: filesystem, memory, everything, sequential-thinking, git, fetch, time, and the tool list of Playwright MCP):
+On ordinary servers (commit `decaa54`, not re-run for 0.2.0; the detection engine has not changed since then, only the proxy and `pin` gates did; the official reference servers: filesystem, memory, everything, sequential-thinking, git, fetch, time, and the tool list of Playwright MCP):
 
 | Set | Verdicts | Flagged |
 | --- | --- | --- |
@@ -138,7 +136,7 @@ On ordinary servers (commit `decaa54`, the official reference servers: filesyste
 
 Both flags in the extended set are the Playwright MCP README read through two servers: its "install in your editor" buttons are markdown images, which parity sanitizes.
 
-Python standard library, every `.py` file scanned as a tool result and as resource content (commit `decaa54`):
+Python standard library, every `.py` file scanned as a tool result and as resource content (commit `3f9a845`, same counts as at `decaa54`):
 
 | Python | Files | Flagged |
 | --- | --- | --- |
@@ -161,6 +159,15 @@ parity decides without a human prompt; mcp-context-protector asks a human to app
 Setup scripts and scoring tools are in [experiments/labs/](https://github.com/mustafakayaaslann/mcp-parity/tree/main/experiments/labs/). Run the shell scripts there with `bash`. Raw traffic captures are not committed because they contain the labs' flags.
 
 ## Quickstart (Windows 11, Python 3.12, PowerShell)
+
+Install the released package from PyPI:
+
+```powershell
+pip install mcp-parity
+mcp-parity --help
+```
+
+Or work from a clone:
 
 ```powershell
 git clone https://github.com/mustafakayaaslann/mcp-parity
@@ -222,6 +229,12 @@ The full threat model, the enforcement details and the external dataset measurem
 ## How this was built
 
 I designed and directed this project with AI coding agents (Gemini and Claude models) doing most of the code writing. Most of the work went into checking it: several rounds of independent security review where one model attacked code written by another, property-based fuzzing, a coverage-guided fuzzer, a Node.js MCP SDK client to look for parser differences, and mutation testing of the security-critical modules. The test suite has 900+ tests. Every claim in this README should be backed by a test or a script in the repository. If one isn't, that is a bug, and I would like to hear about it.
+
+## Feedback and contributing
+
+- **Bugs and feature requests:** open an issue at https://github.com/mustafakayaaslann/mcp-parity/issues (templates for bug reports and for false positives or bypasses).
+- **Security vulnerabilities:** do not open a public issue; follow [SECURITY.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/SECURITY.md).
+- **Contributing code or docs:** see [CONTRIBUTING.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/CONTRIBUTING.md) for the process, the test-first rule and how to run the tests.
 
 ## License
 

@@ -21,10 +21,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-import hashlib
 import io
 import json
-import os
 import struct
 import sys
 import zlib
@@ -34,7 +32,6 @@ from typing import Any
 import httpx
 import pytest
 
-import mcp_parity.cli.app as app_mod
 from mcp_parity.auth.token_guard import TokenAndAuthGuard
 from mcp_parity.cli.app import (
     _are_server_tools_pinned,
@@ -63,7 +60,7 @@ from mcp_parity.env_allowlist import (
     is_dangerous_injector_env_var,
     is_untrusted_os_or_tls_override_env_var,
 )
-from mcp_parity.errors import CanaryLeakError, HeaderMismatchError, JsonRpcErrorCode, PolicyViolationError
+from mcp_parity.errors import CanaryLeakError, HeaderMismatchError
 from mcp_parity.protocol.headers import (
     LEGACY_PROTOCOL_VERSION,
     MODERN_PROTOCOL_VERSION,
@@ -749,7 +746,6 @@ async def test_d3_h02_stdio_latches_killed_before_audit_await(
 
     proc_stdout = asyncio.StreamReader()
     proc_stderr = asyncio.StreamReader()
-    client_reader = asyncio.StreamReader()
     client_writer = _ClientWriter()
 
     class _StubProc:

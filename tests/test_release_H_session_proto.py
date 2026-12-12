@@ -22,12 +22,10 @@ from mcp_parity.cli.app import (
 )
 from mcp_parity.config import (
     AuthGuardConfig,
-    MissingLockfilePolicy,
     PinMode,
     SanitizerConfig,
     SchemaLockConfig,
     ShieldConfig,
-    TransportConfig,
 )
 from mcp_parity.engine.classifier import LexicalHeuristicScorer
 from mcp_parity.engine.normalizer import CanonicalNormalizer
@@ -50,7 +48,6 @@ from mcp_parity.schema_lock.manager import SchemaLockManager
 from mcp_parity.telemetry.audit_log import AuditLogger
 from mcp_parity.telemetry.console import RichTelemetrySink
 from mcp_parity.transport.base import (
-    TransportDirection,
     verify_schema_catalog_response,
 )
 from mcp_parity.transport.http_proxy import StreamableHttpProxy
@@ -1727,7 +1724,6 @@ async def test_reg_02_bridge_handles_all_legacy_handshake_eras(
     """RR-TI-03 / REG-02: _run_http_stdio_bridge forwards notifications/initialized & requests with negotiated legacy MCP-Protocol-Version."""
     import io
     import sys
-    from mcp_parity.auth.token_guard import TokenAndAuthGuard
     from mcp_parity.cli.app import _run_http_stdio_bridge
 
     assert "2025-06-18" in LEGACY_HANDSHAKE_VERSIONS

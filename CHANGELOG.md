@@ -4,6 +4,15 @@ All notable changes to `mcp-parity` will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Atheris fuzzing (`fuzz/`, `.github/workflows/fuzz.yml`, `requirements/fuzz.in`, `requirements/fuzz.txt`):** Coverage-guided Atheris fuzz targets for strict JSON-RPC parsing, SSE framing and JCS canonicalization (`fuzz_jsonrpc.py`), the Stage 1 normalizer and `safe_html_unescape` (`fuzz_normalizer.py`), the Stage 2 rule scanner (`fuzz_rules.py`) and the image/audio container parsers behind MCP media verification (`fuzz_media.py`), with seed corpora in `fuzz/corpus/`. A new weekly and on-demand `Fuzz` workflow runs each target for a bounded time on Ubuntu with Python 3.12, installs `atheris` from a hash-pinned lockfile, and uploads crash reproducers as artifacts.
+
+### Fixed
+- **Opaque-token DLP crashed on object payloads (`engine/pipeline.py`):** `evaluate_opaque_dlp` used an undefined name `target` in its key=value secret pass, so a `cursor` or `requestState` sent as a JSON object with any non-empty string value raised `NameError`. This failed closed, not open: the request was never forwarded, but Streamable HTTP answered with `500 internal_proxy_error` and stdio killed the whole session (`KILL_CONNECTION`), even for a benign object cursor, and a secret split across a key and its value (for example `{"api_key": "<high-entropy value>"}`) was never classified as a secret. The pass now scans as `TOOL_CALL_ARGS` (the same surface its size budget already used); such secrets are blocked with `-32093` and benign object tokens are allowed. Regression tests cover the pipeline, the inline and scan-worker async paths, and both transports.
+
+### Changed
+- **Lint in CI (`.github/workflows/ci.yml`, `pyproject.toml`, `requirements/ci.in`, `requirements/ci.txt`):** A `lint` job runs `ruff check src tests` with a conservative rule set (pyflakes `F` plus pycodestyle `E4`/`E7`/`E9`); `ruff` is installed from the hash-pinned `requirements/ci.txt`. Existing findings were cleared without behaviour changes: unused imports and variables removed, missing `collections.abc` imports added for annotation-only names (`Sequence`, `Awaitable`), and a few test-only cleanups.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

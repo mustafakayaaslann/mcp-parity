@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from mcp_parity.config import PinMode, SanitizerConfig, SchemaLockConfig, ShieldConfig
+from mcp_parity.config import PinMode, SchemaLockConfig, ShieldConfig
 from mcp_parity.engine.classifier import LexicalHeuristicScorer
 from mcp_parity.engine.models import RiskAction, ScanTarget
 from mcp_parity.engine.normalizer import CanonicalNormalizer

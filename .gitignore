@@ -27,3 +27,10 @@ experiments/realworld/.playwright-mcp
 experiments/realworld/PRIVATE_disclosure_candidates.md
 *.iso
 
+
+# libFuzzer / Atheris reproducers written to the working directory
+/crash-*
+/oom-*
+/timeout-*
+/slow-unit-*
+/leak-*

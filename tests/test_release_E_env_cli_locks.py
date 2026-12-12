@@ -9,7 +9,6 @@ Covers verified Critical/High and clean Medium/Low findings:
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import shutil
@@ -21,7 +20,7 @@ import pytest
 
 from mcp_parity.cli import app as cli_mod
 from mcp_parity.cli.app import app
-from mcp_parity.config import MissingLockfilePolicy, PinMode, SchemaLockConfig, ShieldConfig
+from mcp_parity.config import MissingLockfilePolicy, PinMode, SchemaLockConfig
 from mcp_parity.errors import SchemaDriftError
 from mcp_parity.schema_lock.lockfile import SchemaLockStore
 from mcp_parity.schema_lock.manager import SchemaLockManager

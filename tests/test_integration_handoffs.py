@@ -499,7 +499,7 @@ async def test_handoff_action_before_audit_degraded_fail_closed_and_corrupt_head
 ) -> None:
     """ADIM 3b (B R2 + A N1): Action executes before audit; corrupt .head fails closed on ALLOW/SANITIZE; rule_id + flush_anchors."""
     from mcp_parity.config import SanitizerConfig
-    from mcp_parity.telemetry.audit_log import AuditEvent, AuditWriteResult
+    from mcp_parity.telemetry.audit_log import AuditEvent
 
     canary = "prty_canary_handoff3b_deadbeef"
     tools_payload = {
@@ -778,7 +778,7 @@ async def test_handoff_action_before_audit_degraded_fail_closed_and_corrupt_head
 
     rc_deg = await wrap_deg.run(client_stdin=in_deg, client_stdout=_BufWriterDeg())  # type: ignore[arg-type]
     deg_s_audit.close()
-    deg_msgs = [json.loads(l) for l in out_deg.decode("utf-8").splitlines() if l.strip()]
+    deg_msgs = [json.loads(line) for line in out_deg.decode("utf-8").splitlines() if line.strip()]
     assert rc_deg == 2
     assert wrap_deg._tripped is False
     assert deg_msgs[0]["error"]["code"] == -32603

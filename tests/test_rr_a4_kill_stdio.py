@@ -7,7 +7,6 @@ import ctypes
 import ctypes.wintypes
 import io
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -31,7 +30,6 @@ from mcp_parity.engine import (
     CanonicalNormalizer,
     DeterministicRuleScanner,
     LexicalHeuristicScorer,
-    RiskAction,
     SanitizerPipeline,
 )
 from mcp_parity.errors import JsonRpcErrorCode

@@ -14,7 +14,7 @@ import re
 import socket
 import sys
 import urllib.parse
-from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -68,7 +68,6 @@ from mcp_parity.transport.base import (
     _CURRENT_SCAN_CLIENT_KEY,
     STRICT_PIN_GATED_METHODS,
     TransportDirection,
-    _is_entry_pinned,
     build_minimal_server_policy_error,
     build_verdict_shield_error,
     check_strict_server_pin_gate,
@@ -2438,7 +2437,7 @@ class StreamableHttpProxy:
                 httpx.RemoteProtocolError,
                 httpx.DecodingError,
                 httpx.ProtocolError,
-            ) as exc:
+            ):
                 pending_frames.clear()
                 held_bytes = 0
                 aborted = True

@@ -9,14 +9,13 @@ import os
 import shutil
 import socket
 import sys
-import time
 from pathlib import Path
 
 import httpx
 import pytest
 from typer.testing import CliRunner
 
-from mcp_parity import AuthGuardConfig, SanitizerConfig, SchemaLockConfig, ShieldConfig
+from mcp_parity import SchemaLockConfig, ShieldConfig
 from mcp_parity.auth.token_guard import TokenAndAuthGuard
 from mcp_parity.cli.app import app
 from mcp_parity.engine.classifier import LexicalHeuristicScorer
@@ -28,7 +27,7 @@ from mcp_parity.schema_lock.manager import SchemaLockManager
 from mcp_parity.telemetry.audit_log import AuditLogger
 from mcp_parity.telemetry.console import RichTelemetrySink
 from mcp_parity.transport.http_proxy import StreamableHttpProxy
-from mcp_parity.transport.stdio_wrapper import StdioShieldWrapper, build_sanitized_env
+from mcp_parity.transport.stdio_wrapper import build_sanitized_env
 
 pytestmark = pytest.mark.integration
 

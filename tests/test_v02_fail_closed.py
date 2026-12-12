@@ -15,7 +15,6 @@ import types
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 from typer.testing import CliRunner
 
@@ -23,14 +22,12 @@ import mcp_parity.engine.classifier as classifier_mod
 import mcp_parity.schema_lock._filelock as filelock_mod
 import mcp_parity.telemetry.audit_log as audit_log_mod
 from mcp_parity.cli.app import _build_pipeline, app
-from mcp_parity.config import PinMode, SanitizerConfig, SchemaLockConfig, ShieldConfig
+from mcp_parity.config import SanitizerConfig, ShieldConfig
 from mcp_parity.engine.models import RiskAction, ScanTarget
 from mcp_parity.engine.normalizer import CanonicalNormalizer
 from mcp_parity.engine.pipeline import SanitizerPipeline
 from mcp_parity.engine.rules import DeterministicRuleScanner
 from mcp_parity.errors import SchemaDriftError
-from mcp_parity.schema_lock.lockfile import SchemaLockStore
-from mcp_parity.schema_lock.manager import SchemaLockManager
 from mcp_parity.telemetry.audit_log import AuditEvent, AuditLogger
 from tests.conftest import pin_vulnmcp_http_server, pin_vulnmcp_stdio_server
 from tests.vulnmcp.profiles import AttackProfile

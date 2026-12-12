@@ -22,29 +22,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from rich.markup import escape as escape_rich_markup
 
 from mcp_parity import __version__
 from mcp_parity.config import PinMode, ShieldConfig
 from mcp_parity.engine.models import EngineVerdict, RiskAction, ScanTarget
 from mcp_parity.engine.pipeline import SanitizerPipeline
 from mcp_parity.env_allowlist import (
-    _ENV_VAR_IDENT_RE,
-    _INJECTOR_ENV_KEYS_UPPER,
-    _INJECTOR_ENV_PREFIXES_UPPER,
-    _RESERVED_PARITY_ENV_KEYS_UPPER,
-    _SAFE_OS_ENV_KEYS_UPPER,
-    _SECRET_ENV_EXACT_UPPER,
-    _SECRET_ENV_SUBSTRINGS_UPPER,
-    _SECRET_ENV_TOKENS_UPPER,
-    _SECRET_ENV_VALUE_RE,
-    _UNTRUSTED_OVERRIDE_BLOCKED_KEYS_UPPER,
+    _ENV_VAR_IDENT_RE,  # noqa: F401 (re-exported; tests import it from here)
+    _SAFE_OS_ENV_KEYS_UPPER,  # noqa: F401 (re-exported; tests import it from here)
     _env_get_case_insensitive,
-    ascii_upper,
     build_sanitized_env,
     is_dangerous_injector_env_var,
     is_secret_env_var_name,
-    is_untrusted_os_or_tls_override_env_var,
     looks_like_secret_env_value,
 )
 from mcp_parity.errors import (
@@ -76,14 +65,13 @@ from mcp_parity.protocol.jsonrpc import (
 )
 from mcp_parity.schema_lock.manager import DriftItem, SchemaLockManager
 # --- [E] başlangıç ---
-from mcp_parity.telemetry.audit_log import AuditEvent, AuditLogger, AuditWriteResult
+from mcp_parity.telemetry.audit_log import AuditLogger, AuditWriteResult
 # --- [E] bitiş ---
 from mcp_parity.telemetry.console import RichTelemetrySink
 from mcp_parity.transport.base import (
     BatchItemContext,
     STRICT_PIN_GATED_METHODS,
     TransportDirection,
-    _is_entry_pinned,
     build_minimal_server_policy_error,
     build_verdict_shield_error,
     check_strict_server_pin_gate,
