@@ -31,9 +31,9 @@ The project must be able to keep working (create and close issues, accept change
 
 The access that this requires:
 
-- **GitHub repository:** administered through the maintainer's personal GitHub account. The maintainer designates a GitHub account successor, who can take over the repository.
+- **GitHub repository:** administered through the maintainer's personal GitHub account. A GitHub account successor has not been designated yet; this is planned.
 - **PyPI project:** releases are published only by the repository's `release.yml` workflow through PyPI Trusted Publishing, so whoever controls the repository can publish a release. The `pypi` deployment environment's required reviewer must be updated by the new administrator.
 - **Project e-mail (`mcpparity@gmail.com`):** used for security reports and conduct reports.
-- **Keys and recovery codes:** the PyPI, GitHub and project e-mail recovery codes are kept in a password manager with emergency access for a trusted person.
+- **Keys and recovery codes:** planned: the PyPI, GitHub and project e-mail recovery codes will be kept in a password manager with emergency access for a trusted person. This is not in place yet, so the project does not meet this continuity goal today.
 
 <!-- TODO (maintainer): set a GitHub account successor, set up password-manager emergency access for the PyPI and e-mail recovery codes, then remove this comment. Until both are done, do not mark `access_continuity` as Met. -->
