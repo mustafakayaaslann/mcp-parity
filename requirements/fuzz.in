@@ -1,0 +1,5 @@
+# Atheris coverage-guided fuzzing (.github/workflows/fuzz.yml), installed on top
+# of requirements/ci.txt. atheris ships Linux wheels only (no sdist), so compile
+# this lockfile on Linux:
+#   pip-compile --generate-hashes --output-file=requirements/fuzz.txt requirements/fuzz.in
+atheris>=3.1.0

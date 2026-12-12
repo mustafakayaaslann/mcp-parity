@@ -70,3 +70,17 @@ pytest -m perf -s -v
 # Offline sanitizer evaluation corpus (N=350)
 python -m tests.eval.loader
 ```
+
+### Running the Atheris fuzzers (Linux)
+
+Coverage-guided fuzz targets live in `fuzz/` and run weekly in `.github/workflows/fuzz.yml`. `atheris` ships Linux wheels only, so run them on Linux or WSL with Python 3.12 or 3.13:
+
+```bash
+pip install --require-hashes -r requirements/ci.txt
+pip install --require-hashes -r requirements/fuzz.txt
+pip install --no-deps --no-build-isolation -e .
+mkdir -p /tmp/corpus-jsonrpc && cp -R fuzz/corpus/jsonrpc/. /tmp/corpus-jsonrpc/
+python fuzz/fuzz_jsonrpc.py -max_total_time=60 /tmp/corpus-jsonrpc
+```
+
+The other targets are `fuzz_normalizer.py`, `fuzz_rules.py` and `fuzz_media.py`, each with a seed directory under `fuzz/corpus/`. Pass a scratch corpus directory as above, because libFuzzer writes new inputs into it. A crash leaves a `crash-<sha1>` reproducer in the current directory; replay it with `python fuzz/fuzz_<target>.py crash-<sha1>`, and add a regression test under `tests/` with the fix.
