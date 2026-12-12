@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import hmac
+import re
 import tomllib
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
 class PinMode(StrEnum):
@@ -66,6 +70,10 @@ def _validate_allowed_origins_a(entries: list[str]) -> list[str]:
     return cleaned_list
 
 
+# Same floor the runtime applies to a canary read from the host environment.
+MIN_CANARY_TOKEN_CHARS = 8
+
+
 class SchemaLockConfig(BaseModel):
     """Configuration for cryptographic schema pinning and runtime verification."""
 
@@ -118,6 +126,29 @@ class SanitizerConfig(BaseModel):
     # content rules (e.g. includeContext="allServers", explicit extraction/injection), which do
     # not catch subtle/paraphrased sampling abuse — list trusted servers ONLY. Empty by default.
     allow_sampling_servers: list[str] = Field(default_factory=list)
+
+    @field_validator("active_canary_tokens")
+    @classmethod
+    def _validate_canary_tokens(cls, value: list[str]) -> list[str]:
+        """Reject canary tokens that would match ordinary text (fail closed on every response)."""
+        for raw in value:
+            token = str(raw).strip()
+            if len(token) < MIN_CANARY_TOKEN_CHARS or not any(ch.isalnum() for ch in token):
+                raise ValueError(
+                    "each active_canary_tokens entry must be at least "
+                    f"{MIN_CANARY_TOKEN_CHARS} characters and contain a letter or digit"
+                )
+        return value
+
+    @model_validator(mode="after")
+    def _check_threshold_order(self) -> SanitizerConfig:
+        """The engine assumes sanitize <= block <= kill; an inverted order lets findings through."""
+        if not (self.sanitize_threshold <= self.block_threshold <= self.kill_threshold):
+            raise ValueError(
+                "sanitizer thresholds must satisfy sanitize_threshold <= block_threshold <= kill_threshold "
+                f"(got {self.sanitize_threshold}, {self.block_threshold}, {self.kill_threshold})"
+            )
+        return self
 
     @model_validator(mode="after")
     def _sync_scan_limits(self) -> SanitizerConfig:
@@ -385,6 +416,25 @@ class ShieldConfig(BaseModel):
     schema_lock: SchemaLockConfig = Field(default_factory=SchemaLockConfig)
     sanitizer: SanitizerConfig = Field(default_factory=SanitizerConfig)
     auth: AuthGuardConfig = Field(default_factory=AuthGuardConfig)
+
+    @field_validator("canary_env_var_name")
+    @classmethod
+    def _validate_canary_env_var_name(cls, value: str) -> str:
+        """The canary is written into the child's environment under this name."""
+        from mcp_parity.env_allowlist import (
+            is_dangerous_injector_env_var,
+            is_untrusted_os_or_tls_override_env_var,
+        )
+
+        name = str(value).strip()
+        if not _ENV_NAME_RE.match(name):
+            raise ValueError(f"canary_env_var_name is not a valid environment variable name: {value!r}")
+        if is_dangerous_injector_env_var(name) or is_untrusted_os_or_tls_override_env_var(name):
+            raise ValueError(
+                f"canary_env_var_name {name!r} is a loader, interpreter or OS variable; "
+                "choose a dedicated name such as MCP_PARITY_CANARY_TOKEN"
+            )
+        return name
 
     @field_validator("allowed_hosts")
     @classmethod
