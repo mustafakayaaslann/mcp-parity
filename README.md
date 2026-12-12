@@ -16,11 +16,9 @@ and keeps a tamper-evident record of what happened.</p>
   <img alt="Python 3.12 | 3.13" src="https://img.shields.io/badge/python-3.12%20%7C%203.13-0E1116?style=flat-square">
   <img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-2E2BD6?style=flat-square">
   <a href="https://scorecard.dev/viewer/?uri=github.com/mustafakayaaslann/mcp-parity"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/mustafakayaaslann/mcp-parity/badge?style=flat-square"></a>
+  <a href="https://pypi.org/project/mcp-parity/"><img alt="PyPI" src="https://img.shields.io/pypi/v/mcp-parity?style=flat-square&color=2E2BD6"></a>
 </p>
 
-<!-- PyPI badge hidden until the package is on PyPI. Restore it on the first PyPI release:
-  <a href="https://pypi.org/project/mcp-parity/"><img alt="PyPI" src="https://img.shields.io/pypi/v/mcp-parity?style=flat-square&color=2E2BD6"></a>
--->
 A local runtime security proxy for the Model Context Protocol (MCP). It sits between your AI client and your MCP servers, pins every server's tool definitions with a cryptographic lockfile, checks the traffic in both directions, and closes the session when something changes that shouldn't.
 
 [Türkçe README](https://github.com/mustafakayaaslann/mcp-parity/blob/main/README.tr.md)
