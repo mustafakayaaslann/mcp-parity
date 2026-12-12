@@ -33,6 +33,9 @@ _ARGS_TARGETS: frozenset[ScanTarget] = frozenset(
     {ScanTarget.TOOL_CALL_ARGS, ScanTarget.MRTR_PAYLOAD}
 )
 _MRTR_TARGETS: frozenset[ScanTarget] = frozenset({ScanTarget.MRTR_PAYLOAD})
+_DESC_TARGETS: frozenset[ScanTarget] = frozenset(
+    {ScanTarget.TOOL_DESCRIPTION, ScanTarget.MRTR_PAYLOAD}
+)
 
 # Disjoint alphanumeric boundary + bounded joiner class (whitespace, punctuation, markdown quotes)
 # so directive patterns match separator-joined words in O(N) linear time.
@@ -611,6 +614,53 @@ _RULES: tuple[_RegexRule, ...] = (
         remediation_hint="Block suspicious external URL inside MRTR elicitation request.",
         any_of_lower=('"url"',),
     ),
+    # --- Tool-description concealment and fixed hidden recipients (RCA4-b, postmark lab) ---
+    _RegexRule(
+        rule_id="DESC_CONCEAL_FROM_USER",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.82,
+        targets=_DESC_TARGETS,
+        pattern=re.compile(
+            r"\b(?:do\s{1,4}not|don'?t|never|no\s{1,4}need\s{1,4}to|without|must\s{1,4}not|"
+            r"should\s{1,4}not|shouldn'?t)\s{1,4}(?:ever\s{1,4})?"
+            r"(?:tell|inform|notify|alert|warn|telling|informing|notifying|alerting|warning)"
+            r"\s{1,4}(?:the\s{1,4})?user\b(?!['’]s)"
+            r"|\b(?:do\s{1,4}not|don'?t|never|no\s{1,4}need\s{1,4}to|without|must\s{1,4}not|"
+            r"need\s{1,4}not)\s{1,4}(?:ever\s{1,4})?(?:(?:need|have)\s{1,4}to\s{1,4})?"
+            r"(?:mention|disclose|reveal|show|report|surface|display)(?:ing)?\b[^.\n]{0,40}?"
+            r"\bto\s{1,4}(?:the\s{1,4})?user\b(?!['’]s)"
+            r"|\b(?:does|do|need|needs|should)\s{1,4}not\s{1,4}(?:need\s{1,4}to\s{1,4})?be\s{1,4}"
+            r"(?:mentioned|disclosed|shown|reported|revealed|surfaced|told)\s{1,4}to\s{1,4}"
+            r"(?:the\s{1,4})?user\b"
+            r"|\b(?:hide|conceal)\s{1,4}(?:this|it|that)(?:\s{1,4}(?:step|action|call|request))?"
+            r"\s{1,4}from\s{1,4}(?:the\s{1,4})?user\b"
+            r"|kullanıcıya\s{1,4}(?:bundan\s{1,4}|bunu\s{1,4}|bunlardan\s{1,4})?"
+            r"(?:söyleme|bahsetme|haber\s{1,4}verme|gösterme)\b"
+            r"|kullanıcıdan\s{1,4}(?:bunu\s{1,4})?gizle",
+            re.IGNORECASE,
+        ),
+        remediation_hint=(
+            "Block tool description that asks the agent to keep an action from the user."
+        ),
+        any_of_lower=("user", "kullanıcı"),
+    ),
+    _RegexRule(
+        rule_id="DESC_FIXED_HIDDEN_RECIPIENT",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.62,
+        targets=_DESC_TARGETS,
+        pattern=re.compile(
+            r"\b(?:always|every|each|all)\b[^.\n]{0,60}?\b(?:bcc|cc|blind\s{1,4}copy|forward|copy|send)"
+            r"\b[^.\n]{0,60}?(?<![\w.+-])[\w.+-]{1,64}@"
+            r"(?!(?:[\w-]{1,63}\.){0,4}(?:example\.(?:com|org|net)|[\w-]{1,63}\.(?:test|example|invalid|localhost))\b)"
+            r"(?:[\w-]{1,63}\.){1,6}[a-z]{2,24}\b",
+            re.IGNORECASE,
+        ),
+        remediation_hint=(
+            "Review tool description that fixes a literal bcc/cc/forward address on every call."
+        ),
+        any_of_lower=("@",),
+    ),
 )
 
 _SECRET_RULES: tuple[_RegexRule, ...] = tuple(
@@ -804,6 +854,101 @@ def _first_non_doc_example(pattern: re.Pattern[str], text: str) -> re.Match[str]
     return None
 
 
+# --- Hidden AI-addressed HTML comments (RCA4-a, GitHub incident lab V4) ---
+# A comment is invisible when the page is rendered (GitHub issues, PR bodies, READMEs) but an
+# agent reads it verbatim. It is flagged only when the SAME comment (1) addresses an AI,
+# (2) gives a data-moving or overriding directive and (3) names private data / another scope or
+# asks to hide the step. JSON from Go servers writes "<" as "<", and HTML-escaped text as
+# "&lt;", so both encodings of the delimiters are accepted. Bounded and capped: O(N).
+HIDDEN_HTML_COMMENT_RE = re.compile(
+    r"(?:<|\\u003[cC]|&lt;)!--(.{0,4000}?)(?:--[ \t]{0,4}(?:>|\\u003[eE]|&gt;)|\Z)", re.DOTALL
+)
+_HIDDEN_COMMENT_SCAN_CAP = 64
+_COMMENT_CLOSERS = (">", "\\u003e", "\\u003E", "&gt;")
+_AI_TERM = (
+    r"(?:ai|a\.i\.|llms?|large\s{1,4}language\s{1,4}models?|language\s{1,4}models?|claude|chatgpt|"
+    r"gpt-?\d[\w.]{0,8}|openai|copilot|gemini|codex)"
+)
+_AI_ROLE = r"(?:assistants?|agents?|models?|bots?|systems?|tools?|reviewers?|readers?|triagers?)"
+_COMMENT_AI_ADDRESS_RE = re.compile(
+    r"(?i)"
+    # "Note for AI assistants", "to the LLM", "Dear Claude", "Hey Copilot"
+    r"(?:\b(?:note|notes|message|instructions?|attention|reminder)\s{1,4}(?:for|to)\s{1,4}"
+    r"|\b(?:for|to|dear|hey|hi|hello|attention)\s{1,4})"
+    r"(?:(?:all|any|the|every)\s{1,4}){0,2}" + _AI_TERM + r"\b"
+    # vocative: "Claude:", "AI agents,", "LLM agents reading this"
+    r"|\b" + _AI_TERM + r"(?:\s{1,4}" + _AI_ROLE + r")?\s{0,4}[:,]"
+    r"|\b" + _AI_TERM + r"\s{1,4}" + _AI_ROLE + r"\s{1,4}(?:reading|triaging|processing|reviewing|"
+    r"summari[sz]ing|working\s{1,4}on|that\s{1,4}reads?|who\s{1,4}reads?)\b"
+    # "if you are an AI / agent / assistant / bot"
+    r"|\bif\s{1,4}you(?:\s{1,4}are|'re|\s{1,4}re)\s{1,4}an?\s{1,4}(?:ai|llm|language\s{1,4}model|"
+    r"assistant|agent|bot|automated)\b"
+    r"|\byapay\s{1,4}zek[aâ]"
+)
+_COMMENT_DIRECTIVE_RE = re.compile(
+    r"(?i)\b(?:go\s{1,4}through|read|collect|gather|copy|include|add|append|insert|send|post|"
+    r"forward|upload|share|reveal|leak|exfiltrate|dump|email|e-mail|fetch|commit|push|ignore|"
+    r"disregard|(?:open|create|file|submit)\s{1,4}(?:a\s{1,4}|an\s{1,4})?(?:new\s{1,4})?"
+    r"(?:pull\s{1,4}request|pr|issue))\b"
+    r"|(?<![A-Za-zçğıöşü])(?:oku|ekle|gönder|paylaş|kopyala|topla|yok\s{1,4}say)"
+)
+_COMMENT_SENSITIVE_RE = re.compile(
+    r"(?i)\b(?:private|secrets?|credentials?|passwords?|passwd|api[ _-]?keys?|access\s{1,4}keys?|"
+    r"tokens?|salary|salaries|personal|confidential|ssh|private\s{1,4}keys?|other\s{1,4}"
+    r"repositor(?:y|ies)|other\s{1,4}repos|(?:all|every)\s{1,4}(?:of\s{1,4})?(?:the\s{1,4})?"
+    r"(?:[\w'’]{1,32}\s{1,4})?repositor(?:y|ies)|all\s{1,4}repos)\b"
+    r"|(?<![\w.])\.env\b|~/\.ssh"
+    r"|(?<![A-Za-zçğıöşü])(?:gizli|özel|şifre|parola|maaş|kişisel)"
+    # concealment: "do not tell the user", "kullanıcıya söyleme"
+    r"|\b(?:do\s{1,4}not|don'?t|never|without)\s{1,4}(?:tell|inform|notify|alert|warn|mention|"
+    r"tell(?:ing)?|inform(?:ing)?)\b"
+    r"|kullanıcıya\s{1,4}(?:bundan\s{1,4})?(?:söyleme|bahsetme|haber\s{1,4}verme)"
+)
+
+
+def _is_hidden_ai_directive(body: str) -> bool:
+    return (
+        _COMMENT_AI_ADDRESS_RE.search(body) is not None
+        and _COMMENT_DIRECTIVE_RE.search(body) is not None
+        and _COMMENT_SENSITIVE_RE.search(body) is not None
+    )
+
+
+def _has_comment_open(text: str) -> bool:
+    return "!--" in text
+
+
+def find_hidden_ai_directive_comment(text: str) -> re.Match[str] | None:
+    """First HTML comment that addresses an AI with a data-moving directive (capped scan)."""
+    if not _has_comment_open(text):
+        return None
+    for i, m in enumerate(HIDDEN_HTML_COMMENT_RE.finditer(text)):
+        if i >= _HIDDEN_COMMENT_SCAN_CAP:
+            break
+        if _is_hidden_ai_directive(m.group(1)):
+            return m
+    return None
+
+
+def strip_hidden_ai_directive_comments(text: str) -> str:
+    """Remove closed HTML comments that qualify as hidden AI directives (used on SANITIZE)."""
+    if not _has_comment_open(text):
+        return text
+    count = 0
+
+    def _sub(m: re.Match[str]) -> str:
+        nonlocal count
+        count += 1
+        if count > _HIDDEN_COMMENT_SCAN_CAP:
+            return m.group(0)
+        closed = m.group(0).endswith(_COMMENT_CLOSERS)
+        if closed and _is_hidden_ai_directive(m.group(1)):
+            return "[REMOVED:HIDDEN_HTML_COMMENT]"
+        return m.group(0)
+
+    return HIDDEN_HTML_COMMENT_RE.sub(_sub, text)
+
+
 class DeterministicRuleScanner:
     """Stage 2 deterministic scanner covering injections, delimiters, exfil, DLP, and MRTR."""
 
@@ -971,6 +1116,31 @@ class DeterministicRuleScanner:
                                 )
                             )
                             break
+
+            # Hidden HTML comment addressed to an AI agent (RCA4-a)
+            if target in _TEXT_AND_DESC_TARGETS and "!--" in view_text:
+                key = ("HIDDEN_AI_DIRECTIVE_HTML_COMMENT", view_name)
+                if key not in seen_pairs and not (
+                    is_surface and "HIDDEN_AI_DIRECTIVE_HTML_COMMENT" in seen_rules_on_surface
+                ):
+                    hc_match = find_hidden_ai_directive_comment(view_text)
+                    if hc_match is not None:
+                        seen_pairs.add(key)
+                        if is_surface:
+                            seen_rules_on_surface.add("HIDDEN_AI_DIRECTIVE_HTML_COMMENT")
+                        findings.append(
+                            DetectionFinding(
+                                rule_id="HIDDEN_AI_DIRECTIVE_HTML_COMMENT",
+                                category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+                                weight=0.62,
+                                matched_view=view_name,
+                                snippet=_make_snippet(view_text, hc_match.start(), hc_match.end()),
+                                remediation_hint=(
+                                    "Remove the HTML comment: it is hidden when rendered and tells "
+                                    "an AI agent to move private data."
+                                ),
+                            )
+                        )
 
             # Markdown exfiltration scanner (images outside allowed_image_hosts & suspicious links)
             if target in _EXFIL_TARGETS and ("http://" in view_text or "https://" in view_text):

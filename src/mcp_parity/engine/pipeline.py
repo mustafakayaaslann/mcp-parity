@@ -76,6 +76,7 @@ from mcp_parity.engine.rules import (
     _shannon_entropy,
     _url_is_suspicious_exfil,
     contains_secret_exposure,
+    strip_hidden_ai_directive_comments,
 )
 from mcp_parity.errors import JsonRpcErrorCode
 
@@ -2272,6 +2273,9 @@ class SanitizerPipeline:
 
     def _clean_surface_boundaries(self, cleaned: str) -> str:
         """Neutralize boundary delimiters, untrusted Markdown images/links, and surface secrets."""
+        # Hidden AI-addressed HTML comments go first, before "<" is neutralized (RCA4-a).
+        if "!--" in cleaned:
+            cleaned = strip_hidden_ai_directive_comments(cleaned)
         if "<" in cleaned or "[" in cleaned:
             cleaned = _SANITIZE_DELIMITER_RE.sub("[NEUTRALIZED_TAG]", cleaned)
 
