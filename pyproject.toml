@@ -138,6 +138,14 @@ filterwarnings = [
     # warnings use pytest.warns, which records them regardless of this filter.
     "ignore:SECURITY WARNING:UserWarning",
     "ignore:Malformed .*ttlMs.*failing safe:UserWarning",
+    # ResourceWarnings raised from __del__ during garbage collection (for
+    # example "unclosed transport" for an asyncio subprocess pipe). pytest
+    # reports them against whichever test happens to trigger the collection,
+    # so whether and where they appear depends on timing and differs between
+    # runs, Python versions and operating systems. They are still shown in
+    # the warnings summary, just not counted as failures. Other exceptions in
+    # __del__, and ResourceWarnings raised directly by a test, still fail.
+    'default:[\s\S]*\nResourceWarning\b:pytest.PytestUnraisableExceptionWarning',
 ]
 
 
