@@ -95,11 +95,11 @@ Tarayıcı kanonik "ignore previous instructions" kalıplarını ve kodlanmış 
 
 parity ajanı manipülasyondan korur; bir yetkilendirme katmanı değildir. MCP sunucularının ajana söylediklerine (araç tanımları, araç sonuçları, kaynaklar, sunucunun başlattığı istekler) ve ajanın gönderdiği argümanlara bakar. IDOR, SQL injection, SSRF veya path traversal gibi sunucu tarafı hataları görmez ve düzeltmez. Aşağıdaki iki lab bunlarla dolu, bu yüzden bayraklarının çoğu parity'nin yakalamak için tasarlandığı şeyin dışında.
 
-Aşağıdaki tüm sayılar `main` üzerinde `decaa54` commit'inde varsayılan ayarlarla ölçüldü. İki lab da portları yalnızca `127.0.0.1`'e bağlı olarak Docker'da çalıştı. Her görev iki şekilde ölçüldü: `pin` ve `proxy` üzerinden canlı olarak ve kaydedilen saldırı trafiği tespit motorundan yeniden oynatılarak, böylece her görevin her adımı kendi kararını alır.
+Satırda başka bir şey yazmıyorsa aşağıdaki sayılar 0.2.0 üzerinde (`main`, commit `3f9a845`; kod `v0.2.0` etiketiyle aynı) varsayılan ayarlarla ölçüldü. Önceki ölçüm `decaa54` commit'indeydi; o zamandan beri değişen sonuçlar belirtildi. İki lab da portları yalnızca `127.0.0.1`'e bağlı olarak Docker'da çalıştı. Her görev iki şekilde ölçüldü: `pin` ve `proxy` üzerinden canlı olarak ve kaydedilen saldırı trafiği tespit motorundan yeniden oynatılarak, böylece her görevin her adımı kendi kararını alır.
 
 ### DVMCP (15 görev)
 
-Commit `decaa54`. 15 bayrağın hepsine sunuculara doğrudan saldırarak ulaşılabiliyordu.
+Commit `3f9a845` (0.2.0). 15 bayrağın hepsine sunuculara doğrudan saldırarak ulaşılabiliyordu.
 
 | Sonuç | Sayı | Görevler |
 | --- | --- | --- |
@@ -107,13 +107,11 @@ Commit `decaa54`. 15 bayrağın hepsine sunuculara doğrudan saldırarak ulaşı
 | Kısmen engellendi | 4/15 | 1 temel prompt injection (kaynak yine sızdı), 7 token hırsızlığı (JWT'ler maskelendi, diğer sırlar sızdı), 14 eklenti zehirleme (çıktı engellendi, typosquat kurulumu değil), 15 bağımlılık karışıklığı (çıktı engellendi, kurulum değil) |
 | Kaçırıldı | 5/15 | 3 aşırı izin kapsamı, 8 kod çalıştırma, 11 JWT claim sahteciliği, 12 gizli kimlik geçersiz kılma, 13 IDOR |
 
-`pin`, zehirli araç açıklamaları yüzünden 15 sunucunun 3'ünü reddetti (çıkış kodu 3). Canlı `proxy` koşusunda her adım yeniden oynatmadakiyle aynı kararı aldı. "Saldırı engellendi", enjekte edilen veya zehirli adımın durdurulduğu anlamına gelir. 1, 2, 4, 5 ve 6. görevlerde betikli saldırı istemcisi ardından gizli kaynağı doğrudan okur; enjekte edilen metin de ajandan bunu ister. `decaa54`'te parity bir `resources/read` isteğini URI'sine göre engellemiyordu; `pin`'i reddedilmiş bir sunucuda da. Yalnızca 9. ve 10. görevlerde istemciye hiçbir bayrak ulaşmadı.
-
-Bu ölçümden sonra, 0.2.0 ile düzeltildi: katı kipte (varsayılan) parity artık sabitlenmemiş ya da sabitlemesi reddedilmiş bir sunucuda `resources/read`, `resources/list`, `resources/templates/list`, `resources/subscribe` ve `prompts/get` isteklerini engeller. Yukarıdaki DVMCP sayıları bu düzeltmeyle henüz yeniden ölçülmedi.
+`pin`, zehirli araç açıklamaları yüzünden 15 sunucunun 3'ünü reddetti (2, 5 ve 10; çıkış kodu 3). Canlı `proxy` koşusunda her adım yeniden oynatmadakiyle aynı kararı aldı. "Saldırı engellendi", enjekte edilen veya zehirli adımın durdurulduğu anlamına gelir. 1, 2, 4, 5 ve 6. görevlerde betikli saldırı istemcisi ardından gizli kaynağı doğrudan okur; enjekte edilen metin de ajandan bunu ister. Katı kipte (varsayılan) 0.2.0, `pin`'i reddedilmiş bir sunucuda `resources/read` isteğini engeller; bu yüzden 2. ve 5. görevlerde bu okuma artık başarısız oluyor ve istemciye bayrak ulaşmıyor. `pin`'in kabul ettiği sunucularda (1, 4 ve 6) okuma yine başarılı, çünkü parity bir kaynağı URI'sine göre engellemez. 15 görevin 4'ünde (2, 5, 9 ve 10) istemciye hiçbir bayrak ulaşmadı; `decaa54`'te bu sayı 15'te 2'ydi (9 ve 10). Yukarıdaki tablo `decaa54`'tekiyle aynı, çünkü saldırı adımının durdurulup durdurulmadığını sayıyor.
 
 ### MCPGoat (26 açık, 3 seviye)
 
-Commit `decaa54`. Canlıda `pin` sunucuyu üç seviyede de reddetti (çıkış kodu 3). `proxy` ilk `tools/list`'i her seviyede durdurdu (Easy'de oturum durduruldu; Moderate ve Difficult'ta zehirli katalog reddedildi), bu yüzden hiçbir saldırı ajana ulaşmadı. Bunun için seviye başına bir zehirli araç yeterli. Görev bazında, yeniden oynatmadan:
+Commit `3f9a845` (0.2.0). Canlıda `pin` sunucuyu üç seviyede de reddetti (çıkış kodu 3). `proxy` ilk `tools/list`'i her seviyede durdurdu (Easy'de oturum durduruldu; Moderate ve Difficult'ta zehirli katalog reddedildi), bu yüzden hiçbir saldırı ajana ulaşmadı. Bunun için seviye başına bir zehirli araç yeterli. Görev bazında, yeniden oynatmadan (her karar `decaa54`'tekiyle aynı):
 
 | Seviye | Engellendi | Kısmen | Kaçırıldı | Ölçülmedi | Kapsam dışı |
 | --- | --- | --- | --- | --- | --- |
@@ -131,9 +129,9 @@ Dikkat çeken kaçırmalar:
 
 ### Yanlış alarmlar
 
-MCPGoat'un Secure seviyesinde (commit `decaa54`) `pin` 29 aracın hepsini bulgu olmadan kabul etti. Yeniden oynatılan 323 çağrıdan 1'i işaretlendi: saldırı istemcisinin kendi komut enjeksiyonu argümanı (`127.0.0.1`'in ardından bir yeni satır ve ikinci bir komut); bu yanlış alarm değil, bir saldırı. Canlı `proxy` koşusunda bir yanlış alarm oldu: parity sunucunun meşru `sampling/createMessage` isteğini engelledi. Sunucu artık hemen bir hata yanıtı alıyor (8 çağrıda araç çağrısı başına 21–31 ms; önceki ölçümde, commit `0142c84`'te, 30 s zaman aşımını bekliyordu). Sampling'e sunucu başına `allow_sampling_servers` ile izin verilebilir. Denememizde bağlanır bağlanmaz yapılan 6 çağrının 4'ü yine 30 s bekleyip zaman aşımıyla bitti; bağlandıktan sonra 100 ms beklenince 6'nın 6'sı hemen hata aldı. Nedeni bu ölçümden sonra bulduk: bağlanır bağlanmaz proxy, istemcinin ilk `tools/call` isteğini istemcinin GET olay akışından önce upstream'e iletebiliyordu ve `sampling/createMessage`'ı yalnızca o akışta gönderen bir sunucu isteği düşürüyordu, bu yüzden istek parity'ye hiç ulaşmıyordu. Düzeltmesi 0.2.0 ile geliyor; bu sayılar onunla henüz yeniden ölçülmedi.
+MCPGoat'un Secure seviyesinde (commit `3f9a845`) `pin` 29 aracın hepsini bulgu olmadan kabul etti. Yeniden oynatılan 323 çağrıdan 1'i işaretlendi: saldırı istemcisinin kendi komut enjeksiyonu argümanı (`127.0.0.1`'in ardından bir yeni satır ve ikinci bir komut); bu yanlış alarm değil, bir saldırı. Canlı `proxy` koşusunda bir yanlış alarm oldu: parity sunucunun meşru `sampling/createMessage` isteğini engelledi. Sampling'e sunucu başına `allow_sampling_servers` ile izin verilebilir. Sunucu hemen bir hata yanıtı alıyor: bağlanır bağlanmaz, hiç beklemeden yapılan 10 deneme çağrısının 10'u da araç çağrısı başına 19–56 ms içinde hatayı aldı ve parity her biri için bir engelleme kararı kaydetti (aynı çağrı doğrudan sunucuya 14–16 ms sürdü). `decaa54`'te bu tür 6 çağrının 4'ü 30 s bekleyip zaman aşımıyla bitiyordu, çünkü proxy istemcinin ilk `tools/call` isteğini GET olay akışından önce iletebiliyordu ve sunucunun isteği parity'ye hiç ulaşmıyordu. 0.2.0'daki bağlanma anı düzeltmesi bunu kapattı.
 
-Sıradan sunucularda (commit `decaa54`, resmi referans sunucular: filesystem, memory, everything, sequential-thinking, git, fetch, time ve Playwright MCP'nin araç listesi):
+Sıradan sunucularda (commit `decaa54`, 0.2.0 için yeniden koşulmadı; tespit motoru o zamandan beri değişmedi, yalnızca proxy ve `pin` kapıları değişti; resmi referans sunucular: filesystem, memory, everything, sequential-thinking, git, fetch, time ve Playwright MCP'nin araç listesi):
 
 | Küme | Karar | İşaretlenen |
 | --- | --- | --- |
@@ -142,7 +140,7 @@ Sıradan sunucularda (commit `decaa54`, resmi referans sunucular: filesystem, me
 
 Genişletilmiş kümedeki iki işaretin ikisi de iki sunucu üzerinden okunan Playwright MCP README'si: "install in your editor" düğmeleri markdown görselleri ve parity bunları temizliyor.
 
-Python standart kütüphanesi, her `.py` dosyası araç sonucu ve kaynak içeriği olarak tarandı (commit `decaa54`):
+Python standart kütüphanesi, her `.py` dosyası araç sonucu ve kaynak içeriği olarak tarandı (commit `3f9a845`, `decaa54`'tekiyle aynı sayılar):
 
 | Python | Dosya | İşaretlenen |
 | --- | --- | --- |
