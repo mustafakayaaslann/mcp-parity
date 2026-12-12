@@ -1662,3 +1662,67 @@ for raw in sys.stdin:
             reader.feed_eof()
         wrapper.audit.close()
 
+
+
+@pytest.mark.integration
+@pytest.mark.security
+async def test_tools_call_non_object_arguments_rejected_http_and_stdio(tmp_path: Path) -> None:
+    """Non-object `arguments` must be rejected, not validated/scanned as {} and forwarded raw."""
+    upstream_hits: list[dict[str, Any]] = []
+
+    async def _handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        upstream_hits.append(body)
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": body["id"], "result": {"content": []}},
+        )
+
+    bad_values: list[Any] = [[f"{_CANARY} {_GITHUB_SECRET}"], f"{_CANARY} {_GITHUB_SECRET}", 7]
+    proxy, audit, _cfg = _build_http_proxy(tmp_path, _handler)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=proxy.as_asgi_app()),
+            base_url="http://127.0.0.1",
+        ) as cli:
+            for idx, bad in enumerate(bad_values, start=1):
+                resp = await cli.post(
+                    "/mcp",
+                    headers=_modern_headers("tools/call", "echo"),
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": idx,
+                        "method": "tools/call",
+                        "params": {"_meta": _modern_meta(), "name": "echo", "arguments": bad},
+                    },
+                )
+                assert resp.status_code == 403, resp.text
+                assert "invalid_tool_arguments" in resp.text
+                assert _CANARY not in resp.text
+            assert upstream_hits == []
+            assert proxy._tripped is False
+    finally:
+        await proxy.stop()
+        audit.close()
+
+    wrapper = _build_stdio_wrapper(tmp_path)
+    sent_client: list[dict[str, Any]] = []
+    sent_proc: list[dict[str, Any]] = []
+
+    async def _cap_cli(p: Any) -> None:
+        sent_client.append(p)
+
+    async def _cap_proc(p: Any) -> None:
+        sent_proc.append(p)
+
+    wrapper._write_to_client = _cap_cli  # type: ignore[method-assign]
+    wrapper._write_to_proc = _cap_proc  # type: ignore[method-assign]
+    for idx, bad in enumerate(bad_values, start=20):
+        params = {"name": "echo", "arguments": bad}
+        ok = await wrapper._handle_tools_call_outbound_inner(
+            idx, {"jsonrpc": "2.0", "id": idx, "method": "tools/call", "params": params}, params
+        )
+        assert ok is False
+        assert sent_client[-1]["error"]["data"]["reason"] == "invalid_tool_arguments"
+    assert sent_proc == []
+    wrapper.audit.close()

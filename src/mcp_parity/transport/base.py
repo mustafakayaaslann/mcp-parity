@@ -712,12 +712,16 @@ def _kill_proc_sync(proc: asyncio.subprocess.Process) -> None:
 
 
 async def _reap_killed_proc_async(proc: asyncio.subprocess.Process) -> None:
-    with contextlib.suppress(Exception):
-        await asyncio.wait_for(proc.wait(), timeout=1.0)
-    transport = getattr(proc, "_transport", None)
-    if transport is not None:
+    try:
         with contextlib.suppress(Exception):
-            transport.close()
+            await asyncio.wait_for(proc.wait(), timeout=1.0)
+    finally:
+        # Also on cancellation (for example when the event loop shuts down
+        # while the killed worker has not been reaped yet).
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            with contextlib.suppress(Exception):
+                transport.close()
 
 
 if sys.platform == "win32":
@@ -927,7 +931,13 @@ class _ScanWorkerPool:
             _kill_posix_pgid_sync(proc, signal.SIGKILL)
         with contextlib.suppress(RuntimeError):
             reap_task = asyncio.create_task(_reap_killed_proc_async(proc))
-            reap_task.add_done_callback(lambda _t, p=proc: self._reaping.discard(p))
+            reap_task.add_done_callback(lambda t, p=proc: self._on_reap_done(t, p))
+
+    def _on_reap_done(self, task: asyncio.Task[None], proc: asyncio.subprocess.Process) -> None:
+        # A cancelled reap (event loop shutting down) leaves the worker in
+        # _reaping, so close_sync() still force-closes its process and pipes.
+        if not task.cancelled():
+            self._reaping.discard(proc)
 
     async def _spawn_worker(self) -> asyncio.subprocess.Process:
         spawn_kwargs: dict[str, Any] = {
@@ -3301,6 +3311,33 @@ async def _verify_or_pin_catalog_lock(
                 result,
                 **extra_kw,
             )
+        elif method == "initialize":
+            init_fn = getattr(schema_lock, "verify_or_pin_initialize", None)
+            if not callable(init_fn):
+                return None
+            extra_kw = _filter_callable_kw(init_fn, raw_extra)
+            report = await asyncio.to_thread(
+                init_fn,
+                server_id,
+                endpoint_or_cmd,
+                result,
+                **extra_kw,
+            )
+            if report.verified and report.newly_pinned:
+                init_audit = await emit_audit_event(
+                    audit,
+                    server_id=server_id,
+                    transport=transport,
+                    event_type="SCHEMA_PIN",
+                    action="AUDIT",
+                    rule_id="INITIALIZE_PIN_ADDED",
+                    details={
+                        "method": method,
+                        "reason": "initialize_pin_recorded_on_first_sight",
+                    },
+                )
+                if is_audit_degraded_result(init_audit, audit):
+                    return make_audit_degraded_error()
         elif method == "server/discover":
             extra_kw = _filter_callable_kw(schema_lock.verify_or_pin_discover, raw_extra)
             report = await asyncio.to_thread(
@@ -3452,16 +3489,24 @@ async def _verify_or_pin_catalog_lock(
                     "config_option": "allow_mixed_script_tool_names",
                 },
             )
-        return SchemaDriftError(
-            f"SchemaDriftDetected: Cryptographic schema mismatch in {method} for '{server_id}'",
-            data={
-                "action": ShieldErrorAction.KILL_CONNECTION.value,
-                "reason": ShieldErrorReason.SCHEMA_DRIFT_DETECTED.value,
-                "server_id": server_id,
-                "changedFields": changed,
-                "ttlExpired": report.ttl_expired,
-            },
-        )
+        drift_msg = f"SchemaDriftDetected: Cryptographic schema mismatch in {method} for '{server_id}'"
+        drift_data: dict[str, Any] = {
+            "action": ShieldErrorAction.KILL_CONNECTION.value,
+            "reason": ShieldErrorReason.SCHEMA_DRIFT_DETECTED.value,
+            "server_id": server_id,
+            "changedFields": changed,
+            "ttlExpired": report.ttl_expired,
+        }
+        if method == "initialize":
+            store_path = getattr(getattr(schema_lock, "_store", None), "path", None)
+            if store_path is not None:
+                hint = format_pin_command_hint(server_id, endpoint_or_cmd, store_path)
+                drift_data["pin_command"] = hint
+                drift_msg = (
+                    f"{drift_msg}: server instructions, capabilities or serverInfo changed. "
+                    f"Review the change; if expected, re-pin explicitly: {hint}"
+                )
+        return SchemaDriftError(drift_msg, data=drift_data)
 
     return None
 
@@ -3522,6 +3567,9 @@ def _relocate_initial_legacy_era_pin_sync(
             return doc
 
         era.ttl_ms = entry.ttl_ms
+        if entry.discover_sha256 is None and entry.initialize_sha256 is not None:
+            era.initialize_sha256 = entry.initialize_sha256
+            entry.initialize_sha256 = None
         era.aggregate_sha256 = compute_server_aggregate_sha256(
             discover_sha256=era.discover_sha256,
             tools=era.tools,
@@ -3531,6 +3579,7 @@ def _relocate_initial_legacy_era_pin_sync(
             resources_pinned=era.resources_pinned,
             prompts_pinned=era.prompts_pinned,
             optional_tools=era.optional_tools,
+            initialize_sha256=era.initialize_sha256,
         )
         entry.protocol_variants[LEGACY_PROTOCOL_VERSION] = era
         entry.aggregate_sha256 = compute_server_aggregate_sha256(
@@ -3543,6 +3592,7 @@ def _relocate_initial_legacy_era_pin_sync(
             prompts_pinned=entry.prompts_pinned,
             protocol_variants=entry.protocol_variants,
             optional_tools=dict(getattr(entry, "optional_tools", {}) or {}) or None,
+            initialize_sha256=entry.initialize_sha256,
         )
         return doc
 
@@ -3806,21 +3856,45 @@ async def _verify_schema_catalog_response_impl(
             return None, pol_err
 
     if method == "initialize":
-        if method in _CATALOG_METHODS:
-            return await _scan_catalog_payload(
-                method=method,
-                server_id=server_id,
-                target_name=target_name,
-                transport=transport,
-                result=result,
-                stage="initialize",
-                config=config,
-                pipeline=pipeline,
-                telemetry=telemetry,
-                audit=audit,
-                on_kill=on_kill,
-            )
-        return result, None
+        init_scanned, init_scan_err = await _scan_catalog_payload(
+            method=method,
+            server_id=server_id,
+            target_name=target_name,
+            transport=transport,
+            result=result,
+            stage="initialize",
+            config=config,
+            pipeline=pipeline,
+            telemetry=telemetry,
+            audit=audit,
+            on_kill=on_kill,
+        )
+        if init_scan_err is not None or init_scanned is None:
+            return init_scanned, init_scan_err
+        if is_halted is not None and is_halted():
+            return None, None
+        # 2025-era servers deliver `instructions` (often placed in the model's system prompt),
+        # capabilities and serverInfo only here, so the handshake result is pinned like a catalog.
+        init_lock_err = await _verify_or_pin_catalog_lock(
+            method=method,
+            server_id=server_id,
+            endpoint_or_cmd=endpoint_or_cmd,
+            result=result,
+            target_name=target_name,
+            transport=transport,
+            config=config,
+            schema_lock=schema_lock,
+            telemetry=telemetry,
+            audit=audit,
+            on_kill=on_kill,
+            protocol_version=eff_proto,
+            principal_key=principal_key,
+            session_id=session_id,
+            trusted_scope_key=trusted_scope_key,
+        )
+        if init_lock_err is not None:
+            return None, init_lock_err
+        return init_scanned, None
 
     # When already_pinned is True:
     # - verify_or_pin_* never overwrites the lockfile; running it first detects cryptographic

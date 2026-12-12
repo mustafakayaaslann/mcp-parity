@@ -21,7 +21,15 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    model_serializer,
+)
 
 from mcp_parity.config import MissingLockfilePolicy, PinMode
 from mcp_parity.errors import SchemaDriftError
@@ -122,6 +130,14 @@ class _FreezableLockModel(BaseModel):
         return super().__delattr__(name)
 
 
+def _drop_unset_initialize_pin(data: Any) -> Any:
+    # Lockfiles written before initialize pinning existed carry no such key. Omitting it while it
+    # is unset keeps their canonical JSON, HMAC and aggregate digests byte-for-byte unchanged.
+    if isinstance(data, dict) and data.get("initialize_sha256") is None:
+        data.pop("initialize_sha256", None)
+    return data
+
+
 def _mark_model_frozen(model: _FreezableLockModel) -> Any:
     object.__setattr__(model, "_read_only_frozen", True)
     return model
@@ -143,6 +159,7 @@ def _freeze_era_pin(var_pin: ProtocolEraPin) -> ProtocolEraPin:
     frozen = ProtocolEraPin.model_construct(
         _fields_set=set(var_pin.model_fields_set),
         discover_sha256=var_pin.discover_sha256,
+        initialize_sha256=var_pin.initialize_sha256,
         aggregate_sha256=var_pin.aggregate_sha256,
         ttl_ms=var_pin.ttl_ms,
         tools_pinned=var_pin.tools_pinned,
@@ -163,6 +180,7 @@ def _freeze_server_entry(entry: PinnedServerEntry) -> PinnedServerEntry:
         _fields_set=set(entry.model_fields_set),
         endpoint_or_cmd=entry.endpoint_or_cmd,
         discover_sha256=entry.discover_sha256,
+        initialize_sha256=entry.initialize_sha256,
         aggregate_sha256=entry.aggregate_sha256,
         ttl_ms=entry.ttl_ms,
         tools_pinned=entry.tools_pinned,
@@ -209,6 +227,7 @@ def _thaw_era_pin(var_pin: ProtocolEraPin) -> ProtocolEraPin:
     return ProtocolEraPin.model_construct(
         _fields_set=set(var_pin.model_fields_set),
         discover_sha256=var_pin.discover_sha256,
+        initialize_sha256=var_pin.initialize_sha256,
         aggregate_sha256=var_pin.aggregate_sha256,
         ttl_ms=var_pin.ttl_ms,
         tools_pinned=var_pin.tools_pinned,
@@ -228,6 +247,7 @@ def _thaw_server_entry(entry: PinnedServerEntry) -> PinnedServerEntry:
         _fields_set=set(entry.model_fields_set),
         endpoint_or_cmd=entry.endpoint_or_cmd,
         discover_sha256=entry.discover_sha256,
+        initialize_sha256=entry.initialize_sha256,
         aggregate_sha256=entry.aggregate_sha256,
         ttl_ms=entry.ttl_ms,
         tools_pinned=entry.tools_pinned,
@@ -271,6 +291,7 @@ class ProtocolEraPin(_FreezableLockModel):
     model_config = ConfigDict(extra="forbid")
 
     discover_sha256: str | None = None
+    initialize_sha256: str | None = None
     aggregate_sha256: str
     ttl_ms: int | None = None
     tools_pinned: bool = False
@@ -281,6 +302,10 @@ class ProtocolEraPin(_FreezableLockModel):
     resources: dict[str, str] = Field(default_factory=dict)
     prompts: dict[str, str] = Field(default_factory=dict)
 
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> Any:
+        return _drop_unset_initialize_pin(handler(self))
+
 
 class PinnedServerEntry(_FreezableLockModel):
     """Pinned cryptographic state for a single MCP server."""
@@ -289,6 +314,7 @@ class PinnedServerEntry(_FreezableLockModel):
 
     endpoint_or_cmd: str
     discover_sha256: str | None = None
+    initialize_sha256: str | None = None
     aggregate_sha256: str
     ttl_ms: int | None = None
     tools_pinned: bool = False
@@ -298,6 +324,10 @@ class PinnedServerEntry(_FreezableLockModel):
     resources: dict[str, str] = Field(default_factory=dict)
     prompts: dict[str, str] = Field(default_factory=dict)
     protocol_variants: dict[str, ProtocolEraPin] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> Any:
+        return _drop_unset_initialize_pin(handler(self))
 
 
 class LockfileDocument(_FreezableLockModel):
@@ -345,6 +375,7 @@ def compute_server_aggregate_sha256(
     prompts_pinned: bool | None = None,
     protocol_variants: Mapping[str, ProtocolEraPin] | None = None,
     optional_tools: Mapping[str, PinnedToolDigest] | None = None,
+    initialize_sha256: str | None = None,
 ) -> str:
     """Compute a deterministic aggregate SHA-256 across all pinned primitives of a server."""
     eff_tools = bool(tools) if tools_pinned is None else bool(tools_pinned)
@@ -367,6 +398,8 @@ def compute_server_aggregate_sha256(
         payload["protocol_variants"] = {
             str(ver): pv.aggregate_sha256 for ver, pv in sorted(protocol_variants.items())
         }
+    if initialize_sha256 is not None:
+        payload["initialize_sha256"] = initialize_sha256
     return sha256_jcs(payload)
 
 
@@ -1693,6 +1726,7 @@ class SchemaLockStore:
                     resources_pinned=var_pin.resources_pinned,
                     prompts_pinned=var_pin.prompts_pinned,
                     optional_tools=opt_map,
+                    initialize_sha256=var_pin.initialize_sha256,
                 )
                 if not safe_compare_digest(expected_var_agg, var_pin.aggregate_sha256):
                     raise SchemaDriftError(
@@ -1715,6 +1749,7 @@ class SchemaLockStore:
                 resources_pinned=entry.resources_pinned,
                 prompts_pinned=entry.prompts_pinned,
                 protocol_variants=entry.protocol_variants,
+                initialize_sha256=entry.initialize_sha256,
             )
             if not safe_compare_digest(expected_agg, entry.aggregate_sha256):
                 raise SchemaDriftError(

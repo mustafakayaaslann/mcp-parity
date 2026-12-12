@@ -28,6 +28,18 @@ After upgrading, run `mcp-parity verify` against your lockfile once before you p
 
 The full list of changes is in [`CHANGELOG.md`](../CHANGELOG.md).
 
+## 0.2.1 → next release
+
+**Lockfile:** the format version is still `1.0`, and lockfiles written by 0.2.1 are read without changes.
+
+- **The `initialize` pin is filled once.** For servers that use protocol `2025-11-25` or `2025-06-18`, the lockfile now also pins the server's `initialize` answer (`instructions`, `capabilities`, `serverInfo` except its `version`). A lockfile from 0.2.1 has no such pin, so the first session after the upgrade records it and writes a `SCHEMA_PIN` audit event with rule `INITIALIZE_PIN_ADDED`. Whatever the server sends in that first session is trusted, as with any first pin. To pin from a server you have just reviewed instead, run `mcp-parity pin --force` for it after upgrading.
+- **A changed `instructions` text now stops the session.** If the server later changes its `instructions`, `capabilities` or `serverInfo.name`, `tofu` and `strict` modes close the session as schema drift and print the `pin --force` command to accept the change; `audit` mode relays the answer and logs `SCHEMA_DRIFT`. A server that only bumps `serverInfo.version` keeps working.
+- **No way back without re-pinning.** Once the pin has been recorded, older versions of mcp-parity cannot read that lockfile (the new field is unknown to them). To go back to 0.2.1, re-run `mcp-parity pin --force` with 0.2.1.
+- **`mcp-parity verify` does not check the `initialize` pin yet.** The check runs in `wrap` and `proxy`.
+- **Calls that break the pinned `inputSchema` are now rejected.** Argument validation now enforces `pattern`, `$ref`, `anyOf` / `oneOf` / `allOf` and the array and object keywords. A client that used to send values its server's own schema forbids gets `-32090`. Fix the client, or re-pin if the server's schema is wrong.
+- **`tools/call` with non-object `arguments` is rejected** with `-32090` (`reason: "invalid_tool_arguments"`). `null` or a missing `arguments` still works.
+- **A symlinked audit log stops startup.** If `mcp-parity-audit.jsonl` (or its `.head` / `.lock` file) is a symbolic link, `wrap` and `proxy` refuse to start with `audit_path_symlink`. Point `audit_log_path` at a regular file.
+
 ## Future versions
 
 When a release changes the lockfile or configuration format, this page will describe the steps before that release is published. Older versions will refuse files written by a newer version with a clear error rather than misreading them.

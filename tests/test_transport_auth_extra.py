@@ -1324,6 +1324,7 @@ class _ScriptedUpstream:
         self.queue: list[tuple[bytes, str]] = []
         self.targets: list[str] = []
         self.bodies: list[bytes] = []
+        self.heads: list[list[str]] = []
         self.port = 0
         self._server: asyncio.AbstractServer | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -1363,6 +1364,7 @@ class _ScriptedUpstream:
                     break
                 lines = head[:-4].decode("latin-1").split("\r\n")
                 self.targets.append(lines[0].split(" ")[1] if " " in lines[0] else "")
+                self.heads.append(lines[1:])
                 clen = 0
                 for ln in lines[1:]:
                     if ln.lower().startswith("content-length:"):
@@ -1645,6 +1647,41 @@ async def test_http_canary_in_headers_sse_and_401_body(tmp_path: Path) -> None:
             r_401 = await client_b.post("/mcp", headers=_hdrs("ping"), json=_rpc(3))
             assert r_401.status_code == 403 and CANARY not in r_401.text
             assert proxy_b._tripped is True
+    finally:
+        await upstream.stop()
+
+
+@pytest.mark.integration
+@pytest.mark.security
+async def test_http_401_encoded_body_is_not_relayed_uninspected(tmp_path: Path) -> None:
+    """A compressed 401 body must not reach the client: the scanner only saw the compressed bytes."""
+    import gzip
+
+    upstream = _ScriptedUpstream()
+    await upstream.start()
+    cfg = ShieldConfig(sanitizer=SanitizerConfig(active_canary_tokens=[CANARY]))
+    body = gzip.compress(f"auth failed {CANARY} {INJ}".encode())
+    try:
+        async with _live_proxy(tmp_path, upstream.url, cfg, name="enc-401") as (proxy, client):
+            upstream.push(
+                _http_raw(
+                    401,
+                    [
+                        ("Content-Type", "text/plain"),
+                        ("Content-Encoding", "gzip"),
+                        ("WWW-Authenticate", 'Bearer realm="x"'),
+                    ],
+                    body,
+                )
+            )
+            r_401 = await client.post("/mcp", headers=_hdrs("ping"), json=_rpc(1))
+            assert r_401.status_code == 401
+            assert r_401.headers.get("www-authenticate") == 'Bearer realm="x"'
+            assert "content-encoding" not in r_401.headers
+            assert r_401.content == b""
+            assert proxy._tripped is False
+            sent = [h.lower() for h in upstream.heads[-1]]
+            assert "accept-encoding: identity" in sent
     finally:
         await upstream.stop()
 
