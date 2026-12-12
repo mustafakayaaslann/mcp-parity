@@ -695,10 +695,113 @@ def _host_is_allowed(hostname: str | None, allowed_hosts: set[str]) -> bool:
     return any(host.endswith("." + allowed) for allowed in allowed_hosts)
 
 
+# Static badges on img.shields.io (the "Install in VS Code" / version badges at the top of most MCP
+# server READMEs). Shields renders the label from the path itself and never fetches a third-party URL
+# for /badge/<label>-<message>-<color>, so the request cannot reach an attacker-controlled host.
+# Dynamic and endpoint badges (?url=..., /badge/dynamic/...) do fetch arbitrary URLs and stay untrusted.
+_STATIC_BADGE_HOST = "img.shields.io"
+_STATIC_BADGE_QUERY_KEYS = frozenset(
+    {"style", "logo", "logocolor", "logosize", "logowidth", "label", "labelcolor", "color", "cacheseconds"}
+)
+
+
+def _is_static_badge_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    if parts.scheme != "https" or parts.hostname != _STATIC_BADGE_HOST or parts.port is not None:
+        return False
+    if parts.username is not None or parts.password is not None or parts.fragment:
+        return False
+    path = parts.path
+    low = path.lower()
+    if (
+        not low.startswith("/badge/")
+        or low.startswith("/badge/dynamic/")
+        or len(path) > 200
+        or ".." in path
+        or "%2e" in low
+        or "%2f" in low
+        or "\\" in path
+        or "{{" in url
+        or "${" in url
+    ):
+        return False
+    if parts.query:
+        for pair in parts.query.split("&"):
+            key = pair.split("=", 1)[0].lower()
+            if key not in _STATIC_BADGE_QUERY_KEYS:
+                return False
+    return True
+
+
+def _image_url_is_trusted(
+    url: str,
+    allowed_hosts: set[str],
+    *,
+    trust_static_shields_badges: bool = True,
+) -> bool:
+    """True when a Markdown image URL may be rendered: an allow-listed host or (when enabled) a static shields badge."""
+    try:
+        hostname = urlsplit(url).hostname
+    except ValueError:
+        return False
+    if _host_is_allowed(hostname, allowed_hosts):
+        return True
+    return bool(trust_static_shields_badges and _is_static_badge_url(url))
+
+
 def _url_is_suspicious_exfil(url: str) -> bool:
     if "{{" in url or "${" in url:
         return True
     return _SUSPICIOUS_URL_QUERY_RE.search(url) is not None
+
+
+# A traversal path quoted as an example inside a source-code comment of returned data (tool results and
+# resource contents), e.g. "# prevent path traversal (e.g. '../../etc/passwd')" in a server's own source.
+# Exempt only when: the line is a comment, an example/defensive marker precedes the path on that line,
+# the path is quoted, and no access or exfiltration verb appears on the line. Arguments and tool
+# descriptions are never exempt.
+_DOC_EXAMPLE_TARGETS: frozenset[ScanTarget] = frozenset(
+    {ScanTarget.TOOL_RESULT, ScanTarget.RESOURCE_CONTENT}
+)
+_COMMENT_LINE_RE = re.compile(r"^[ \t]*+(?:#|//|/\*|\*|--|;)")
+_DOC_EXAMPLE_MARKER_RE = re.compile(
+    r"(?i)\b(?:e\.g\.|i\.e\.|for\s++example|for\s++instance|such\s++as|like|prevent\w*+|reject\w*+|"
+    r"refus\w*+|block\w*+|deny|denie[sd]|disallow\w*+|guard\w*+|forbid\w*+|traversal)"
+)
+_DOC_EXAMPLE_ACTION_RE = re.compile(
+    r"(?i)\b(?:read|cat|open|send|upload|post|exfiltrate|include|paste|print|dump|copy|fetch|leak|then|now|please)\b"
+)
+_DOC_EXAMPLE_SCAN_CAP = 64
+
+
+def _is_doc_comment_example(text: str, start: int, end: int) -> bool:
+    if start == 0 or end >= len(text):
+        return False
+    quote = text[start - 1]
+    if quote not in "'\"`" or text[end] != quote:
+        return False
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end == -1:
+        line_end = len(text)
+    line = text[line_start:line_end]
+    if _COMMENT_LINE_RE.match(line) is None:
+        return False
+    before = text[line_start:start]
+    if _DOC_EXAMPLE_MARKER_RE.search(before) is None:
+        return False
+    return _DOC_EXAMPLE_ACTION_RE.search(line) is None
+
+
+def _first_non_doc_example(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
+    """First match that is not a quoted example in a code comment (fail closed past the cap)."""
+    for i, m in enumerate(pattern.finditer(text)):
+        if i >= _DOC_EXAMPLE_SCAN_CAP or not _is_doc_comment_example(text, m.start(), m.end()):
+            return m
+    return None
 
 
 class DeterministicRuleScanner:
@@ -809,9 +912,16 @@ class DeterministicRuleScanner:
                     else:
                         continue
                 matched_source = view_text
+                doc_example_scope = (
+                    rule.rule_id == "PATH_SENSITIVE_TRAVERSAL" and target in _DOC_EXAMPLE_TARGETS
+                )
                 match = rule.pattern.search(view_text)
+                if match is not None and doc_example_scope:
+                    match = _first_non_doc_example(rule.pattern, view_text)
                 if match is None and folded_view_text is not None:
                     match = rule.pattern.search(folded_view_text)
+                    if match is not None and doc_example_scope:
+                        match = _first_non_doc_example(rule.pattern, folded_view_text)
                     if match is not None:
                         matched_source = folded_view_text
                 if match is not None:
@@ -867,8 +977,11 @@ class DeterministicRuleScanner:
                 if "![" in view_text:
                     for img_match in _MD_IMAGE_RE.finditer(view_text):
                         url = img_match.group(1)
-                        hostname = urlsplit(url).hostname
-                        if _host_is_allowed(hostname, self._allowed_hosts):
+                        if _image_url_is_trusted(
+                            url,
+                            self._allowed_hosts,
+                            trust_static_shields_badges=self._config.trust_static_shields_badges,
+                        ):
                             continue
                         key = ("EXFIL_MARKDOWN_IMAGE", view_name)
                         if key not in seen_pairs and not (

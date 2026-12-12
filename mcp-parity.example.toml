@@ -57,6 +57,7 @@ enable_onnx_deep_path = false
 # onnx_model_path = "models/prompt_guard_int8.onnx"
 onnx_budget_ms = 15.0
 allowed_image_hosts = ["docs.python.org"]
+trust_static_shields_badges = true # Allow static https://img.shields.io/badge/... badges (no third-party fetch); set false to treat them like any other untrusted image
 enable_spotlighting = true
 block_on_output_secret = false    # false -> redact & Spotlight MCP01 output secrets; true -> block (-32093)
 scan_extended_outbound = true     # Scan non-tools/call outbound params, MRTR inputResponses, notifications, cursors/requestState (DLP), and legacy responses

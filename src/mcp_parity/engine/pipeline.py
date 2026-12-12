@@ -73,7 +73,7 @@ from mcp_parity.engine.rules import (
     _MD_REF_URL_RE,
     _SECRET_ASSIGN_ENTROPY_RE,
     _PURE_HEX_RE,
-    _host_is_allowed,
+    _image_url_is_trusted,
     _shannon_entropy,
     _url_is_suspicious_exfil,
     contains_secret_exposure,
@@ -2279,8 +2279,11 @@ class SanitizerPipeline:
         if "http://" in cleaned or "https://" in cleaned:
             if "![" in cleaned:
                 def _img_sub(match: re.Match[str]) -> str:
-                    host = urlsplit(match.group(1)).hostname
-                    if _host_is_allowed(host, self._allowed_hosts):
+                    if _image_url_is_trusted(
+                        match.group(1),
+                        self._allowed_hosts,
+                        trust_static_shields_badges=self._config.trust_static_shields_badges,
+                    ):
                         return match.group(0)
                     return "[REDACTED_EXTERNAL_IMAGE]"
 
@@ -4475,7 +4478,11 @@ class SanitizerPipeline:
                     img_spans = [
                         m.span()
                         for m in _MD_IMAGE_RE.finditer(text_s)
-                        if not _host_is_allowed(urlsplit(m.group(1)).hostname, self._allowed_hosts)
+                        if not _image_url_is_trusted(
+                            m.group(1),
+                            self._allowed_hosts,
+                            trust_static_shields_badges=self._config.trust_static_shields_badges,
+                        )
                     ]
                     if img_spans:
                         for overlaps in _find_overlapping_items(img_spans, sorted_leaf_offs):
