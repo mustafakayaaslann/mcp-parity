@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import base64
 import collections
 import contextlib
@@ -153,6 +154,7 @@ class _ProxySessionRecord:
     origin_key: str | None
     closing: bool = False
     closed_event: asyncio.Event = field(default_factory=asyncio.Event)
+    last_seen: float = field(default_factory=time.monotonic)
     # One event per upstream GET (standalone SSE) request still waiting for its response headers.
     # POSTs for the session wait on these so the upstream sees the GET first (see
     # StreamableHttpProxy._wait_for_pending_get_streams).
@@ -1331,7 +1333,25 @@ class StreamableHttpProxy:
             details=details,
         )
 
+    def _expire_idle_sessions(self) -> int:
+        """Drop sessions idle past session_idle_timeout_seconds that hold no open stream."""
+        ttl = float(getattr(self.config, "session_idle_timeout_seconds", 0.0) or 0.0)
+        if ttl <= 0 or not self._session_versions:
+            return 0
+        cutoff = time.monotonic() - ttl
+        expired = [
+            rec
+            for rec in self._session_versions.values()
+            if rec.last_seen < cutoff and not self._session_streams.get(rec.proxy_sid)
+        ]
+        for rec in expired:
+            self._session_versions.pop(rec.proxy_sid, None)
+            rec.closing = True
+            rec.closed_event.set()
+        return len(expired)
+
     def _check_session_quota(self, principal_key: str | None) -> ShieldError | None:
+        self._expire_idle_sessions()
         max_per_principal = int(getattr(self.config, "max_sessions_per_principal", 32) or 32)
         max_total = int(getattr(self.config, "max_active_sessions", 512) or 512)
         per_principal_count = sum(
@@ -1384,6 +1404,7 @@ class StreamableHttpProxy:
         existing = self._session_versions.get(session_id)
         if existing is not None:
             existing.protocol_version = version
+            existing.last_seen = time.monotonic()
             self._session_versions.move_to_end(session_id)
             return
         if len(self._session_versions) >= int(getattr(self.config, "max_active_sessions", 512) or 512):
@@ -1399,8 +1420,10 @@ class StreamableHttpProxy:
     def _lookup_session_record(self, session_id: str | None) -> _ProxySessionRecord | None:
         if not session_id:
             return None
+        self._expire_idle_sessions()
         rec = self._session_versions.get(session_id)
         if rec is not None:
+            rec.last_seen = time.monotonic()
             self._session_versions.move_to_end(session_id)
         return rec
 
