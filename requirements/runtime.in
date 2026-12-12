@@ -1,0 +1,9 @@
+# Core runtime dependencies (mirrors pyproject.toml [project.dependencies])
+PyJWT[crypto]>=2.9.0
+httpx>=0.27.0
+pydantic>=2.8.0
+rich>=13.7.0
+typer>=0.12.3
+# Pure-Python Windows marker dependency of typer/click kept unconditional
+# so Windows and Linux pip-compile runs produce identical hash lockfiles.
+colorama>=0.4
