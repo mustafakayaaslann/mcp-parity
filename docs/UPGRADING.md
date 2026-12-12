@@ -28,6 +28,17 @@ After upgrading, run `mcp-parity verify` against your lockfile once before you p
 
 The full list of changes is in [`CHANGELOG.md`](../CHANGELOG.md).
 
+## 0.2.0 → 0.2.1
+
+**No migration steps are needed for files.** The lockfile format is still `1.0`, and no settings were removed or renamed. 0.2.1 adds `[schema_lock] require_pinned_package_spec` (default `false`).
+
+**Behaviour that changed and may stop something that used to run:**
+
+- **Short keys and secrets are refused.** `auth.mrtr_hmac_secret` and `auth.jwt_hmac_secret` must be at least 16 UTF-8 bytes (32 or more recommended); a shorter value stops startup. An inbound `jwt_public_key` (or a JWKS key) that is RSA shorter than 2048 bits or EC on a curve shorter than 224 bits is no longer used, and tokens signed with it are rejected with `reason: "weak_jwt_key"`. Replace the key or secret.
+- **`pin` and `verify` refuse unsupported protocol versions.** A server that answers `initialize` with a version mcp-parity does not support (for example `2025-03-26`) used to be pinned anyway and then failed in `wrap`. `pin` and `verify` now exit with code `4` and name the version.
+- **New tool-description rules.** Descriptions that ask the agent to keep an action from the user, that fix a hidden bcc/cc recipient, or that hide AI-addressed instructions in an HTML comment are now flagged. A server whose descriptions trip these rules may no longer pin cleanly; check the findings before you re-pin.
+- **Unpinned package specs warn.** `pin --stdio` and `wrap` print a warning for commands such as `npx pkg` or `uvx pkg@latest`. With `require_pinned_package_spec = true` they refuse to start (exit code `2`).
+
 ## 0.2.1 → 0.2.2
 
 **Lockfile:** the format version is still `1.0`, and lockfiles written by 0.2.1 are read without changes.

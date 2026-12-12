@@ -1,9 +1,8 @@
 # mcp-parity Roadmap (2027)
 
-> [!NOTE]
-> **DRAFT (TASLAK).** This roadmap is a draft for the maintainer's review. It describes what the project intends to do and not do over the next year. Dates are targets, not promises, and items can move between releases.
+This roadmap describes what the project intends to do and not do over the next year. Dates are targets, not promises, and items can move between releases.
 
-Last updated: 2026-12-12 (current release: 0.2.0).
+Last updated: 2026-12-12 (current release: 0.2.2).
 
 ## Direction
 
@@ -11,12 +10,14 @@ Last updated: 2026-12-12 (current release: 0.2.0).
 
 ## 0.2.x: fixes from the incident lab (December 2026 – January 2027)
 
-- Treat HTML comments in untrusted text as hidden text and remove model-addressed instructions inside them.
-- Detect tool descriptions that ask the model to hide actions from the user or that fix a hidden recipient.
-- Make `pin`, `wrap` and `verify` agree on MCP `2025-03-26` servers and give a clear error instead of a silent mismatch.
-- Warn on unpinned package specs (`npx pkg`, `uvx pkg`, `pkg@latest`) at `pin` and `wrap`.
+- Treat HTML comments in untrusted text as hidden text and remove model-addressed instructions inside them. *(Shipped in 0.2.1.)*
+- Detect tool descriptions that ask the model to hide actions from the user or that fix a hidden recipient. *(Shipped in 0.2.1.)*
+- Make `pin`, `wrap` and `verify` agree on MCP `2025-03-26` servers and give a clear error instead of a silent mismatch. *(Shipped in 0.2.1.)*
+- Warn on unpinned package specs (`npx pkg`, `uvx pkg`, `pkg@latest`) at `pin` and `wrap`. *(Shipped in 0.2.1.)*
 - Update the threat model with what the incident lab showed, including what an egress allowlist would and would not stop.
-- Minimum key lengths for inbound JWT verification keys and the JWT/MRTR HMAC secrets.
+- Minimum key lengths for inbound JWT verification keys and the JWT/MRTR HMAC secrets. *(Shipped in 0.2.1.)*
+- Pin the 2025-era `initialize` result (`instructions`, `capabilities`, `serverInfo`) and enforce the full JSON Schema keyword set in argument validation. *(Shipped in 0.2.2.)*
+- Let the JWT and MRTR HMAC secrets live in their own files instead of the TOML config. *(In the next 0.2.x release.)*
 
 ## 0.3: session and supply-chain controls (target February – April 2027)
 
