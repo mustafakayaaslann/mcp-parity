@@ -116,7 +116,7 @@ class SanitizerConfig(BaseModel):
     allow_sampling_servers: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def _sync_scan_limits(self) -> "SanitizerConfig":
+    def _sync_scan_limits(self) -> SanitizerConfig:
         """Sync legacy scan/media limits with unified max_scan_bytes."""
         fields_set = self.model_fields_set
         if "max_scan_bytes" in fields_set:
@@ -243,7 +243,7 @@ class TransportConfig(BaseModel):
         return _validate_allowed_origins_a(value)
 
     @model_validator(mode="after")
-    def _sync_transport_scan_limits(self) -> "TransportConfig":
+    def _sync_transport_scan_limits(self) -> TransportConfig:
         """Sync legacy max_scan_text_bytes with unified max_scan_bytes."""
         if "max_scan_bytes" in self.model_fields_set:
             effective = int(self.max_scan_bytes)
@@ -379,7 +379,7 @@ class ShieldConfig(BaseModel):
         self._apply_effective_scan_bytes(validated)
 
     @model_validator(mode="after")
-    def _sync_transport_section_a(self) -> "ShieldConfig":
+    def _sync_transport_section_a(self) -> ShieldConfig:
         if self.transport is not None:
             for fname in self.transport.model_fields_set:
                 if fname not in self.model_fields_set and fname not in {
@@ -430,7 +430,7 @@ class ShieldConfig(BaseModel):
         return self
 
     @classmethod
-    def from_file(cls, path: Path | None) -> "ShieldConfig":
+    def from_file(cls, path: Path | None) -> ShieldConfig:
         """Load ShieldConfig from a TOML file, or return defaults if path is None."""
         if path is None:
             return cls()

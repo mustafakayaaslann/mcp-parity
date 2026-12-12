@@ -1795,7 +1795,8 @@ class SchemaLockManager:
                     ttl_expired=ttl_expired,
                 )
 
-            assert entry is not None and target_pin is not None
+            if entry is None or target_pin is None:
+                raise RuntimeError("internal invariant violated: entry is not None and target_pin is not None")
             drift_items = self._diff_tools_against_pin(
                 target_pin,
                 incoming_digests,

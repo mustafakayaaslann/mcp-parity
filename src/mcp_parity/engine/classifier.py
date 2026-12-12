@@ -306,7 +306,7 @@ class LexicalHeuristicScorer:
                     score += c_val * 0.5
 
             if len(tokens) > 1:
-                for t1, t2 in set(zip(tokens, tokens[1:])):
+                for t1, t2 in set(zip(tokens, tokens[1:], strict=False)):
                     b_val = self._lookup(f"b:{t1} {t2}")
                     if b_val != 0.0:
                         score += b_val

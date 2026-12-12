@@ -215,15 +215,15 @@ def test_fuzz_jsonrpc_nonfinite_constants_fail_closed(
 ) -> None:
     """Non-finite JSON constants (NaN/Infinity/-Infinity) fail closed with PARSE_ERROR."""
     if field_name == "id":
-        raw = f'{{"jsonrpc":"2.0","id":{constant},"method":"ping"}}'.encode("utf-8")
+        raw = f'{{"jsonrpc":"2.0","id":{constant},"method":"ping"}}'.encode()
     elif field_name == "params":
         key_json = json.dumps(prefix_key, ensure_ascii=False)
         raw = (
             f'{{"jsonrpc":"2.0","id":1,"method":"ping","params":{{{key_json}:{constant}}}}}'
-        ).encode("utf-8")
+        ).encode()
     else:
         key_json = json.dumps(prefix_key, ensure_ascii=False)
-        raw = f'{{"jsonrpc":"2.0","id":1,"result":{{{key_json}:{constant}}}}}'.encode("utf-8")
+        raw = f'{{"jsonrpc":"2.0","id":1,"result":{{{key_json}:{constant}}}}}'.encode()
 
     with pytest.raises(ShieldError) as exc_info:
         parse_json_strict(raw)

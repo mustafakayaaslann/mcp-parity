@@ -268,7 +268,7 @@ async def test_ak04_post_sse_held_partial_dropped_and_halted_on_kill(tmp_path: P
                     "result": {"delta": "HELD_PARTIAL_BEFORE_KILL ", "resultType": "partial"},
                 }
             )
-            writer.write(f"event: message\ndata: {partial_frame}\n\n".encode("utf-8"))
+            writer.write(f"event: message\ndata: {partial_frame}\n\n".encode())
             await writer.drain()
             partial_sent.set()
             with contextlib.suppress(TimeoutError):
@@ -281,7 +281,7 @@ async def test_ak04_post_sse_held_partial_dropped_and_halted_on_kill(tmp_path: P
                         "result": {"delta": "POST_KILL_CHUNK", "resultType": "complete"},
                     }
                 )
-                writer.write(f"event: message\ndata: {post_kill_frame}\n\n".encode("utf-8"))
+                writer.write(f"event: message\ndata: {post_kill_frame}\n\n".encode())
                 await writer.drain()
             writer.close()
             return
@@ -382,7 +382,7 @@ async def test_ak04_post_sse_held_split_secret_notification_dropped_on_kill(tmp_
                     "params": {"data": "PARTIAL_SECRET_PREFIX_AKIA"},
                 }
             )
-            writer.write(f"event: message\ndata: {notif_frame}\n\n".encode("utf-8"))
+            writer.write(f"event: message\ndata: {notif_frame}\n\n".encode())
             await writer.drain()
             notif_sent.set()
             with contextlib.suppress(TimeoutError):
@@ -475,7 +475,7 @@ async def test_ak04_get_sse_terminates_with_session_halted_not_timeout_on_kill(t
             init_notif = json.dumps(
                 {"jsonrpc": "2.0", "method": "notifications/ping", "params": {"seq": 1}}
             )
-            writer.write(f"event: message\ndata: {init_notif}\n\n".encode("utf-8"))
+            writer.write(f"event: message\ndata: {init_notif}\n\n".encode())
             await writer.drain()
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(release_after_kill.wait(), timeout=3.0)
@@ -483,7 +483,7 @@ async def test_ak04_get_sse_terminates_with_session_halted_not_timeout_on_kill(t
                 later_notif = json.dumps(
                     {"jsonrpc": "2.0", "method": "notifications/ping", "params": {"seq": "POST_KILL_GET_CHUNK"}}
                 )
-                writer.write(f"event: message\ndata: {later_notif}\n\n".encode("utf-8"))
+                writer.write(f"event: message\ndata: {later_notif}\n\n".encode())
                 await writer.drain()
             writer.close()
             return

@@ -686,7 +686,7 @@ async def test_r2_corrupt_head_never_blocks_canary_killswitch_or_returns_500(
     healthy_a, health_err_a = audit_a.check_health()
     assert healthy_a is False
     assert health_err_a
-    with pytest.raises(Exception):
+    with pytest.raises(SchemaDriftError):
         audit_a.raise_if_degraded()
     captured_a = capsys.readouterr()
     assert "[MCP-PARITY AUDIT ERROR]" in captured_a.err

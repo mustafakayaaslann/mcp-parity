@@ -813,7 +813,7 @@ def extract_embedded_utf16_runs(
                 continue
             try:
                 seg = raw_seg.decode(enc, errors="replace").strip()
-            except Exception:
+            except Exception:  # noqa: S112 - an undecodable candidate is skipped; the original text is still scanned
                 continue
             if not _is_valid_utf16_segment(seg, min_run_len=min_run_len):
                 continue
@@ -845,7 +845,7 @@ def extract_embedded_utf32_runs(
                 continue
             try:
                 seg = raw_seg.decode(enc, errors="replace").strip()
-            except Exception:
+            except Exception:  # noqa: S112 - an undecodable candidate is skipped; the original text is still scanned
                 continue
             if not _is_valid_utf16_segment(seg, min_run_len=min_run_len):
                 continue
@@ -864,7 +864,7 @@ def _iter_zlib_candidate_slices(buf: bytes, *, max_probes: int = 4) -> list[byte
     seen_offs: set[int] = set()
 
     def _maybe_add(off: int) -> None:
-        if 0 <= off and off + 8 <= n and off not in seen_offs:
+        if off >= 0 and off + 8 <= n and off not in seen_offs:
             cmf = buf[off]
             flg = buf[off + 1]
             if cmf == 0x78 and ((cmf << 8) | flg) % 31 == 0:
@@ -3178,7 +3178,7 @@ def _decode_misaligned_b64_subtoken(
                 continue
             try:
                 raw_phase = a2b(tb_bytes[phase:p_end])
-            except Exception:
+            except Exception:  # noqa: S112 - an undecodable candidate is skipped; the original text is still scanned
                 continue
             raw_p_len = len(raw_phase)
             if p_end - phase <= 16:
@@ -3614,7 +3614,7 @@ def _extract_candidates(
 
     def _add(family: list[str], val: str | None, span: tuple[int, int]) -> bool:
         nonlocal span_cap_hit
-        if not val or val == text or val == masked:
+        if not val or val in (text, masked):
             return False
         existing_spans = spans_by_val.get(val)
         if existing_spans is not None:

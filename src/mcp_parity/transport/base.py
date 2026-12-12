@@ -689,12 +689,16 @@ def _kill_proc_sync(proc: asyncio.subprocess.Process) -> None:
             for proto in list(pipes.values()):
                 pipe_tr = getattr(proto, "pipe", None)
                 if pipe_tr is not None:
-                    raw_sock = getattr(pipe_tr, "_sock", None)
-                    if raw_sock is not None:
-                        with contextlib.suppress(Exception):
-                            raw_sock.close()
-                        with contextlib.suppress(Exception):
-                            pipe_tr._sock = None
+                    # The event loop may close before the pipe transports'
+                    # deferred connection_lost callbacks run, so close the raw
+                    # handle now: _sock on Windows (Proactor), _pipe on POSIX.
+                    for raw_attr in ("_sock", "_pipe"):
+                        raw_obj = getattr(pipe_tr, raw_attr, None)
+                        if raw_obj is not None:
+                            with contextlib.suppress(Exception):
+                                raw_obj.close()
+                            with contextlib.suppress(Exception):
+                                setattr(pipe_tr, raw_attr, None)
         with contextlib.suppress(Exception):
             transport._closed = True
     if inner_popen is not None:
@@ -885,6 +889,10 @@ class _ScanWorkerPool:
         self._slot_sem = asyncio.Semaphore(max(1, min(2, max_workers)))
         self._idle_procs: list[asyncio.subprocess.Process] = []
         self._all_procs: set[asyncio.subprocess.Process] = set()
+        # Discarded workers whose background reap task has not finished yet.
+        # close_sync() force-closes them too, so their pipes are not left open
+        # when the event loop closes before the reap task completes.
+        self._reaping: set[asyncio.subprocess.Process] = set()
         self._closed = False
         self._ping_frame = _pack_frame({"op": "ping"})
         self._job_object = _Win32WorkerJobObject() if sys.platform == "win32" else None
@@ -892,7 +900,8 @@ class _ScanWorkerPool:
     async def _exchange_raw(
         self, proc: asyncio.subprocess.Process, frame_bytes: bytes
     ) -> dict[str, Any]:
-        assert proc.stdin is not None and proc.stdout is not None
+        if proc.stdin is None or proc.stdout is None:
+            raise RuntimeError("internal invariant violated: proc.stdin is not None and proc.stdout is not None")
         proc.stdin.write(frame_bytes)
         await proc.stdin.drain()
         hdr_bytes = await proc.stdout.readexactly(4)
@@ -907,6 +916,7 @@ class _ScanWorkerPool:
 
     def _discard_proc(self, proc: asyncio.subprocess.Process) -> None:
         self._all_procs.discard(proc)
+        self._reaping.add(proc)
         if proc.stdin is not None:
             with contextlib.suppress(Exception):
                 proc.stdin.close()
@@ -916,7 +926,8 @@ class _ScanWorkerPool:
         if hasattr(signal, "SIGKILL"):
             _kill_posix_pgid_sync(proc, signal.SIGKILL)
         with contextlib.suppress(RuntimeError):
-            asyncio.create_task(_reap_killed_proc_async(proc))
+            reap_task = asyncio.create_task(_reap_killed_proc_async(proc))
+            reap_task.add_done_callback(lambda _t, p=proc: self._reaping.discard(p))
 
     async def _spawn_worker(self) -> asyncio.subprocess.Process:
         spawn_kwargs: dict[str, Any] = {
@@ -1045,9 +1056,10 @@ class _ScanWorkerPool:
         if self._closed:
             return
         self._closed = True
-        procs = set(self._all_procs) | set(self._idle_procs)
+        procs = set(self._all_procs) | set(self._idle_procs) | set(self._reaping)
         self._idle_procs.clear()
         self._all_procs.clear()
+        self._reaping.clear()
         for proc in procs:
             _kill_proc_sync(proc)
         if self._job_object is not None:
@@ -1241,10 +1253,9 @@ def safe_console_print(telemetry: RichTelemetrySink | None, message: Any) -> Non
     """Safely print to Rich stderr console, suppressing any Rich/IO runtime exceptions."""
     if telemetry is None:
         return
-    try:
+    # Console rendering only; it must never break request handling.
+    with contextlib.suppress(Exception):
         telemetry.console.print(message)
-    except Exception:
-        pass
 
 
 def safe_render_schema_drift_diff(
@@ -1292,7 +1303,7 @@ def safe_render_schema_drift_diff(
                 )
             )
         telemetry.render_schema_drift_diff(safe_sid, safe_drifts)
-    except Exception:
+    except Exception:  # noqa: S110 - console/telemetry rendering only; must never break request handling
         pass
 
 
@@ -1359,7 +1370,7 @@ def safe_render_verdict_alert(
             "findings": safe_findings,
         }
         telemetry.render_verdict_alert(safe_sid, safe_verdict_dict)
-    except Exception:
+    except Exception:  # noqa: S110 - console/telemetry rendering only; must never break request handling
         pass
 
 
@@ -2515,11 +2526,11 @@ async def emit_audit_event(
             _AUDIT_DEGRADED_COUNT += 1
             with contextlib.suppress(Exception):
                 prev = int(getattr(audit, "_degraded_count", 0) or 0)
-                setattr(audit, "_degraded_count", prev + 1)
+                audit._degraded_count = prev + 1
                 err_msg = str(getattr(res, "error", None) or "audit write degraded")
                 if not getattr(audit, "audit_degraded", False):
-                    setattr(audit, "_audit_degraded", True)
-                    setattr(audit, "_last_audit_error", err_msg)
+                    audit._audit_degraded = True
+                    audit._last_audit_error = err_msg
                 if not already_marked:
                     safe_msg = err_msg.replace("\r", " ").replace("\n", " ")[:240]
                     sys.stderr.write(f"[MCP-PARITY AUDIT ERROR] {safe_msg}\n")
@@ -2532,9 +2543,9 @@ async def emit_audit_event(
         err_msg = f"{type(exc).__name__}: {exc}"
         with contextlib.suppress(Exception):
             prev = int(getattr(audit, "_degraded_count", 0) or 0)
-            setattr(audit, "_degraded_count", prev + 1)
-            setattr(audit, "_audit_degraded", True)
-            setattr(audit, "_last_audit_error", err_msg)
+            audit._degraded_count = prev + 1
+            audit._audit_degraded = True
+            audit._last_audit_error = err_msg
             safe_msg = str(exc).replace("\r", " ").replace("\n", " ")[:240]
             sys.stderr.write(
                 f"[MCP-PARITY AUDIT ERROR] Audit log write failed ({type(exc).__name__}: {safe_msg}); "
@@ -5264,7 +5275,8 @@ async def inspect_inbound_rpc_payload(
                     out_batch.append(elem_res.error.to_jsonrpc_error_dict(reply_id))
                     batch_modified = True
             else:
-                assert isinstance(elem_res.payload, dict)
+                if not isinstance(elem_res.payload, dict):
+                    raise RuntimeError("internal invariant violated: isinstance(elem_res.payload, dict)")
                 out_batch.append(elem_res.payload)
                 if elem_res.modified:
                     batch_modified = True

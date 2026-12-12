@@ -100,7 +100,7 @@ def _make_dir_non_writable(target_dir: Path) -> Any:
             )
     else:
         orig_mode = target_dir.stat().st_mode
-        os.chmod(target_dir, 0o555)
+        os.chmod(target_dir, 0o555)  # noqa: S103 - makes the directory read-only to exercise the fail-closed path
         try:
             yield
         finally:

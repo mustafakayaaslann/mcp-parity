@@ -86,7 +86,7 @@ class JsonRpcResponse(BaseModel):
         return _validate_nullable_id(value)
 
     @model_validator(mode="after")
-    def _check_result_xor_error(self) -> "JsonRpcResponse":
+    def _check_result_xor_error(self) -> JsonRpcResponse:
         if self.error is not None and self.result is not None:
             raise ValueError("JSON-RPC Response cannot contain both 'result' and 'error'")
         return self

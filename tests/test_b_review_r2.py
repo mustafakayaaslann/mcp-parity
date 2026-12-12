@@ -1133,7 +1133,7 @@ for raw in sys.stdin:
 
     suffix = hint.removeprefix("mcp-parity ")
     cmdline = f'"{sys.executable}" -m mcp_parity {suffix}'
-    res = subprocess.run(
+    res = subprocess.run(  # noqa: S602 - the test checks that the printed pin hint survives a real shell
         cmdline,
         shell=True,
         cwd=str(tmp_path),

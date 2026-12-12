@@ -542,7 +542,7 @@ async def test_f03e_http_and_stdio_pagination_cycle_and_duplicate_checks(
     cli_runner, tmp_path: Path
 ) -> None:
 
-    from mcp_parity.cli.app import _collect_paginated_catalog, app
+    from mcp_parity.cli.app import _CatalogPaginationError, _collect_paginated_catalog, app
     from mcp_parity.schema_lock.lockfile import SchemaLockStore
 
     # 1) _collect_paginated_catalog rejects cursor loop, max_pages overflow, cross-page dup, and page-2 failure
@@ -572,7 +572,7 @@ async def test_f03e_http_and_stdio_pagination_cycle_and_duplicate_checks(
             return {"tools": [{"name": "t1", "inputSchema": {}}], "nextCursor": "p2"}
         return None
 
-    with pytest.raises(Exception):
+    with pytest.raises(_CatalogPaginationError):
         await _collect_paginated_catalog("tools/list", _fail_page2)
 
     # 2) HTTP pin + verify follows nextCursor across tools/resources/prompts and catches page-2 drift

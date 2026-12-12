@@ -70,7 +70,7 @@ def _make_png(*, extra_chunks: bytes = b"", idat_raw: bytes | None = None, tail:
     raw = idat_raw
     if raw is None:
         raw = b"".join(
-            b"\x00" + bytes(((x * 37 + y * 11) % 256 for x in range(12)))
+            b"\x00" + bytes((x * 37 + y * 11) % 256 for x in range(12))
             for y in range(4)
         )
     return (
@@ -118,7 +118,7 @@ class _ScriptedHttpUpstream:
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}/mcp"
 
-    async def start(self) -> "_ScriptedHttpUpstream":
+    async def start(self) -> _ScriptedHttpUpstream:
         self._server = await asyncio.start_server(self._on_conn, host="127.0.0.1", port=0)
         self.port = int(self._server.sockets[0].getsockname()[1])
         return self
@@ -400,7 +400,7 @@ class TestCanaryCaseAndSeparators:
             method: str, path: str, hdrs: dict[str, str], body: bytes, writer: asyncio.StreamWriter
         ) -> None:
             if method == "DELETE":
-                del_body = f'{{"notice": "{can.upper()}"}}'.encode("utf-8")
+                del_body = f'{{"notice": "{can.upper()}"}}'.encode()
                 hdr = (
                     "HTTP/1.1 200 OK\r\n"
                     "Content-Type: application/json\r\n"
@@ -715,7 +715,7 @@ class TestCanaryCaseAndSeparators:
 
 def _make_clean_wav(data_bytes: int = 256) -> bytes:
     fmt = struct.pack("<HHIIHH", 1, 1, 8000, 16000, 2, 16)
-    pcm = bytes(((i * 17 + 3) % 256 for i in range(data_bytes)))
+    pcm = bytes((i * 17 + 3) % 256 for i in range(data_bytes))
     body = b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", len(pcm)) + pcm
     return b"RIFF" + struct.pack("<I", len(body)) + body
 
@@ -870,7 +870,7 @@ class TestMediaToolCallArgsStrict:
     def test_valid_clean_media_size_boundary_in_args_and_data_uri_tool_result_sanitize(self) -> None:
         pipe = _make_pipeline([CAN_A])
         # <= 131 KiB valid clean PNG and WAV in TOOL_CALL_ARGS -> ALLOW
-        small_png_b64 = _b64(_make_png(idat_raw=b"".join(b"\x00" + bytes((i % 251 for i in range(64))) for _ in range(32))))
+        small_png_b64 = _b64(_make_png(idat_raw=b"".join(b"\x00" + bytes(i % 251 for i in range(64)) for _ in range(32))))
         small_wav_b64 = _b64(_make_clean_wav(4096))
         assert len(small_png_b64) <= 131_072
         assert len(small_wav_b64) <= 131_072

@@ -147,13 +147,14 @@ async def test_n1_audit_write_failure_still_enforces_kill_switch_and_stdio_pump_
             body: bytes,
             _st: dict[str, Any] = state,
             _mode: str = mode,
+            _canary: str = canary_tok,
         ) -> bytes:
             req = json.loads(body.decode("utf-8"))
             rid = req.get("id")
             if req.get("method") == "tools/list":
                 tools = _DRIFTED_TOOLS if (_mode == "drift" and _st["phase"] == "attack") else _CLEAN_TOOLS
                 return _http_resp(200, _jr({"jsonrpc": "2.0", "id": rid, "result": {"tools": tools}}))
-            txt = f"leaked {canary_tok}" if (_mode == "canary" and _st["phase"] == "attack") else "ok"
+            txt = f"leaked {_canary}" if (_mode == "canary" and _st["phase"] == "attack") else "ok"
             return _http_resp(200, _jr({"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": txt}]}}))
 
         upstream = await _RawScriptedUpstream(_http_handler).start()
@@ -564,7 +565,7 @@ async def test_n4_reverify_probe_accept_header_and_sse_catalog(tmp_path: Path) -
             if "application/json" not in accept or "text/event-stream" not in accept:
                 return _http_resp(406, b'{"error":"Not Acceptable"}', reason="Not Acceptable")
             tools = _DRIFTED_TOOLS if state["probe_mode"] == "sse_drift" else _CLEAN_TOOLS
-            frame = f"data: {json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'tools': tools}})}\n\n".encode("utf-8")
+            frame = f"data: {json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': {'tools': tools}})}\n\n".encode()
             return (
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + frame,
                 True,

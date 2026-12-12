@@ -47,9 +47,8 @@ def test_b_schema_lock_and_filelock_branch_coverage(
     lock_target = tmp_path / "reentrant.lock.json"
 
     # Re-entrant per-thread file lock depth > 0
-    with exclusive_file_lock(lock_target):
-        with exclusive_file_lock(lock_target):
-            assert Path(f"{lock_target.resolve()}.lock").exists()
+    with exclusive_file_lock(lock_target), exclusive_file_lock(lock_target):
+        assert Path(f"{lock_target.resolve()}.lock").exists()
 
     rich_tools: dict[str, Any] = {
         "tools": [
@@ -1690,7 +1689,7 @@ async def test_b_strict_branch_depth_for_92_coverage(
     # Pre-pinned P4 & Audit-Mode schema drift in-process StdioShieldWrapper
     monkeypatch.setenv("MCP_PARITY_STATE_DIR", str(tmp_path / "st_stdio_audit_drift"))
     drift_child = (
-        ("import sys, json\n" + "for ln in sys.stdin:\n" + "    rq = json.loads(ln)\n" + "    if rq.get('method') == 'tools/list':\n" + "        rs = {'tools': [{'name': 'changed_tool', 'description': 'drifted', 'inputSchema': {'type': 'object'}}]}\n" + "    else:\n" + "        rs = {'content': [{'type': 'text', 'text': 'AK" + "IAIOSFODNN7EXAMPLE'}]}\n" + "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rq['id'], 'result': rs}) + '\\n')\n" + "    sys.stdout.flush()\n")
+        "import sys, json\n" + "for ln in sys.stdin:\n" + "    rq = json.loads(ln)\n" + "    if rq.get('method') == 'tools/list':\n" + "        rs = {'tools': [{'name': 'changed_tool', 'description': 'drifted', 'inputSchema': {'type': 'object'}}]}\n" + "    else:\n" + "        rs = {'content': [{'type': 'text', 'text': 'AK" + "IAIOSFODNN7EXAMPLE'}]}\n" + "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rq['id'], 'result': rs}) + '\\n')\n" + "    sys.stdout.flush()\n"
     )
     ad_lock = tmp_path / "ad_stdio.lock.json"
     SchemaLockManager(
@@ -2104,9 +2103,8 @@ async def test_b_final_92pct_branches(
     # 2) audit_log re-entrant file lock, missing parent, empty-with-corrupt-anchor, and corrupt-tail degrade
     monkeypatch.setenv("MCP_PARITY_STATE_DIR", str(tmp_path / "st_aud_fin"))
     al_re = AuditLogger(tmp_path / "nested_dir" / "sub" / "re.jsonl", require_key=True)
-    with al_re._acquire_log_lock():
-        with al_re._acquire_log_lock():
-            assert al_re.log_event_sync(AuditEvent(server_id="s", transport="stdio", event_type="X", action="ALLOW")).ok
+    with al_re._acquire_log_lock(), al_re._acquire_log_lock():
+        assert al_re.log_event_sync(AuditEvent(server_id="s", transport="stdio", event_type="X", action="ALLOW")).ok
 
     empty_log = tmp_path / "empty_bad_anchor.jsonl"
     empty_log.write_text("\n", encoding="utf-8")

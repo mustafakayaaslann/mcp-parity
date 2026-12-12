@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from mcp_parity.telemetry.audit_log import AuditEvent, AuditLogger
+import contextlib
 
 
 @pytest.fixture(autouse=True)
@@ -77,11 +78,17 @@ def _wait_for_marker_and_kill(proc: subprocess.Popen[str], marker: str, timeout:
     finally:
         timer.cancel()
 
-    assert not timed_out, f"Timed out waiting for child marker {marker!r}; saw {lines_seen!r}"
-    assert marker in lines_seen, f"Child exited before reaching {marker!r}; saw {lines_seen!r}"
-    # TerminateProcess on Windows (SIGKILL on POSIX).
-    proc.kill()
-    proc.wait(timeout=5)
+    try:
+        assert not timed_out, f"Timed out waiting for child marker {marker!r}; saw {lines_seen!r}"
+        assert marker in lines_seen, f"Child exited before reaching {marker!r}; saw {lines_seen!r}"
+    finally:
+        # TerminateProcess on Windows (SIGKILL on POSIX), then close the pipes so
+        # they are not left for the garbage collector (ResourceWarning).
+        proc.kill()
+        proc.wait(timeout=5)
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
 
 
 # ---------------------------------------------------------------------------
@@ -108,10 +115,8 @@ def test_ak01_block_and_kill_sync_fsync_immediately_in_default_mode(
         synced_inodes: list[int] = []
 
         def _spy_fsync(fd: int) -> None:
-            try:
+            with contextlib.suppress(OSError):
                 synced_inodes.append(os.fstat(fd).st_ino)
-            except OSError:
-                pass
             real_fsync(fd)
 
         monkeypatch.setattr(os, "fsync", _spy_fsync)
@@ -149,10 +154,8 @@ async def test_ak01_block_and_kill_async_fsync_immediately_in_default_mode(
         synced_inodes: list[int] = []
 
         def _spy_fsync(fd: int) -> None:
-            try:
+            with contextlib.suppress(OSError):
                 synced_inodes.append(os.fstat(fd).st_ino)
-            except OSError:
-                pass
             real_fsync(fd)
 
         monkeypatch.setattr(os, "fsync", _spy_fsync)
@@ -185,10 +188,8 @@ def test_ak01_first_security_event_syncs_log_immediately(
         synced_inodes: list[int] = []
 
         def _spy_fsync(fd: int) -> None:
-            try:
+            with contextlib.suppress(OSError):
                 synced_inodes.append(os.fstat(fd).st_ino)
-            except OSError:
-                pass
             real_fsync(fd)
 
         monkeypatch.setattr(os, "fsync", _spy_fsync)
@@ -222,10 +223,8 @@ def test_ak01_control_non_security_events_remain_buffered_by_default(
         synced_inodes: list[int] = []
 
         def _spy_fsync(fd: int) -> None:
-            try:
+            with contextlib.suppress(OSError):
                 synced_inodes.append(os.fstat(fd).st_ino)
-            except OSError:
-                pass
             real_fsync(fd)
 
         monkeypatch.setattr(os, "fsync", _spy_fsync)

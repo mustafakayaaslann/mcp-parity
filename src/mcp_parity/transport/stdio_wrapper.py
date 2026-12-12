@@ -679,10 +679,9 @@ class _DeferredTelemetrySink:
         ops = list(self._ops)
         self._ops.clear()
         for op in ops:
-            try:
+            # Deferred telemetry op, display only; one failure must not drop the rest.
+            with contextlib.suppress(Exception):
                 op()
-            except Exception:
-                pass
 
 
 class StdioShieldWrapper:
@@ -829,7 +828,7 @@ class StdioShieldWrapper:
                         self._ensure_stdout_executor().submit(_sync_stdout_write, encoded)
             if not write_task.done():
                 write_task.cancel()
-        except Exception:
+        except Exception:  # noqa: S110 - best-effort write on the cancellation path; the caller sees was_cancelled
             pass
         return was_cancelled
 
@@ -892,7 +891,7 @@ class StdioShieldWrapper:
                         data = line.encode("utf-8", errors="replace") if isinstance(line, str) else bytes(line)
                         with contextlib.suppress(RuntimeError):
                             loop.call_soon_threadsafe(reader.feed_data, data)
-                except Exception:
+                except Exception:  # noqa: S110 - stdin reader thread; the finally block below always feeds EOF
                     pass
                 finally:
                     with contextlib.suppress(RuntimeError):
@@ -2524,7 +2523,8 @@ class StdioShieldWrapper:
 
     async def _pump_client_to_server(self, client_reader: asyncio.StreamReader) -> None:
         proc = self._proc
-        assert proc is not None
+        if proc is None:
+            raise RuntimeError("internal invariant violated: proc is not None")
         try:
             while True:
                 if self._killed and self._kill_switch_done and not getattr(client_reader, "_buffer", None):
@@ -2673,7 +2673,8 @@ class StdioShieldWrapper:
                 if isinstance(envelope, JsonRpcRequest):
                     req_id = envelope.id
                     strict_key = _make_strict_id_key(req_id)
-                    assert strict_key is not None
+                    if strict_key is None:
+                        raise RuntimeError("internal invariant violated: strict_key is not None")
                     method = envelope.method
                     params = raw_obj.get("params") if isinstance(raw_obj.get("params"), dict) else {}
                     target_name: str | None = None
@@ -3066,7 +3067,8 @@ class StdioShieldWrapper:
 
     async def _pump_server_to_client(self) -> None:
         proc = self._proc
-        assert proc is not None and proc.stdout is not None
+        if proc is None or proc.stdout is None:
+            raise RuntimeError("internal invariant violated: proc is not None and proc.stdout is not None")
         extra_canaries = (self._canary_token,) if self._canary_token else ()
         safe_server_id = sanitize_console_text(self.server_id, self.pipeline)
 
@@ -3325,7 +3327,7 @@ class StdioShieldWrapper:
 
                     async def _defer_pre_kill(reason: str) -> None:
                         self._latch_kill_state()
-                        kill_reasons_pre.append(reason)
+                        kill_reasons_pre.append(reason)  # noqa: B023 - closure is awaited within this loop iteration
 
                     deferred_pre_tel = _DeferredTelemetrySink(self.telemetry)
                     pv_tok_pre = set_audit_protocol_version(self._session_protocol_version)
@@ -3345,7 +3347,8 @@ class StdioShieldWrapper:
                         )
                     finally:
                         reset_audit_protocol_version(pv_tok_pre)
-                    assert res_pre.error is not None
+                    if res_pre.error is None:
+                        raise RuntimeError("internal invariant violated: res_pre.error is not None")
                     is_killed_pre = bool(res_pre.killed or kill_reasons_pre)
                     if not is_killed_pre and (self._killed or self._tripped):
                         deferred_pre_tel.flush()
@@ -3594,7 +3597,7 @@ class StdioShieldWrapper:
 
                 async def _defer_kill(reason: str) -> None:
                     self._latch_kill_state()
-                    kill_reasons.append(reason)
+                    kill_reasons.append(reason)  # noqa: B023 - closure is awaited within this loop iteration
 
                 deferred_in_tel = _DeferredTelemetrySink(self.telemetry)
                 pv_tok_in = set_audit_protocol_version(self._session_protocol_version)
@@ -3690,7 +3693,8 @@ class StdioShieldWrapper:
                         deferred_in_tel.flush()
                         await self._fail_closed_audit_degraded(drain_pending=True)
                         break
-                    assert isinstance(res.payload, dict)
+                    if not isinstance(res.payload, dict):
+                        raise RuntimeError("internal invariant violated: isinstance(res.payload, dict)")
                     if self._killed or self._tripped:
                         deferred_in_tel.flush()
                         break
@@ -3737,7 +3741,8 @@ class StdioShieldWrapper:
                         deferred_in_tel.flush()
                         await self._fail_closed_audit_degraded(drain_pending=True)
                         break
-                    assert isinstance(res.payload, dict)
+                    if not isinstance(res.payload, dict):
+                        raise RuntimeError("internal invariant violated: isinstance(res.payload, dict)")
                     if self._killed or self._tripped:
                         deferred_in_tel.flush()
                         break
@@ -3820,7 +3825,8 @@ class StdioShieldWrapper:
                 if res.payload is None and res.server_errors:
                     deferred_in_tel.flush()
                     continue
-                assert res.payload is not None
+                if res.payload is None:
+                    raise RuntimeError("internal invariant violated: res.payload is not None")
                 # --- [H] başlangıç ---
                 if req_method == "initialize" and isinstance(res.payload, dict):
                     if "error" in res.payload:
@@ -3957,12 +3963,13 @@ class StdioShieldWrapper:
                 safe_text = sanitize_console_text(text[:1000], self.pipeline)
                 if safe_text:
                     safe_console_print(self.telemetry, f"[dim]{prefix} {safe_text}[/dim]")
-        except Exception:
+        except Exception:  # noqa: S110 - server stderr is display only
             pass
 
     async def _pump_server_stderr(self) -> None:
         proc = self._proc
-        assert proc is not None and proc.stderr is not None
+        if proc is None or proc.stderr is None:
+            raise RuntimeError("internal invariant violated: proc is not None and proc.stderr is not None")
         prefix = sanitize_console_text(f"[{self.server_id} stderr]", self.pipeline)
         read_chunk_size = max(4096, self.config.max_line_bytes)
 
@@ -4025,7 +4032,7 @@ class StdioShieldWrapper:
                 self._emit_stderr_line(prefix, line)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception:  # noqa: S110 - server stderr is display only
             pass
 
     async def run(

@@ -29,7 +29,7 @@ import weakref
 from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
@@ -183,7 +183,7 @@ def _safe_compare_digest(a: Any, b: Any) -> bool:
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _redact_string(text: str) -> str:
@@ -772,7 +772,7 @@ class AuditLogger:
                             if time.monotonic() >= deadline:
                                 raise TimeoutError(
                                     f"Timed out waiting for exclusive file lock on '{lock_path_str}'"
-                                )
+                                ) from None
                             attempt += 1
                             if attempt <= 8:
                                 time.sleep(0)
@@ -790,7 +790,7 @@ class AuditLogger:
                             if time.monotonic() >= deadline:
                                 raise TimeoutError(
                                     f"Timed out waiting for exclusive file lock on '{lock_path_str}'"
-                                )
+                                ) from None
                             attempt += 1
                             if attempt <= 8:
                                 time.sleep(0)
@@ -1095,7 +1095,7 @@ class AuditLogger:
                 ):
                     self._sentinel_verified_dir = state_dir
                     return
-            except Exception:
+            except Exception:  # noqa: S110 - unreadable sentinel is handled like a mismatched one and rewritten below
                 pass
         sentinel_payload = (
             json.dumps(
@@ -1700,7 +1700,7 @@ class AuditLogger:
                                 False,
                                 "External audit anchor registry was deleted/corrupt after initialization",
                             )
-                    except Exception:
+                    except Exception:  # noqa: S110 - the failure verdict is returned right below either way
                         pass
                     return (
                         False,
@@ -2437,71 +2437,68 @@ class AuditLogger:
         if not self.enable_hash_chain:
             return
         try:
-            with self._flush_lock:
-                with self._thread_lock:
-                    with self._acquire_log_lock():
-                        if self._res.log_fd is not None:
-                            _fsync_strict(self._res.log_fd)
-                        if self._res.head_fd is not None:
-                            _fsync_strict(self._res.head_fd)
-                        self._pending_fsync = False
-                        key_bytes = self._get_effective_key()
-                        seq, head_hash, is_corrupt, err = self._resolve_chain_state_locked(
-                            key_bytes
-                        )
-                        if is_corrupt:
-                            self._mark_degraded(err or "Cannot flush anchors on corrupt audit chain")
-                            return
-                        if seq >= 1 and head_hash:
-                            self._upsert_external_anchor_locked(
-                                seq=seq,
-                                head_hash=head_hash,
-                                resolved_path=self._get_resolved_anchor_path(),
-                                sync=True,
-                            )
-                            self._last_anchored_seq = seq
-                            self._pending_anchor_sync = False
-                            self._pending_flush_since_mono = 0.0
+            with self._flush_lock, self._thread_lock, self._acquire_log_lock():
+                if self._res.log_fd is not None:
+                    _fsync_strict(self._res.log_fd)
+                if self._res.head_fd is not None:
+                    _fsync_strict(self._res.head_fd)
+                self._pending_fsync = False
+                key_bytes = self._get_effective_key()
+                seq, head_hash, is_corrupt, err = self._resolve_chain_state_locked(
+                    key_bytes
+                )
+                if is_corrupt:
+                    self._mark_degraded(err or "Cannot flush anchors on corrupt audit chain")
+                    return
+                if seq >= 1 and head_hash:
+                    self._upsert_external_anchor_locked(
+                        seq=seq,
+                        head_hash=head_hash,
+                        resolved_path=self._get_resolved_anchor_path(),
+                        sync=True,
+                    )
+                    self._last_anchored_seq = seq
+                    self._pending_anchor_sync = False
+                    self._pending_flush_since_mono = 0.0
         except Exception as exc:
             self._mark_degraded(f"Audit anchor flush failed: {exc}")
 
     def close(self) -> None:
         """Flush any pending anchor/fsync state (when log still exists) and release open OS handles."""
         self._res.cancel_timer()
-        with self._flush_lock:
-            with self._thread_lock:
-                if (
-                    self.enable_hash_chain
-                    and not self._audit_degraded
-                    and not self._cached_corrupt
-                    and (self._pending_fsync or self._pending_anchor_sync)
-                    and self.log_path.exists()
-                    and self._head_path.exists()
-                ):
-                    try:
-                        with self._acquire_log_lock():
-                            if self._res.log_fd is not None:
-                                _fsync_strict(self._res.log_fd)
-                            if self._res.head_fd is not None:
-                                _fsync_strict(self._res.head_fd)
-                            if (
-                                self._pending_anchor_sync
-                                and self._cached_seq >= 1
-                                and self._cached_hash
-                            ):
-                                self._upsert_external_anchor_locked(
-                                    seq=self._cached_seq,
-                                    head_hash=self._cached_hash,
-                                    resolved_path=self._get_resolved_anchor_path(),
-                                    sync=True,
-                                )
-                                self._last_anchored_seq = self._cached_seq
-                    except Exception as exc:
-                        self._mark_degraded(f"Audit close flush failed: {exc}")
-                self._pending_fsync = False
-                self._pending_anchor_sync = False
-                self._pending_flush_since_mono = 0.0
-                self._res.close_fds()
+        with self._flush_lock, self._thread_lock:
+            if (
+                self.enable_hash_chain
+                and not self._audit_degraded
+                and not self._cached_corrupt
+                and (self._pending_fsync or self._pending_anchor_sync)
+                and self.log_path.exists()
+                and self._head_path.exists()
+            ):
+                try:
+                    with self._acquire_log_lock():
+                        if self._res.log_fd is not None:
+                            _fsync_strict(self._res.log_fd)
+                        if self._res.head_fd is not None:
+                            _fsync_strict(self._res.head_fd)
+                        if (
+                            self._pending_anchor_sync
+                            and self._cached_seq >= 1
+                            and self._cached_hash
+                        ):
+                            self._upsert_external_anchor_locked(
+                                seq=self._cached_seq,
+                                head_hash=self._cached_hash,
+                                resolved_path=self._get_resolved_anchor_path(),
+                                sync=True,
+                            )
+                            self._last_anchored_seq = self._cached_seq
+                except Exception as exc:
+                    self._mark_degraded(f"Audit close flush failed: {exc}")
+            self._pending_fsync = False
+            self._pending_anchor_sync = False
+            self._pending_flush_since_mono = 0.0
+            self._res.close_fds()
 
     def _write_batch_locked(
         self,
@@ -2838,25 +2835,24 @@ class AuditLogger:
         if min_key is not None and min_key in _ACTION_SEVERITY:
             min_sev = _ACTION_SEVERITY[min_key]
 
-        with self._thread_lock:
-            with self._acquire_log_lock():
-                if not self.log_path.exists():
-                    return []
-                with self.log_path.open("r", encoding="utf-8") as fh:
-                    for raw_line in fh:
-                        stripped = raw_line.strip()
-                        if not stripped:
-                            continue
-                        event = AuditEvent.model_validate_json(stripped)
-                        if min_key is not None:
-                            act_key = event.action.upper()
-                            if min_sev is not None:
-                                act_sev = _ACTION_SEVERITY.get(act_key, 1)
-                                if act_sev < min_sev:
-                                    continue
-                            elif act_key != min_key:
+        with self._thread_lock, self._acquire_log_lock():
+            if not self.log_path.exists():
+                return []
+            with self.log_path.open("r", encoding="utf-8") as fh:
+                for raw_line in fh:
+                    stripped = raw_line.strip()
+                    if not stripped:
+                        continue
+                    event = AuditEvent.model_validate_json(stripped)
+                    if min_key is not None:
+                        act_key = event.action.upper()
+                        if min_sev is not None:
+                            act_sev = _ACTION_SEVERITY.get(act_key, 1)
+                            if act_sev < min_sev:
                                 continue
-                        events.append(event)
+                        elif act_key != min_key:
+                            continue
+                    events.append(event)
 
         if len(events) > limit:
             return events[-limit:]
@@ -3417,7 +3413,7 @@ class AuditLogger:
         archived_sha256 = obj.get("archived_sha256")
         archived_bytes = obj.get("archived_bytes", 0)
         stamp = str(
-            obj.get("stamp") or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            obj.get("stamp") or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         )
         prev_ok = bool(obj.get("previous_chain_valid", True))
         prev_err_raw = obj.get("previous_error")
@@ -3967,183 +3963,182 @@ class AuditLogger:
         prev_ok = True
         prev_err: str | None = None
 
-        with self._flush_lock:
-            with self._thread_lock:
-                self._rotation_epoch += 1
-                self._res.close_data_fds()
-                with self._acquire_log_lock():
-                    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-                    intent_path: Path | None = None
-                    if self.enable_hash_chain:
-                        state_dir_pre = self._refresh_state_dir_cache()
-                        resolved_pre = self._get_resolved_anchor_path()
-                        intent_path = self._rotate_intent_path(
-                            state_dir_pre, resolved_pre
+        with self._flush_lock, self._thread_lock:
+            self._rotation_epoch += 1
+            self._res.close_data_fds()
+            with self._acquire_log_lock():
+                stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+                intent_path: Path | None = None
+                if self.enable_hash_chain:
+                    state_dir_pre = self._refresh_state_dir_cache()
+                    resolved_pre = self._get_resolved_anchor_path()
+                    intent_path = self._rotate_intent_path(
+                        state_dir_pre, resolved_pre
+                    )
+                    if intent_path.exists():
+                        _, pre_ok, _, _, _ = (
+                            self._try_recover_interrupted_rotate_locked(
+                                resolved_path=resolved_pre
+                            )
                         )
-                        if intent_path.exists():
-                            _, pre_ok, _, _, _ = (
-                                self._try_recover_interrupted_rotate_locked(
-                                    resolved_path=resolved_pre
-                                )
+                        if not pre_ok and intent_path.exists():
+                            corrupt_intent_bak = self._unique_rotated_backup_path(
+                                intent_path, stamp
                             )
-                            if not pre_ok and intent_path.exists():
-                                corrupt_intent_bak = self._unique_rotated_backup_path(
-                                    intent_path, stamp
-                                )
-                                with contextlib.suppress(OSError):
-                                    intent_path.rename(corrupt_intent_bak)
+                            with contextlib.suppress(OSError):
+                                intent_path.rename(corrupt_intent_bak)
 
-                    try:
-                        prev_ok, _, prev_err = self._verify_chain_locked(min_events=0)
-                    except Exception as exc:
-                        prev_ok = False
-                        prev_err = str(exc)
+                try:
+                    prev_ok, _, prev_err = self._verify_chain_locked(min_events=0)
+                except Exception as exc:
+                    prev_ok = False
+                    prev_err = str(exc)
 
-                    if self.log_path.exists():
-                        raw_old = self.log_path.read_bytes()
-                        archived_bytes = len(raw_old)
-                        archived_sha256 = hashlib.sha256(raw_old).hexdigest()
-                        archived_log = self._unique_rotated_backup_path(self.log_path, stamp)
-                    if self._head_path.exists():
-                        archived_head = self._unique_rotated_backup_path(self._head_path, stamp)
+                if self.log_path.exists():
+                    raw_old = self.log_path.read_bytes()
+                    archived_bytes = len(raw_old)
+                    archived_sha256 = hashlib.sha256(raw_old).hexdigest()
+                    archived_log = self._unique_rotated_backup_path(self.log_path, stamp)
+                if self._head_path.exists():
+                    archived_head = self._unique_rotated_backup_path(self._head_path, stamp)
 
-                    if self.enable_hash_chain:
-                        state_dir = self._refresh_state_dir_cache()
-                        anchors_path = state_dir / "audit_anchors.json"
-                        sentinel_path = state_dir / ".audit_registry.init"
-                        anchor_key = self._get_external_anchor_key(state_dir=state_dir)
-                        resolved_path = self._get_resolved_anchor_path()
-                        intent_path = self._rotate_intent_path(state_dir, resolved_path)
-                        with exclusive_file_lock(anchors_path):
-                            ext_seq, ext_hash, ext_ok, _ = (
-                                self._get_external_anchor_entry_locked(
-                                    state_dir=state_dir,
-                                    resolved_path=resolved_path,
-                                    anchor_key=anchor_key,
-                                )
-                            )
-                        intent_doc: dict[str, Any] = {
-                            "version": "1.0",
-                            "path": resolved_path,
-                            "reason": reason or "operator_rotation",
-                            "stamp": stamp,
-                            "archived_log": (
-                                str(archived_log) if archived_log is not None else None
-                            ),
-                            "archived_head": (
-                                str(archived_head) if archived_head is not None else None
-                            ),
-                            "archived_sha256": archived_sha256,
-                            "archived_bytes": archived_bytes,
-                            "previous_chain_valid": prev_ok,
-                            "previous_error": prev_err,
-                            "expected_ext_seq": ext_seq if ext_ok else 0,
-                            "expected_ext_hash": ext_hash if ext_ok else None,
-                            "ext_anchor_corrupt": not ext_ok,
-                        }
-                        intent_doc["mac_sha256"] = self._compute_rotate_intent_mac(
-                            intent_doc, anchor_key
-                        )
-                        if self._configured_key is not None:
-                            intent_doc["op_mac_sha256"] = (
-                                self._compute_rotate_intent_mac(
-                                    intent_doc, self._configured_key
-                                )
-                            )
-                        intent_bytes = (
-                            json.dumps(
-                                intent_doc,
-                                sort_keys=True,
-                                indent=2,
-                                ensure_ascii=False,
-                            )
-                            + "\n"
-                        ).encode("utf-8")
-                        atomic_write_bytes(intent_path, intent_bytes, sync=True)
-                        with contextlib.suppress(OSError):
-                            os.chmod(intent_path, 0o600)
-
-                    if archived_log is not None and self.log_path.exists():
-                        self.log_path.rename(archived_log)
-
-                    if archived_head is not None and self._head_path.exists():
-                        self._head_path.rename(archived_head)
-
-                    if self.enable_hash_chain:
-                        with exclusive_file_lock(anchors_path):
-                            anchors: dict[str, Any] = {}
-                            if anchors_path.exists():
-                                try:
-                                    anchors = self._read_external_anchors_locked(
-                                        anchors_path, anchor_key
-                                    )
-                                except Exception:
-                                    corrupt_anchor_bak = self._unique_rotated_backup_path(
-                                        anchors_path, stamp
-                                    )
-                                    anchors_path.rename(corrupt_anchor_bak)
-                                    anchors = {}
-                            norm_target = os.path.normcase(resolved_path)
-                            for k in list(anchors.keys()):
-                                if os.path.normcase(k) == norm_target:
-                                    del anchors[k]
-                            self._sentinel_verified_dir = None
-                            self._compact_wal_and_write_anchors_locked(
+                if self.enable_hash_chain:
+                    state_dir = self._refresh_state_dir_cache()
+                    anchors_path = state_dir / "audit_anchors.json"
+                    sentinel_path = state_dir / ".audit_registry.init"
+                    anchor_key = self._get_external_anchor_key(state_dir=state_dir)
+                    resolved_path = self._get_resolved_anchor_path()
+                    intent_path = self._rotate_intent_path(state_dir, resolved_path)
+                    with exclusive_file_lock(anchors_path):
+                        ext_seq, ext_hash, ext_ok, _ = (
+                            self._get_external_anchor_entry_locked(
                                 state_dir=state_dir,
-                                anchors=anchors,
+                                resolved_path=resolved_path,
                                 anchor_key=anchor_key,
-                                anchors_path=anchors_path,
-                                sentinel_path=sentinel_path,
-                                sync=True,
-                                exclude_norm_path=norm_target,
-                                corrupt_wal_backup_stamp=stamp,
                             )
-
-                    self._audit_degraded = False
-                    self._last_audit_error = None
-                    self._cached_corrupt = False
-                    self._chain_initialized = False
-                    self._had_audit_log = False
-                    self._cached_seq = 0
-                    self._cached_hash = _GENESIS_HASH
-                    self._cached_log_size = 0
-                    self._cached_file_mtime_ns = None
-                    self._cached_tail_offset = 0
-                    self._cached_tail_bytes = None
-                    self._cached_head_bytes = None
-                    self._cached_anchors_stat = None
-                    self._cached_wal_stat = None
-                    self._last_anchored_seq = 0
-                    self._pending_fsync = False
-                    self._pending_anchor_sync = False
-
-                    genesis_event = self._build_rotation_genesis_event(
-                        reason=reason,
-                        archived_log=archived_log,
-                        archived_head=archived_head,
-                        archived_sha256=archived_sha256,
-                        archived_bytes=archived_bytes,
-                        prev_ok=prev_ok,
-                        prev_err=prev_err,
+                        )
+                    intent_doc: dict[str, Any] = {
+                        "version": "1.0",
+                        "path": resolved_path,
+                        "reason": reason or "operator_rotation",
+                        "stamp": stamp,
+                        "archived_log": (
+                            str(archived_log) if archived_log is not None else None
+                        ),
+                        "archived_head": (
+                            str(archived_head) if archived_head is not None else None
+                        ),
+                        "archived_sha256": archived_sha256,
+                        "archived_bytes": archived_bytes,
+                        "previous_chain_valid": prev_ok,
+                        "previous_error": prev_err,
+                        "expected_ext_seq": ext_seq if ext_ok else 0,
+                        "expected_ext_hash": ext_hash if ext_ok else None,
+                        "ext_anchor_corrupt": not ext_ok,
+                    }
+                    intent_doc["mac_sha256"] = self._compute_rotate_intent_mac(
+                        intent_doc, anchor_key
                     )
-                    gen_key_bytes = (
-                        self._get_effective_key() if self.enable_hash_chain else None
-                    )
-                    if not self._parent_ensured:
-                        self.log_path.parent.mkdir(parents=True, exist_ok=True)
-                        self._parent_ensured = True
-                    res = self._write_batch_locked(
-                        [genesis_event],
-                        prev_seq=0,
-                        prev_hash=_GENESIS_HASH,
-                        key_bytes=gen_key_bytes,
-                        force_sync=True,
-                    )[0]
-                    if res.ok and intent_path is not None:
-                        with contextlib.suppress(OSError):
-                            intent_path.unlink(missing_ok=True)
+                    if self._configured_key is not None:
+                        intent_doc["op_mac_sha256"] = (
+                            self._compute_rotate_intent_mac(
+                                intent_doc, self._configured_key
+                            )
+                        )
+                    intent_bytes = (
+                        json.dumps(
+                            intent_doc,
+                            sort_keys=True,
+                            indent=2,
+                            ensure_ascii=False,
+                        )
+                        + "\n"
+                    ).encode("utf-8")
+                    atomic_write_bytes(intent_path, intent_bytes, sync=True)
+                    with contextlib.suppress(OSError):
+                        os.chmod(intent_path, 0o600)
 
-                self._res.close_fds()
+                if archived_log is not None and self.log_path.exists():
+                    self.log_path.rename(archived_log)
+
+                if archived_head is not None and self._head_path.exists():
+                    self._head_path.rename(archived_head)
+
+                if self.enable_hash_chain:
+                    with exclusive_file_lock(anchors_path):
+                        anchors: dict[str, Any] = {}
+                        if anchors_path.exists():
+                            try:
+                                anchors = self._read_external_anchors_locked(
+                                    anchors_path, anchor_key
+                                )
+                            except Exception:
+                                corrupt_anchor_bak = self._unique_rotated_backup_path(
+                                    anchors_path, stamp
+                                )
+                                anchors_path.rename(corrupt_anchor_bak)
+                                anchors = {}
+                        norm_target = os.path.normcase(resolved_path)
+                        for k in list(anchors.keys()):
+                            if os.path.normcase(k) == norm_target:
+                                del anchors[k]
+                        self._sentinel_verified_dir = None
+                        self._compact_wal_and_write_anchors_locked(
+                            state_dir=state_dir,
+                            anchors=anchors,
+                            anchor_key=anchor_key,
+                            anchors_path=anchors_path,
+                            sentinel_path=sentinel_path,
+                            sync=True,
+                            exclude_norm_path=norm_target,
+                            corrupt_wal_backup_stamp=stamp,
+                        )
+
+                self._audit_degraded = False
+                self._last_audit_error = None
+                self._cached_corrupt = False
+                self._chain_initialized = False
+                self._had_audit_log = False
+                self._cached_seq = 0
+                self._cached_hash = _GENESIS_HASH
+                self._cached_log_size = 0
+                self._cached_file_mtime_ns = None
+                self._cached_tail_offset = 0
+                self._cached_tail_bytes = None
+                self._cached_head_bytes = None
+                self._cached_anchors_stat = None
+                self._cached_wal_stat = None
+                self._last_anchored_seq = 0
+                self._pending_fsync = False
+                self._pending_anchor_sync = False
+
+                genesis_event = self._build_rotation_genesis_event(
+                    reason=reason,
+                    archived_log=archived_log,
+                    archived_head=archived_head,
+                    archived_sha256=archived_sha256,
+                    archived_bytes=archived_bytes,
+                    prev_ok=prev_ok,
+                    prev_err=prev_err,
+                )
+                gen_key_bytes = (
+                    self._get_effective_key() if self.enable_hash_chain else None
+                )
+                if not self._parent_ensured:
+                    self.log_path.parent.mkdir(parents=True, exist_ok=True)
+                    self._parent_ensured = True
+                res = self._write_batch_locked(
+                    [genesis_event],
+                    prev_seq=0,
+                    prev_hash=_GENESIS_HASH,
+                    key_bytes=gen_key_bytes,
+                    force_sync=True,
+                )[0]
+                if res.ok and intent_path is not None:
+                    with contextlib.suppress(OSError):
+                        intent_path.unlink(missing_ok=True)
+
+            self._res.close_fds()
 
         if not res.ok:
             raise SchemaDriftError(

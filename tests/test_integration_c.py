@@ -1776,7 +1776,7 @@ def test_integration_coverage_engine_normalizer_and_worker_edge_paths(tmp_path: 
     assert v_tags.action in (RiskAction.BLOCK_CALL, RiskAction.KILL_CONNECTION)
 
     # N9 real >max_scan_bytes (262 KiB) semantic leaf concatenation bounded seam across content[].text and structuredContent
-    b64_sec = base64.b64encode((b'token=sk' + b'-proj-seam1234567890abcdef1234567890')).decode("ascii")
+    b64_sec = base64.b64encode(b'token=sk' + b'-proj-seam1234567890abcdef1234567890').decode("ascii")
     split_pt = len(b64_sec) // 2
     oversized_n9 = {
         "content": [{"type": "text", "text": ("safe filler line.\n" * 7800) + b64_sec[:split_pt]}],
@@ -1828,7 +1828,7 @@ def test_integration_coverage_engine_normalizer_and_worker_edge_paths(tmp_path: 
     assert isinstance(b_multi.depth_limit_exceeded, bool)
 
     # Misaligned Base64 subtokens with escaped/equals boundaries
-    b64_mis = base64.b64encode((b'sk' + b'-proj-misalign1234567890abcdef1234')).decode("ascii")
+    b64_mis = base64.b64encode(b'sk' + b'-proj-misalign1234567890abcdef1234').decode("ascii")
     v_mis = pipe.evaluate_text(
         f"\\n{b64_mis}=== data={b64_mis}=suffix =={b64_mis}=tail!",
         target=ScanTarget.TOOL_RESULT,

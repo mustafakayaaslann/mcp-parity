@@ -755,6 +755,14 @@ class _UnsupportedUpstreamProtocolError(_CatalogPaginationError):
     """
 
 
+def _close_subprocess_transport(proc: asyncio.subprocess.Process) -> None:
+    """Close a finished probe process's transport and its pipe transports."""
+    transport = getattr(proc, "_transport", None)
+    if transport is not None:
+        with contextlib.suppress(Exception):
+            transport.close()
+
+
 def _check_upstream_init_protocol(init_result: Mapping[str, Any]) -> None:
     """Apply wrap's upstream-initialize version check during pin/verify discovery."""
     if "protocolVersion" not in init_result:
@@ -1185,7 +1193,7 @@ async def _fetch_schemas_http(
                                 opt_tools[LEGACY_PROTOCOL_VERSION] = full_tools_res
                 except _CatalogPaginationError:
                     raise
-                except Exception:
+                except Exception:  # noqa: S110 - optional legacy-variant probe; the base catalog stays authoritative
                     pass
                 finally:
                     if opt_sid:
@@ -1261,7 +1269,8 @@ async def _fetch_schemas_stdio(
             env=env,
             limit=cfg.max_line_bytes,
         )
-        assert proc.stdin is not None and proc.stdout is not None
+        if proc.stdin is None or proc.stdout is None:
+            raise RuntimeError("internal invariant violated: proc.stdin is not None and proc.stdout is not None")
 
         async def _send_and_read(
             payload: dict[str, Any], expect_id: int | None
@@ -1378,16 +1387,26 @@ async def _fetch_schemas_stdio(
             with contextlib.suppress(Exception):
                 if proc.stdin and not proc.stdin.is_closing():
                     proc.stdin.close()
+            grace_sec = cfg.schema_lock.kill_grace_ms / 1000.0
             if proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     proc.terminate()
                 try:
-                    await asyncio.wait_for(proc.wait(), timeout=cfg.schema_lock.kill_grace_ms / 1000.0)
+                    await asyncio.wait_for(proc.wait(), timeout=grace_sec)
                 except TimeoutError:
                     with contextlib.suppress(ProcessLookupError):
                         proc.kill()
-                    with contextlib.suppress(Exception):
-                        await proc.wait()
+            # Process.wait() also waits until the stdout/stderr pipes are
+            # closed. Run it even when the server has already exited (for
+            # example after EOF), so asyncio.run() does not close the loop with
+            # the pipe transports still open; Windows (Proactor) reports those
+            # as unclosed-transport ResourceWarnings at garbage collection.
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(proc.wait(), timeout=max(grace_sec, 1.0))
+            _close_subprocess_transport(proc)
+            # Let the transports' deferred connection_lost callbacks run.
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
 
     variants: dict[str, _SchemaTuple] = {}
     errors: list[Exception] = []
@@ -1447,7 +1466,7 @@ async def _fetch_schemas_stdio(
                     opt_tools[LEGACY_PROTOCOL_VERSION] = opt_tup[1]
             except _CatalogPaginationError:
                 raise
-            except Exception:
+            except Exception:  # noqa: S110 - optional legacy-variant probe; the base catalog stays authoritative
                 pass
 
     holder = _LAST_FETCHED_PROTOCOL_VARIANTS.get(None)
@@ -2188,7 +2207,7 @@ async def _run_http_stdio_bridge(
                                 return None
                             bridge_session_id = init_resp_hdrs.get("mcp-session-id")
                             up_proto = res_obj.get("protocolVersion")
-                            bridge_version = client_req_proto or LEGACY_PROTOCOL_VERSION
+                            bridge_version = client_req_proto or LEGACY_PROTOCOL_VERSION  # noqa: B023 - closure is called and awaited within this loop iteration
                             if is_fallback:
                                 upstream_era = LEGACY_PROTOCOL_VERSION
                             else:
@@ -2200,7 +2219,7 @@ async def _run_http_stdio_bridge(
                                 if upstream_era == MODERN_PROTOCOL_VERSION and bridge_session_id is None:
                                     upstream_era = LEGACY_PROTOCOL_VERSION
                             out_init = dict(init_first)
-                            out_init["id"] = req_id
+                            out_init["id"] = req_id  # noqa: B023 - closure is called and awaited within this loop iteration
                             return out_init
 
                         # Try legacy initialize first only when the client explicitly asked for a 2025 revision
@@ -2667,9 +2686,9 @@ async def _run_http_stdio_bridge(
                     async def _deliver_or_fail_closed(msg_obj: dict[str, Any]) -> bool:
                         nonlocal emitted_for_req, bridge_line_violation
                         if "error" not in msg_obj and await _enforce_audit_health():
-                            if not emitted_for_req and req_id_val is not None:
+                            if not emitted_for_req and req_id_val is not None:  # noqa: B023 - closure is called and awaited within this loop iteration
                                 _write_ndjson_stdout(
-                                    make_audit_degraded_error().to_jsonrpc_error_dict(req_id_val)
+                                    make_audit_degraded_error().to_jsonrpc_error_dict(req_id_val)  # noqa: B023 - closure is called and awaited within this loop iteration
                                 )
                                 emitted_for_req = True
                             return False
@@ -2687,7 +2706,7 @@ async def _run_http_stdio_bridge(
                             out_id = (
                                 None
                                 if ("method" in out_obj and "id" not in out_obj)
-                                else out_obj.get("id", req_id_val)
+                                else out_obj.get("id", req_id_val)  # noqa: B023 - closure is called and awaited within this loop iteration
                             )
                             out_err = PolicyViolationError(
                                 f"Outbound proxy --stdio NDJSON line exceeded max_line_bytes ({cfg.max_line_bytes} bytes); terminating session",
@@ -4140,7 +4159,8 @@ def cmd_verify(
         )
         return
 
-    assert target is not None
+    if target is None:
+        raise RuntimeError("internal invariant violated: target is not None")
     if server_id not in doc.servers:
         telemetry.console.print(
             f"[red]Server '{server_id}' is not pinned in {cfg.schema_lock.lockfile_path}[/red]"

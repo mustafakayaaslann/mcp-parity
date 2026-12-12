@@ -441,50 +441,49 @@ class TokenAndAuthGuard:
                 transport=transport,
                 follow_redirects=False,
                 timeout=self._config.cimd_timeout_seconds,
-            ) as client:
-                with client.stream("GET", jwks_url, headers={"Accept": "application/json"}) as resp:
-                    if 300 <= resp.status_code < 400:
+            ) as client, client.stream("GET", jwks_url, headers={"Accept": "application/json"}) as resp:
+                if 300 <= resp.status_code < 400:
+                    raise CimdSsrfError(
+                        f"HTTP redirect blocked during JWKS fetch (status {resp.status_code})",
+                        data={"url": jwks_url, "status_code": resp.status_code},
+                    )
+                if resp.status_code != 200:
+                    raise CimdSsrfError(
+                        f"JWKS fetch returned unexpected HTTP {resp.status_code}",
+                        data={"url": jwks_url, "status_code": resp.status_code},
+                    )
+
+                media_type = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                if media_type and media_type not in _ALLOWED_JWKS_CONTENT_TYPES:
+                    raise CimdSsrfError(
+                        f"Invalid JWKS Content-Type '{media_type}'",
+                        data={"url": jwks_url, "content_type": media_type},
+                    )
+
+                raw_len = resp.headers.get("content-length")
+                if raw_len is not None:
+                    try:
+                        declared_len = int(raw_len)
+                    except ValueError as exc:
                         raise CimdSsrfError(
-                            f"HTTP redirect blocked during JWKS fetch (status {resp.status_code})",
-                            data={"url": jwks_url, "status_code": resp.status_code},
-                        )
-                    if resp.status_code != 200:
+                            "Invalid Content-Length header on JWKS response",
+                            data={"url": jwks_url},
+                        ) from exc
+                    if declared_len > max_bytes:
                         raise CimdSsrfError(
-                            f"JWKS fetch returned unexpected HTTP {resp.status_code}",
-                            data={"url": jwks_url, "status_code": resp.status_code},
+                            f"JWKS Content-Length {declared_len} exceeds limit {max_bytes}",
+                            data={"url": jwks_url, "max_bytes": max_bytes},
                         )
 
-                    media_type = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-                    if media_type and media_type not in _ALLOWED_JWKS_CONTENT_TYPES:
+                buf = bytearray()
+                for chunk in resp.iter_bytes():
+                    buf.extend(chunk)
+                    if len(buf) > max_bytes:
                         raise CimdSsrfError(
-                            f"Invalid JWKS Content-Type '{media_type}'",
-                            data={"url": jwks_url, "content_type": media_type},
+                            f"JWKS response body exceeds {max_bytes} bytes limit",
+                            data={"url": jwks_url, "max_bytes": max_bytes},
                         )
-
-                    raw_len = resp.headers.get("content-length")
-                    if raw_len is not None:
-                        try:
-                            declared_len = int(raw_len)
-                        except ValueError as exc:
-                            raise CimdSsrfError(
-                                "Invalid Content-Length header on JWKS response",
-                                data={"url": jwks_url},
-                            ) from exc
-                        if declared_len > max_bytes:
-                            raise CimdSsrfError(
-                                f"JWKS Content-Length {declared_len} exceeds limit {max_bytes}",
-                                data={"url": jwks_url, "max_bytes": max_bytes},
-                            )
-
-                    buf = bytearray()
-                    for chunk in resp.iter_bytes():
-                        buf.extend(chunk)
-                        if len(buf) > max_bytes:
-                            raise CimdSsrfError(
-                                f"JWKS response body exceeds {max_bytes} bytes limit",
-                                data={"url": jwks_url, "max_bytes": max_bytes},
-                            )
-                    body_bytes = bytes(buf)
+                body_bytes = bytes(buf)
         except httpx.TimeoutException as exc:
             raise UpstreamTimeoutError(
                 f"Timed out fetching JWKS from '{jwks_url}'",
@@ -522,50 +521,49 @@ class TokenAndAuthGuard:
                 transport=transport,
                 follow_redirects=False,
                 timeout=self._config.cimd_timeout_seconds,
-            ) as client:
-                async with client.stream("GET", jwks_url, headers={"Accept": "application/json"}) as resp:
-                    if 300 <= resp.status_code < 400:
+            ) as client, client.stream("GET", jwks_url, headers={"Accept": "application/json"}) as resp:
+                if 300 <= resp.status_code < 400:
+                    raise CimdSsrfError(
+                        f"HTTP redirect blocked during JWKS fetch (status {resp.status_code})",
+                        data={"url": jwks_url, "status_code": resp.status_code},
+                    )
+                if resp.status_code != 200:
+                    raise CimdSsrfError(
+                        f"JWKS fetch returned unexpected HTTP {resp.status_code}",
+                        data={"url": jwks_url, "status_code": resp.status_code},
+                    )
+
+                media_type = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                if media_type and media_type not in _ALLOWED_JWKS_CONTENT_TYPES:
+                    raise CimdSsrfError(
+                        f"Invalid JWKS Content-Type '{media_type}'",
+                        data={"url": jwks_url, "content_type": media_type},
+                    )
+
+                raw_len = resp.headers.get("content-length")
+                if raw_len is not None:
+                    try:
+                        declared_len = int(raw_len)
+                    except ValueError as exc:
                         raise CimdSsrfError(
-                            f"HTTP redirect blocked during JWKS fetch (status {resp.status_code})",
-                            data={"url": jwks_url, "status_code": resp.status_code},
-                        )
-                    if resp.status_code != 200:
+                            "Invalid Content-Length header on JWKS response",
+                            data={"url": jwks_url},
+                        ) from exc
+                    if declared_len > max_bytes:
                         raise CimdSsrfError(
-                            f"JWKS fetch returned unexpected HTTP {resp.status_code}",
-                            data={"url": jwks_url, "status_code": resp.status_code},
+                            f"JWKS Content-Length {declared_len} exceeds limit {max_bytes}",
+                            data={"url": jwks_url, "max_bytes": max_bytes},
                         )
 
-                    media_type = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-                    if media_type and media_type not in _ALLOWED_JWKS_CONTENT_TYPES:
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    buf.extend(chunk)
+                    if len(buf) > max_bytes:
                         raise CimdSsrfError(
-                            f"Invalid JWKS Content-Type '{media_type}'",
-                            data={"url": jwks_url, "content_type": media_type},
+                            f"JWKS response body exceeds {max_bytes} bytes limit",
+                            data={"url": jwks_url, "max_bytes": max_bytes},
                         )
-
-                    raw_len = resp.headers.get("content-length")
-                    if raw_len is not None:
-                        try:
-                            declared_len = int(raw_len)
-                        except ValueError as exc:
-                            raise CimdSsrfError(
-                                "Invalid Content-Length header on JWKS response",
-                                data={"url": jwks_url},
-                            ) from exc
-                        if declared_len > max_bytes:
-                            raise CimdSsrfError(
-                                f"JWKS Content-Length {declared_len} exceeds limit {max_bytes}",
-                                data={"url": jwks_url, "max_bytes": max_bytes},
-                            )
-
-                    buf = bytearray()
-                    async for chunk in resp.aiter_bytes():
-                        buf.extend(chunk)
-                        if len(buf) > max_bytes:
-                            raise CimdSsrfError(
-                                f"JWKS response body exceeds {max_bytes} bytes limit",
-                                data={"url": jwks_url, "max_bytes": max_bytes},
-                            )
-                    body_bytes = bytes(buf)
+                body_bytes = bytes(buf)
         except httpx.TimeoutException as exc:
             raise UpstreamTimeoutError(
                 f"Timed out fetching JWKS from '{jwks_url}'",
@@ -612,7 +610,7 @@ class TokenAndAuthGuard:
                     continue
             try:
                 key_obj = PyJWK.from_dict(jwk_item).key
-            except Exception:
+            except Exception:  # noqa: S112 - unparseable JWK is skipped; with no usable key the token is rejected below
                 continue
             if _is_compatible_asymmetric_key(key_obj, alg):
                 key_weakness = _weak_asymmetric_key_message(key_obj)

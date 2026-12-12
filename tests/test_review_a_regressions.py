@@ -108,7 +108,7 @@ class _RawScriptedUpstream:
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}/mcp"
 
-    async def start(self) -> "_RawScriptedUpstream":
+    async def start(self) -> _RawScriptedUpstream:
         self._server = await asyncio.start_server(self._conn, "127.0.0.1", 0)
         self.port = int(self._server.sockets[0].getsockname()[1])
         return self
@@ -168,7 +168,7 @@ class _Heartbeat:
         self._stop: bool = False
         self._task: asyncio.Task[None] | None = None
 
-    def start(self) -> "_Heartbeat":
+    def start(self) -> _Heartbeat:
         self._stop = False
         self.max_gap = 0.0
         self.ticks = 0
@@ -1614,7 +1614,7 @@ async def test_r_a8_upstream_big_header_chunk_line_and_httpx_transport_errors(tm
             )
         if m == "superscript":
             return (
-                "HTTP/1.1 ²00 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}".encode("utf-8"),
+                "HTTP/1.1 ²00 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}".encode(),
                 True,
             )
         return _http_resp(200, b"{}")

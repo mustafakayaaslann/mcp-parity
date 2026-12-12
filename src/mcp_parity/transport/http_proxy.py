@@ -942,7 +942,8 @@ class StreamableHttpProxy:
         """Start (if needed) and serve HTTP requests indefinitely until cancelled."""
         if self._server is None:
             await self.start()
-        assert self._server is not None
+        if self._server is None:
+            raise RuntimeError("internal invariant violated: self._server is not None")
         async with self._server:
             await self._server.serve_forever()
 
@@ -1191,7 +1192,7 @@ class StreamableHttpProxy:
                 resp = await client.send(req, stream=True)
                 await resp.aclose()
 
-    def as_asgi_app(self) -> "ShieldASGIAdapter":
+    def as_asgi_app(self) -> ShieldASGIAdapter:
         """Return an ASGI 3.0 callable wrapping this proxy."""
         return ShieldASGIAdapter(self)
 
@@ -2610,7 +2611,7 @@ class StreamableHttpProxy:
                 timeout=self.config.upstream_timeout_seconds,
             )
         except _KillSwitchAbortedError:
-            raise self._halted_error()
+            raise self._halted_error() from None
         if self._tripped:
             with contextlib.suppress(Exception):
                 writer.close()
@@ -2710,7 +2711,7 @@ class StreamableHttpProxy:
                         abort_event=session_abort_event,
                     )
                 except (_KillSwitchAbortedError, _SessionClosedAbortedError, SessionHaltedError):
-                    raise self._halted_error()
+                    raise self._halted_error() from None
                 except (EOFError, ConnectionResetError, BrokenPipeError, asyncio.IncompleteReadError) as exc:
                     if self._tripped:
                         raise self._halted_error() from exc
@@ -2742,7 +2743,7 @@ class StreamableHttpProxy:
                             abort_event=session_abort_event,
                         )
                     except (_KillSwitchAbortedError, _SessionClosedAbortedError):
-                        raise self._halted_error()
+                        raise self._halted_error() from None
                     except asyncio.LimitOverrunError as exc:
                         raise HeaderMismatchError(
                             "Upstream HTTP header section too large",
@@ -2957,10 +2958,10 @@ class StreamableHttpProxy:
 
                     async def _iter_raw_sse() -> AsyncIterator[bytes]:
                         try:
-                            if is_chunked:
+                            if is_chunked:  # noqa: B023 - the loop exits through the return below, so captured values never change
                                 while True:
                                     sz_line = await self._await_with_abort(
-                                        reader_ref.readuntil(b"\r\n"),
+                                        reader_ref.readuntil(b"\r\n"),  # noqa: B023 - the loop exits through the return below, so captured values never change
                                         timeout=timeout_s,
                                         abort_event=session_abort_event,
                                     )
@@ -2972,7 +2973,7 @@ class StreamableHttpProxy:
                                         trailer_bytes = 0
                                         while True:
                                             t_line = await self._await_with_abort(
-                                                reader_ref.readuntil(b"\r\n"),
+                                                reader_ref.readuntil(b"\r\n"),  # noqa: B023 - the loop exits through the return below, so captured values never change
                                                 timeout=timeout_s,
                                                 abort_event=session_abort_event,
                                             )
@@ -2991,23 +2992,23 @@ class StreamableHttpProxy:
                                             },
                                         )
                                     chunk = await self._await_with_abort(
-                                        reader_ref.readexactly(sz),
+                                        reader_ref.readexactly(sz),  # noqa: B023 - the loop exits through the return below, so captured values never change
                                         timeout=timeout_s,
                                         abort_event=session_abort_event,
                                     )
                                     crlf = await self._await_with_abort(
-                                        reader_ref.readexactly(2),
+                                        reader_ref.readexactly(2),  # noqa: B023 - the loop exits through the return below, so captured values never change
                                         timeout=timeout_s,
                                         abort_event=session_abort_event,
                                     )
                                     if crlf != b"\r\n":
                                         raise HeaderMismatchError("Missing CRLF in upstream chunked SSE")
                                     yield chunk
-                            elif sse_cl is not None:
-                                remaining = sse_cl
+                            elif sse_cl is not None:  # noqa: B023 - the loop exits through the return below, so captured values never change
+                                remaining = sse_cl  # noqa: B023 - the loop exits through the return below, so captured values never change
                                 while remaining > 0:
                                     raw_chunk = await self._await_with_abort(
-                                        reader_ref.read(min(8192, remaining)),
+                                        reader_ref.read(min(8192, remaining)),  # noqa: B023 - the loop exits through the return below, so captured values never change
                                         timeout=timeout_s,
                                         abort_event=session_abort_event,
                                     )
@@ -3024,7 +3025,7 @@ class StreamableHttpProxy:
                             else:
                                 while True:
                                     raw_chunk = await self._await_with_abort(
-                                        reader_ref.read(8192),
+                                        reader_ref.read(8192),  # noqa: B023 - the loop exits through the return below, so captured values never change
                                         timeout=timeout_s,
                                         abort_event=session_abort_event,
                                     )
@@ -3047,10 +3048,10 @@ class StreamableHttpProxy:
                     async def _close_sse() -> None:
                         if self._tripped or (session_abort_event is not None and session_abort_event.is_set()):
                             with contextlib.suppress(Exception):
-                                transport = getattr(writer_ref, "transport", None)
+                                transport = getattr(writer_ref, "transport", None)  # noqa: B023 - the loop exits through the return below, so captured values never change
                                 if transport is not None:
                                     transport.abort()
-                        self._release_upstream_conn(reader_ref, writer_ref, close=True)
+                        self._release_upstream_conn(reader_ref, writer_ref, close=True)  # noqa: B023 - the loop exits through the return below, so captured values never change
 
                     up_sse_sid = _extract_validated_upstream_session_id(
                         resp_headers, allow_session_id=allow_upstream_session_id
@@ -3130,7 +3131,7 @@ class StreamableHttpProxy:
                             },
                         )
                 except (_KillSwitchAbortedError, _SessionClosedAbortedError):
-                    raise self._halted_error()
+                    raise self._halted_error() from None
                 except _UpstreamResponseTooLargeError:
                     raise
                 except ShieldError:
@@ -3183,7 +3184,7 @@ class StreamableHttpProxy:
         try:
             pinned = await self._await_with_abort(self._ensure_upstream_pinned())
         except (_KillSwitchAbortedError, _SessionClosedAbortedError):
-            raise self._halted_error()
+            raise self._halted_error() from None
         if self._tripped:
             raise self._halted_error()
         if self._can_fast_pool:
@@ -3212,7 +3213,7 @@ class StreamableHttpProxy:
         try:
             upstream_resp = await self._await_with_abort(client.send(req, stream=True))
         except (_KillSwitchAbortedError, _SessionClosedAbortedError):
-            raise self._halted_error()
+            raise self._halted_error() from None
         except Exception as exc:
             if self._tripped:
                 raise self._halted_error() from exc
@@ -3286,7 +3287,7 @@ class StreamableHttpProxy:
                 )
             )
         except (_KillSwitchAbortedError, _SessionClosedAbortedError):
-            raise self._halted_error()
+            raise self._halted_error() from None
         except Exception as exc:
             if self._tripped:
                 raise self._halted_error() from exc
@@ -4637,7 +4638,8 @@ class StreamableHttpProxy:
                 return _method_not_allowed_response(
                     allow_hdr, ShieldErrorReason.METHOD_NOT_ALLOWED.value, extract_id_best_effort(body_bytes)
                 )
-            assert bound_sess_rec is not None
+            if bound_sess_rec is None:
+                raise RuntimeError("internal invariant violated: bound_sess_rec is not None")
             set_audit_protocol_version(bound_sess_proto)
             try:
                 await self._await_with_abort(self._ensure_upstream_pinned())
@@ -5084,7 +5086,8 @@ class StreamableHttpProxy:
             and spoken_version >= MODERN_PROTOCOL_VERSION
         )
 
-        assert not isinstance(envelope, list)
+        if isinstance(envelope, list):
+            raise RuntimeError("internal invariant violated: not isinstance(envelope, list)")
         if isinstance(envelope, JsonRpcResponse) and spoken_version >= MODERN_PROTOCOL_VERSION:
             resp_err = ShieldError(
                 "JSON-RPC responses must not be POSTed by client in MCP 2026-07-28",
@@ -5975,7 +5978,8 @@ class StreamableHttpProxy:
                 req_id=req_id,
             )
             if init_err_resp is not None or sess_rec is None:
-                assert init_err_resp is not None
+                if init_err_resp is None:
+                    raise RuntimeError("internal invariant violated: init_err_resp is not None")
                 return init_err_resp
             if self._tripped:
                 return _json_error_response(self._halted_error(), req_id)
@@ -6213,7 +6217,8 @@ class StreamableHttpProxy:
                 req_id=req_id,
             )
             if init_err_resp is not None or sess_rec is None:
-                assert init_err_resp is not None
+                if init_err_resp is None:
+                    raise RuntimeError("internal invariant violated: init_err_resp is not None")
                 return init_err_resp
             relay_resp_hdrs = [
                 ("Mcp-Session-Id", sess_rec.proxy_sid),
@@ -6468,7 +6473,7 @@ class StreamableHttpProxy:
                 await self._write_buffered_http(writer, _service_unavailable_response(), close_conn=True)
                 with contextlib.suppress(Exception):
                     writer.write_eof()
-            except Exception:
+            except Exception:  # noqa: S110 - best-effort 503 to a connection that is being rejected and closed
                 pass
             finally:
                 with contextlib.suppress(Exception):
