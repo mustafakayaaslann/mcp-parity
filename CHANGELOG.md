@@ -4,6 +4,13 @@ All notable changes to `mcp-parity` will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Stricter lint (`pyproject.toml`, `src/`, `tests/`):** `ruff check` now also runs flake8-bugbear (`B`), pyupgrade (`UP`), flake8-bandit (`S`) and flake8-simplify (`SIM`). All findings in `src/` and `tests/` were fixed or, where they are false positives, marked line by line with `# noqa: CODE` and a reason. Test code ignores the bandit rules that fixtures trip on purpose (asserts, fake secrets and weak keys, `/tmp` paths, subprocesses). Three style rules stay off (`SIM102`, `SIM103`, `SIM114`) because their rewrites make the security checks harder to review. Silent `except` blocks in `src/` were reviewed; none of them turns a refusal into an allow.
+- **Warnings fail the test run (`pyproject.toml`, `tests/`):** pytest runs with `filterwarnings = ["error"]`. Only three narrow cases are ignored, each with a reason in the config: mcp-parity's own `SECURITY WARNING` operator warnings, the `ttlMs` fail-safe warning (tests that check these use `pytest.warns`), and asyncio subprocess pipes that are already closing when a test's event loop shuts down. The AK-02 crash tests now close their child process pipes.
+
+### Fixed
+- **Invariant checks survive `python -O` (`cli/app.py`, `protocol/headers.py`, `schema_lock/`, `transport/`):** The 21 `assert` statements in `src/` were runtime invariants (for example that a sanitized payload is a dict before it is forwarded). `python -O` removes asserts, so these checks would have disappeared under optimisation. They are now explicit checks that raise `RuntimeError`, which the existing fail-closed handlers already catch. Normal runs behave the same.
+
 ## [0.2.1] - 2026-12-12
 
 ### Added

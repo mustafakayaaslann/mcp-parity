@@ -91,9 +91,31 @@ target-version = "py312"
 extend-exclude = ["experiments", "scripts"]
 
 [tool.ruff.lint]
-# Conservative set: pyflakes (F) plus pycodestyle syntax/statement errors (E4, E7, E9).
-# Catches undefined names, unused imports/variables and redefinitions; no style rewrites.
-select = ["E4", "E7", "E9", "F"]
+# pyflakes (F) and pycodestyle syntax/statement errors (E4, E7, E9), plus
+# flake8-bugbear (B), pyupgrade (UP), flake8-bandit (S) and flake8-simplify (SIM).
+# False positives are silenced line by line with `# noqa: CODE` and a reason;
+# only test code gets file-wide ignores (below).
+select = ["E4", "E7", "E9", "F", "B", "UP", "S", "SIM"]
+# Three flake8-simplify style rules are off, because their rewrites make the
+# security checks harder to review, not safer:
+#   SIM102 (collapse nested ifs): nested guards read as "if both values are
+#          present, then they must match" in the auth and header checks.
+#   SIM103 (return the condition directly): explicit return True/False keeps
+#          each detection rule on its own lines instead of one long expression.
+#   SIM114 (merge if-branches with identical bodies): each branch stands for a
+#          separate detection reason.
+ignore = ["SIM102", "SIM103", "SIM114"]
+
+[tool.ruff.lint.flake8-bugbear]
+# Typer declares CLI parameters through call defaults; they are immutable markers.
+extend-immutable-calls = ["typer.Argument", "typer.Option"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test code: bare asserts are how pytest checks results (S101); fixtures use fake
+# secrets, short or weak keys, /tmp paths, 0.0.0.0 and seeded randomness on
+# purpose to exercise the proxy's guards (S104-S108, S311, S505); and tests spawn
+# the proxy and helper servers as subprocesses with fixed argument lists (S603, S607).
+"tests/**" = ["S101", "S104", "S105", "S106", "S107", "S108", "S311", "S505", "S603", "S607"]
 
 [tool.pytest.ini_options]
 minversion = "8.3"
@@ -107,6 +129,19 @@ markers = [
     "integration: Live 127.0.0.1:0 HTTP/SSE and stdio subprocess tests",
     "security: Attack vector and 0 False-Negative mandatory gate tests",
     "perf: Latency and memory budget benchmark tests",
+]
+# Any warning fails the test run. The ignores below are narrow and explained.
+filterwarnings = [
+    "error",
+    # mcp-parity's own operator warnings. Many tests run the proxy without
+    # operator keys or with TOFU pinning on purpose. Tests that check these
+    # warnings use pytest.warns, which records them regardless of this filter.
+    "ignore:SECURITY WARNING:UserWarning",
+    "ignore:Malformed .*ttlMs.*failing safe:UserWarning",
+    # Subprocess pipes that are already closing when a test's event loop shuts
+    # down: killed scan workers are reaped by a background task that a short test
+    # loop does not wait for. Pipes that were never closed still fail the run.
+    "ignore:unclosed transport <_Unix(Read|Write)PipeTransport closing:ResourceWarning",
 ]
 
 
