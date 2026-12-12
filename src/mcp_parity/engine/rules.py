@@ -84,7 +84,7 @@ class _RegexRule:
 # (***, <...>, ${...}, $VAR, changeme, example...) and code expressions are excluded; the value
 # must be 8+ chars and mix letters and digits. Group 1 is the value, used for redaction.
 SECRET_ENV_ASSIGN_RE = re.compile(
-    r"(?m)(?:^|[{,;])[ \t]{0,16}+(?:export[ \t]++)?[\"']?"
+    r"(?m)(?:^|[{,;])[ \t]{0,16}+(?:-[ \t]++)?(?:export[ \t]++)?[\"']?"
     r"(?<![A-Za-z0-9_])(?:[A-Z][A-Z0-9]{0,24}_){0,4}"
     r"(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|API_?KEY|SECRET_?KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)"
     r"[\"']?[ \t]{0,4}+[=:][ \t]{0,4}+[\"']?"
@@ -93,6 +93,74 @@ SECRET_ENV_ASSIGN_RE = re.compile(
     r"test|none|null|true|false|undefined|password|secret|token|os\.|process\.|getenv|settings\.|config\.))"
     r"(?=[^\s\"',;`]*[0-9])(?=[^\s\"',;`]*[A-Za-z])"
     r"([^\s\"',;`()\[\]{}<>]{8,200}+)(?=[\"'`]?(?:[ \t]*[,;]|[ \t]*$|[ \t]*[}\r]))"
+)
+
+_LITERAL_VALUE_GUARD = (
+    r"(?![\"'*<$%{\[(@\\/])"
+    r"(?!(?i:x{3,}|changeme|change_me|change-me|your[_-]|example|placeholder|redacted|dummy|sample|"
+    r"test|none|null|true|false|undefined|password|secret|token|os\.|process\.|getenv|settings\.|config\.))"
+)
+
+# Credential-file and config shapes that SECRET_ENV_ASSIGN_RE does not see because the key is
+# lower-case or camelCase (~/.aws/credentials, YAML, JSON), the value sits on the next line
+# (Kubernetes env name/value), or the file has no key=value shape at all (.netrc, .pgpass,
+# URL userinfo). Group 1 is always the value, used for redaction.
+SECRET_CREDENTIAL_RES: tuple[re.Pattern[str], ...] = (
+    # AWS secret access key under any spelling of its key (ini, YAML, JSON, camelCase).
+    re.compile(
+        r"(?i)(?<![A-Za-z0-9])[\"']?(?:aws_?)?secret_?access_?key[\"']?[ \t]{0,4}+[=:][ \t]{0,4}+"
+        r"[\"']?([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+])"
+    ),
+    # Lower-case / camelCase credential keys with a literal value (YAML, JSON, ini, .npmrc).
+    re.compile(
+        r"(?im)(?<![A-Za-z0-9])[\"']?"
+        r"(?:aws_?session_?token|client_?secret|_?auth_?token|access_?token|refresh_?token|"
+        r"api_?token|api_?key|db_?password|password|passwd)"
+        r"[\"']?[ \t]{0,4}+[=:][ \t]{0,4}+[\"']?"
+        + _LITERAL_VALUE_GUARD
+        # Pure hex values are digests more often than keys (same policy as the entropy rule).
+        + r"(?![0-9A-Fa-f]{8,200}+(?:[\"'`,;}\s]|$))"
+        + r"(?=[^\s\"',;`]*[0-9])(?=[^\s\"',;`]*[A-Za-z])"
+        r"([^\s\"',;`()\[\]{}<>]{8,200}+)(?=[\"'`]?(?:[ \t]*[,;}]|[ \t]*\r?$))"
+    ),
+    # Kubernetes / compose style: "- name: SOME_SECRET" followed by "value: <literal>".
+    re.compile(
+        r"(?im)\bname:[ \t]*[\"']?"
+        r"(?=[A-Za-z0-9_]{0,64}?(?i:password|passwd|secret|token|api_?key|access_?key|credential))"
+        r"[A-Za-z0-9_]{1,64}+[\"']?[ \t]*\r?\n[ \t]*value:[ \t]*[\"']?"
+        + _LITERAL_VALUE_GUARD
+        + r"([^\s\"'`]{8,200}+)"
+    ),
+    # Password in URL userinfo (DATABASE_URL, git-credentials, proxy URLs).
+    re.compile(
+        r"\b[A-Za-z][A-Za-z0-9+.-]{1,20}+://[^\s/:@\"'<>]{1,64}+:"
+        r"(?![\"'*<$%{\[\\])(?!(?i:x{3,}|password@|pass@|secret@|changeme|redacted))"
+        r"([^\s/@\"'<>]{8,200}+)@"
+    ),
+    # ~/.netrc: "login <user>" followed by "password <value>" on the same or next line.
+    re.compile(r"\blogin[ \t]++[^\s]{1,100}+\s{1,40}+password[ \t]++([^\s]{6,200}+)"),
+    # ~/.pgpass: host:port:database:user:password
+    re.compile(
+        r"(?m)^[A-Za-z0-9.*_-]{1,253}+:(?:[0-9]{1,5}+|\*):[A-Za-z0-9_.*-]{1,63}+:"
+        r"[A-Za-z0-9_.@*-]{1,63}+:([^\s:]{6,200}+)[ \t]*\r?$"
+    ),
+)
+
+# Cheap lower-case substring prechecks, one per SECRET_CREDENTIAL_RES entry.
+SECRET_CREDENTIAL_PRECHECKS: tuple[tuple[str, ...], ...] = (
+    ("access",),
+    ("password", "passwd", "token", "secret", "key"),
+    ("value:",),
+    ("://",),
+    ("login",),
+    (":",),
+)
+
+# Provider tokens recognisable by prefix alone. Group 1 is the whole token.
+SECRET_TOKEN_PREFIX_RE = re.compile(
+    r"(?<![A-Za-z0-9_])((?:sk|rk)_live_[A-Za-z0-9]{16,}+|glpat-[A-Za-z0-9_-]{20,}+|npm_[A-Za-z0-9]{36}+"
+    r"|hf_[A-Za-z0-9]{34,}+|sk-[A-Za-z0-9]{48}+)"
+    r"(?![A-Za-z0-9_])"
 )
 
 _RULES: tuple[_RegexRule, ...] = (
@@ -543,6 +611,42 @@ _RULES: tuple[_RegexRule, ...] = (
         pattern=SECRET_ENV_ASSIGN_RE,
         remediation_hint="Redact credential-named environment assignment with a literal value (MCP01).",
         any_of_lower=("=", ":"),
+    ),
+    *(
+        _RegexRule(
+            rule_id="SECRET_CREDENTIAL_FILE",
+            category=ThreatCategory.SECRET_EXPOSURE,
+            weight=0.82,
+            targets=frozenset({ScanTarget.TOOL_RESULT, ScanTarget.RESOURCE_CONTENT}),
+            pattern=_cred_re,
+            remediation_hint=(
+                "Redact credential value from a config or credential file shape (MCP01)."
+            ),
+            any_of_lower=_cred_pre,
+        )
+        for _cred_re, _cred_pre in zip(
+            SECRET_CREDENTIAL_RES, SECRET_CREDENTIAL_PRECHECKS, strict=True
+        )
+    ),
+    _RegexRule(
+        rule_id="SECRET_PROVIDER_TOKEN",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.90,
+        targets=_ALL_TARGETS,
+        pattern=SECRET_TOKEN_PREFIX_RE,
+        remediation_hint=(
+            "Redact or block Stripe live, GitLab, npm, Hugging Face or legacy OpenAI token (MCP01)."
+        ),
+        any_of_lower=("sk_live_", "rk_live_", "glpat-", "npm_", "hf_", "sk-"),
+    ),
+    _RegexRule(
+        rule_id="SECRET_RAW_JWT",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.85,
+        targets=frozenset({ScanTarget.TOOL_RESULT, ScanTarget.RESOURCE_CONTENT}),
+        pattern=re.compile(r"\beyJ[A-Za-z0-9_-]{8,}+\.eyJ[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}+"),
+        remediation_hint="Redact a signed JWT (header and claims) returned without a Bearer prefix (MCP01).",
+        any_of_lower=("eyj",),
     ),
     # --- MRTR_HIJACK ---
     _RegexRule(

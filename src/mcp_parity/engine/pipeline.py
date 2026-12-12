@@ -65,7 +65,9 @@ from mcp_parity.engine.normalizer import (
     verify_image_container,
 )
 from mcp_parity.engine.rules import (
+    SECRET_CREDENTIAL_RES,
     SECRET_ENV_ASSIGN_RE,
+    SECRET_TOKEN_PREFIX_RE,
     DeterministicRuleScanner,
     _MD_IMAGE_RE,
     _MD_LINK_RE,
@@ -639,6 +641,12 @@ def _find_secret_spans(text: str, *, target: ScanTarget | None = None) -> list[t
         if target is None or target in (ScanTarget.TOOL_RESULT, ScanTarget.RESOURCE_CONTENT):
             for match in SECRET_ENV_ASSIGN_RE.finditer(text):
                 spans.append((match.start(1), match.end(1)))
+    if target is None or target in (ScanTarget.TOOL_RESULT, ScanTarget.RESOURCE_CONTENT):
+        for cred_re in SECRET_CREDENTIAL_RES:
+            for match in cred_re.finditer(text):
+                spans.append((match.start(1), match.end(1)))
+    for match in SECRET_TOKEN_PREFIX_RE.finditer(text):
+        spans.append((match.start(1), match.end(1)))
 
     if not spans:
         return []
@@ -693,6 +701,20 @@ def _redact_surface_secrets(text: str) -> str:
             )
 
         cleaned = SECRET_ENV_ASSIGN_RE.sub(_env_assign_sub, cleaned)
+
+    def _cred_sub(match: re.Match[str]) -> str:
+        full = match.group(0)
+        return (
+            full[: match.start(1) - match.start(0)]
+            + "[REDACTED:MCP01]"
+            + full[match.end(1) - match.start(0) :]
+        )
+
+    for cred_re in SECRET_CREDENTIAL_RES:
+        cleaned = cred_re.sub(_cred_sub, cleaned)
+
+    if any(tok in cleaned for tok in ("_live_", "glpat-", "npm_", "hf_", "sk-")):
+        cleaned = SECRET_TOKEN_PREFIX_RE.sub("[REDACTED:MCP01]", cleaned)
 
     return cleaned
 
