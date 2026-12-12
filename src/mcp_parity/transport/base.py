@@ -73,7 +73,12 @@ from mcp_parity.errors import (
 )
 from mcp_parity.protocol.headers import LEGACY_HANDSHAKE_VERSIONS, LEGACY_PROTOCOL_VERSION
 from mcp_parity.protocol.jsonrpc import JsonRpcId, parse_json_strict
-from mcp_parity.schema_lock.manager import DriftItem, SchemaLockManager, VerificationReport
+from mcp_parity.schema_lock.manager import (
+    DriftItem,
+    SchemaLockManager,
+    VerificationReport,
+    format_pin_command_hint,
+)
 # --- [H] başlangıç ---
 from mcp_parity.schema_lock.lockfile import ProtocolEraPin, compute_server_aggregate_sha256
 # --- [H] bitiş ---
@@ -2752,6 +2757,86 @@ async def verify_tool_call_allowed_async(
     )
 
 
+STRICT_PIN_GATED_METHODS: frozenset[str] = frozenset(
+    {
+        "resources/read",
+        "resources/list",
+        "resources/templates/list",
+        "resources/subscribe",
+        "prompts/get",
+    }
+)
+
+
+async def check_strict_server_pin_gate(
+    *,
+    schema_lock: SchemaLockManager,
+    config: ShieldConfig,
+    server_id: str,
+    method: str,
+    protocol_version: str | None = None,
+) -> ShieldError | None:
+    """Fail closed in strict mode on resources/prompts when the server is unpinned or pin-rejected."""
+    if method not in STRICT_PIN_GATED_METHODS or config.schema_lock.pin_mode != PinMode.STRICT:
+        return None
+
+    rejected_fn = getattr(schema_lock, "is_strict_pin_rejected", None)
+    rejected = bool(rejected_fn(server_id)) if callable(rejected_fn) else False
+
+    pinned = False
+    if not rejected:
+        for catalog_method in ("tools/list", "resources/list", "prompts/list"):
+            try:
+                if await is_entry_pinned_async(
+                    schema_lock,
+                    server_id,
+                    catalog_method,
+                    protocol_version=protocol_version,
+                ):
+                    pinned = True
+                    break
+            except ShieldError as exc:
+                return exc
+            except Exception:
+                pinned = False
+                break
+
+    if pinned:
+        return None
+
+    pin_cmd = ""
+    with contextlib.suppress(Exception):
+        lockfile_path = (
+            getattr(getattr(schema_lock, "_store", None), "path", None)
+            or config.schema_lock.lockfile_path
+        )
+        pin_cmd = format_pin_command_hint(
+            server_id,
+            getattr(schema_lock, "_endpoint_or_cmd_hint", None),
+            lockfile_path,
+            stdio=getattr(schema_lock, "_stdio_hint", None),
+        )
+
+    if rejected:
+        msg = f"Server '{server_id}' is not pinned in strict mode (pin rejected); {method} is blocked."
+    else:
+        msg = f"Server '{server_id}' is not pinned in strict mode; {method} is blocked."
+    if pin_cmd:
+        msg = f"{msg} Run: {pin_cmd}"
+
+    err_data: dict[str, Any] = {
+        "action": ShieldErrorAction.BLOCK_CALL.value,
+        "reason": "server_unpinned",
+        "server_id": server_id,
+        "method": method,
+        "pin_state": "rejected" if rejected else "missing",
+    }
+    if pin_cmd:
+        err_data["pin_command"] = pin_cmd
+
+    return PolicyViolationError(msg, data=err_data)
+
+
 # ---------------------------------------------------------------------------
 # Strict Catalog Shape & Content Validation (R-A1)
 # ---------------------------------------------------------------------------
@@ -3458,7 +3543,90 @@ def _relocate_initial_legacy_era_pin_sync(
 # --- [H] bitiş ---
 
 
+_STRICT_PIN_TRACKED_CATALOGS: frozenset[str] = frozenset(
+    {"tools/list", "resources/list", "prompts/list"}
+)
+
+
+def _track_strict_catalog_outcome(
+    *,
+    schema_lock: SchemaLockManager,
+    config: ShieldConfig,
+    server_id: str,
+    method: str,
+    verified_res: dict[str, Any] | None,
+    err: ShieldError | None,
+) -> None:
+    if method not in _STRICT_PIN_TRACKED_CATALOGS or config.schema_lock.pin_mode != PinMode.STRICT:
+        return
+    if err is not None:
+        fn = getattr(schema_lock, "mark_strict_pin_rejected", None)
+        if callable(fn):
+            fn(server_id, method)
+    elif verified_res is not None:
+        fn = getattr(schema_lock, "note_strict_catalog_verified", None)
+        if callable(fn):
+            fn(server_id, method)
+
+
 async def verify_schema_catalog_response(
+    *,
+    method: str,
+    server_id: str,
+    endpoint_or_cmd: str,
+    result: dict[str, Any],
+    target_name: str | None,
+    transport: str,
+    config: ShieldConfig,
+    schema_lock: SchemaLockManager,
+    pipeline: SanitizerPipeline,
+    telemetry: RichTelemetrySink,
+    audit: AuditLogger,
+    on_kill: Callable[[str], Awaitable[None]],
+    extra_canaries: Sequence[str] = (),
+    protocol_version: str | None = None,
+    principal_key: str | None = None,
+    session_id: str | None = None,
+    trusted_scope_key: str | None = None,
+    is_halted: Callable[[], bool] | None = None,
+    is_paginated_page: bool = False,
+    cursor: str | None = None,
+) -> tuple[dict[str, Any] | None, ShieldError | None]:
+    """Verify or TOFU-pin server/discover, initialize, tools/list, resources/list, or prompts."""
+    res, err = await _verify_schema_catalog_response_impl(
+        method=method,
+        server_id=server_id,
+        endpoint_or_cmd=endpoint_or_cmd,
+        result=result,
+        target_name=target_name,
+        transport=transport,
+        config=config,
+        schema_lock=schema_lock,
+        pipeline=pipeline,
+        telemetry=telemetry,
+        audit=audit,
+        on_kill=on_kill,
+        extra_canaries=extra_canaries,
+        protocol_version=protocol_version,
+        principal_key=principal_key,
+        session_id=session_id,
+        trusted_scope_key=trusted_scope_key,
+        is_halted=is_halted,
+        is_paginated_page=is_paginated_page,
+        cursor=cursor,
+    )
+    _track_strict_catalog_outcome(
+        schema_lock=schema_lock,
+        config=config,
+        server_id=server_id,
+        method=method,
+        verified_res=res,
+        err=err,
+    )
+    return res, err
+
+
+async def _verify_schema_catalog_response_impl(
     *,
     method: str,
     server_id: str,
@@ -5537,9 +5705,11 @@ __all__ = [
     "InterceptContext",
     "KillSwitchProtocol",
     "ProxyInterceptorProtocol",
+    "STRICT_PIN_GATED_METHODS",
     "TransportDirection",
     "build_minimal_server_policy_error",
     "build_verdict_shield_error",
+    "check_strict_server_pin_gate",
     "contains_any_canary_in_text_or_json",
     "contains_canary_token",
     "dumps_utf8_safe",

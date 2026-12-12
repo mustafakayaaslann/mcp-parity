@@ -81,10 +81,12 @@ from mcp_parity.telemetry.audit_log import AuditEvent, AuditLogger, AuditWriteRe
 from mcp_parity.telemetry.console import RichTelemetrySink
 from mcp_parity.transport.base import (
     BatchItemContext,
+    STRICT_PIN_GATED_METHODS,
     TransportDirection,
     _is_entry_pinned,
     build_minimal_server_policy_error,
     build_verdict_shield_error,
+    check_strict_server_pin_gate,
     contains_canary_token,
     dumps_utf8_safe,
     emit_audit_event,
@@ -2691,6 +2693,29 @@ class StdioShieldWrapper:
                         target_name = str(params.get("name", ""))
                     elif method == "resources/read":
                         target_name = str(params.get("uri", ""))
+
+                    if method in STRICT_PIN_GATED_METHODS:
+                        gate_err = await check_strict_server_pin_gate(
+                            schema_lock=self.schema_lock,
+                            config=self.config,
+                            server_id=self.server_id,
+                            method=method,
+                            protocol_version=self._session_protocol_version,
+                        )
+                        if gate_err is not None:
+                            await self._audit(
+                                event_type="POLICY_VIOLATION",
+                                action="BLOCK_CALL",
+                                error_code=int(gate_err.code),
+                                details=gate_err.data,
+                            )
+                            if not self._killed and not self._tripped:
+                                await self._write_to_client(gate_err.to_jsonrpc_error_dict(req_id))
+                            if not self._killed and getattr(self.audit, "audit_degraded", False):
+                                await self._fail_closed_audit_degraded(drain_pending=True)
+                            if self._killed and not getattr(client_reader, "_buffer", None):
+                                break
+                            continue
 
                     if method == "tools/call":
                         ok = await self._handle_tools_call_outbound(req_id, raw_obj, params)

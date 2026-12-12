@@ -66,10 +66,12 @@ from mcp_parity.telemetry.console import RichTelemetrySink
 from mcp_parity.transport.base import (
     _CURRENT_PROTOCOL_VERSION,
     _CURRENT_SCAN_CLIENT_KEY,
+    STRICT_PIN_GATED_METHODS,
     TransportDirection,
     _is_entry_pinned,
     build_minimal_server_policy_error,
     build_verdict_shield_error,
+    check_strict_server_pin_gate,
     contains_canary_token,
     derive_scan_client_key,
     dumps_utf8_safe,
@@ -5097,6 +5099,23 @@ class StreamableHttpProxy:
             if req_method in {"tools/call", "prompts/get"}
             else (str(params.get("uri", "")) if req_method == "resources/read" else None)
         )
+
+        if isinstance(envelope, JsonRpcRequest) and req_method in STRICT_PIN_GATED_METHODS:
+            gate_err = await check_strict_server_pin_gate(
+                schema_lock=self.schema_lock,
+                config=self.config,
+                server_id=self.server_id,
+                method=req_method,
+                protocol_version=spoken_version,
+            )
+            if gate_err is not None:
+                await self._audit(
+                    event_type="POLICY_VIOLATION",
+                    action="BLOCK_CALL",
+                    error_code=int(gate_err.code),
+                    details=gate_err.data,
+                )
+                return _json_error_response(gate_err, req_id)
 
         req_modified = False
         mutable_obj: dict[str, Any] | None = None
