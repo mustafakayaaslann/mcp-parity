@@ -89,6 +89,7 @@ from mcp_parity.transport.base import (
     make_audit_degraded_error,
     reset_audit_protocol_version,
     safe_render_schema_drift_diff,
+    report_arg_network_hints,
     safe_render_verdict_alert,
     set_audit_protocol_version,
     shield_error_for_code,
@@ -5537,6 +5538,12 @@ class StreamableHttpProxy:
                     mutable_obj = envelope.model_dump(exclude_unset=True)
                 mutable_obj["params"]["arguments"] = sanitized_args
                 req_modified = True
+
+            await report_arg_network_hints(
+                self,
+                tool_name=tool_name,
+                arguments=sanitized_args if verdict.action == RiskAction.SANITIZE else arguments,
+            )
 
             if self.config.sanitizer.scan_extended_outbound:
                 if self.config.schema_lock.pin_mode == PinMode.AUDIT and tool_name:

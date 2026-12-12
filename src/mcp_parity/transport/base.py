@@ -54,6 +54,7 @@ from mcp_parity.engine.pipeline import (
     _encoded_canary_signatures,
     _has_encoded_canary_sig,
 )
+from mcp_parity.engine.arg_hints import ArgNetworkHint, find_argument_network_hints
 from mcp_parity.engine.rules import DeterministicRuleScanner
 from mcp_parity.env_allowlist import ascii_upper
 from mcp_parity.errors import (
@@ -5785,7 +5786,94 @@ async def inspect_inbound_rpc_bytes(
     )
 
 
+
+# --- Warn-only SSRF hints for tool-call arguments -------------------------------------------
+_ARG_HINT_MAX_KEYS = 1024
+
+
+def _plain_console_text(value: Any, limit: int = 200) -> str:
+    text = str(value)
+    text = _ANSI_ESCAPE_RE.sub("", text)
+    text = _UNSAFE_CONSOLE_CTL_RE.sub("", text)
+    text = text.replace("\r", " ").replace("\n", " ")
+    return text[:limit]
+
+
+def _new_arg_network_hints(
+    transport: Any, tool_name: str | None, hints: Sequence[ArgNetworkHint]
+) -> list[ArgNetworkHint]:
+    """Drop hints already reported for the same tool, argument and host by this transport."""
+    seen = transport.__dict__.setdefault("_arg_network_hints_seen", set())
+    fresh: list[ArgNetworkHint] = []
+    for hint in hints:
+        key = (tool_name or "", hint.kind, hint.path, hint.host)
+        if key in seen:
+            continue
+        if len(seen) < _ARG_HINT_MAX_KEYS:
+            seen.add(key)
+        fresh.append(hint)
+    return fresh
+
+
+def format_arg_network_hint_warning(
+    server_id: str, tool_name: str | None, hints: Sequence[ArgNetworkHint]
+) -> str:
+    """One stderr line per hint, with control characters removed."""
+    sid = _plain_console_text(server_id, 80)
+    tool = _plain_console_text(tool_name or "?", 80)
+    lines = [
+        f"[mcp-parity] WARNING: tools/call '{tool}' on '{sid}': argument "
+        f"{_plain_console_text(h.path, 120)} points to {h.label} ({_plain_console_text(h.host, 120)}). "
+        "This check only warns and does not block the call "
+        "(set [sanitizer] warn_internal_network_args = false to turn it off).\n"
+        for h in hints
+    ]
+    return "".join(lines)
+
+
+async def report_arg_network_hints(
+    transport: Any,
+    *,
+    tool_name: str | None,
+    arguments: Any,
+) -> None:
+    """Warn (stderr + ``ARG_NETWORK_HINT`` audit event) about internal targets in tool-call arguments.
+
+    Never blocks, never changes the request and never raises: the hint is advisory. Each
+    (tool, argument path, host) is reported once per transport instance, so a tool that is
+    meant to talk to a local service does not flood stderr or the audit log.
+    """
+    try:
+        cfg = getattr(transport, "config", None)
+        sanitizer_cfg = getattr(cfg, "sanitizer", None)
+        if not getattr(sanitizer_cfg, "warn_internal_network_args", True):
+            return
+        hints = _new_arg_network_hints(transport, tool_name, find_argument_network_hints(arguments))
+        if not hints:
+            return
+        sys.stderr.write(
+            format_arg_network_hint_warning(str(getattr(transport, "server_id", "default")), tool_name, hints)
+        )
+        sys.stderr.flush()
+        audit_fn = getattr(transport, "_audit", None)
+        if audit_fn is not None:
+            await audit_fn(
+                event_type="ARG_NETWORK_HINT",
+                action="AUDIT",
+                rule_id="ARG_NETWORK_HINT",
+                details={
+                    "tool": tool_name,
+                    "target": "TOOL_CALL_ARGS",
+                    "hints": [h.as_audit_dict() for h in hints],
+                },
+            )
+    except Exception:  # noqa: S110 - advisory warning only; it must never affect forwarding
+        pass
+
+
 __all__ = [
+    "format_arg_network_hint_warning",
+    "report_arg_network_hints",
     "BatchItemContext",
     "InboundInspectResult",
     "InterceptContext",

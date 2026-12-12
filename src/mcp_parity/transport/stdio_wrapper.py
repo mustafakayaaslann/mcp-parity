@@ -92,6 +92,7 @@ from mcp_parity.transport.base import (
     reset_audit_protocol_version,
     safe_console_print,
     safe_render_schema_drift_diff,
+    report_arg_network_hints,
     safe_render_verdict_alert,
     sanitize_console_text,
     set_audit_protocol_version,
@@ -2232,6 +2233,12 @@ class StdioShieldWrapper:
                 raw_obj["params"] = {}
             raw_obj["params"]["arguments"] = sanitized_args
             safe_render_verdict_alert(self.telemetry, self.server_id, verdict)
+
+        await report_arg_network_hints(
+            self,
+            tool_name=tool_name,
+            arguments=sanitized_args if verdict.action == RiskAction.SANITIZE else arguments,
+        )
 
         if self.config.sanitizer.scan_extended_outbound:
             if self.config.schema_lock.pin_mode == PinMode.AUDIT and tool_name:

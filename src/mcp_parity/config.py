@@ -106,6 +106,9 @@ class SanitizerConfig(BaseModel):
     enable_spotlighting: bool = True
     block_on_output_secret: bool = False
     scan_extended_outbound: bool = True
+    # Warn (stderr + ARG_NETWORK_HINT audit event, never block) when tools/call arguments point
+    # at file:// URLs, cloud metadata services, loopback, link-local or private addresses.
+    warn_internal_network_args: bool = True
     active_canary_tokens: list[str] = Field(default_factory=list)
     max_scan_bytes: int = Field(default=2_097_152, ge=1024)
     max_output_scan_bytes: int = Field(default=2_097_152, ge=1024)
