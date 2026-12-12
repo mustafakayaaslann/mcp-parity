@@ -51,6 +51,24 @@ The full list of changes is in [`CHANGELOG.md`](../CHANGELOG.md).
 - **`tools/call` with non-object `arguments` is rejected** with `-32090` (`reason: "invalid_tool_arguments"`). `null` or a missing `arguments` still works.
 - **A symlinked audit log stops startup.** If `mcp-parity-audit.jsonl` (or its `.head` / `.lock` file) is a symbolic link, `wrap` and `proxy` refuse to start with `audit_path_symlink`. Point `audit_log_path` at a regular file.
 
+## 0.2.2 → next release (unreleased)
+
+**Lockfile:** the format version is still `1.0`, and lockfiles written by 0.2.2 are read without changes.
+
+**Behaviour that changed and may stop something that used to run:**
+
+- **Some sanitizer settings now stop startup.** Thresholds must satisfy `sanitize_threshold <= block_threshold <= kill_threshold`. Each entry in `active_canary_tokens` must be at least 8 characters long and contain a letter or digit. `canary_env_var_name` must be a valid variable name and may not be a loader, interpreter or system variable such as `LD_PRELOAD` or `PATH`. Fix the value the error names.
+- **More secrets are redacted in tool results.** Credential files (`~/.aws/credentials`, `.netrc`, `.pgpass`), lower-case and camelCase keys such as `password:` or `apiKey`, passwords in URLs, several provider tokens and bare signed JWTs are now masked. A tool whose output legitimately carries such values (for example a test fixture server) will show them masked.
+- **PNG images with oversized text metadata are blocked.** A PNG whose `zTXt`, `iTXt`, `iCCP` or private chunk inflates past 1 MiB at more than 100 times its compressed size is treated as an invalid image container, and the call is blocked as for other invalid media. Ordinary images and ICC profiles are far below this.
+- **Look-alike tool names across servers are refused.** A tool whose name differs from another server's tool only by `1`/`I`/`l`, `0`/`O`, `rn`/`m` or `vv`/`w` is now drift, as it already was inside one server.
+- **More launch commands count as unpinned packages.** `cmd /c`, `sh -c`, `env`, `uvx --with`, `npx --prefix` and `deno npm:` forms are now parsed. With `require_pinned_package_spec = true` such a command stops startup; otherwise it prints the warning.
+
+**New and changed without action needed:**
+
+- **Prompts can be called with other arguments.** `prompts/get` pins now ignore the request's own argument values (3 characters or longer). A pin written by 0.2.2 matches only the exact call it was taken from; the first time that exact call comes through (in `tofu` or `audit` mode), the pin is rewritten to the new form and other arguments match from then on. Until then, calls with other arguments are still refused as before.
+- **Runtime pins are audited.** With implicit TOFU off, a pin taken while the proxy runs (a `prompts/get` body, or a catalog `pin` did not see) writes a `SCHEMA_PIN` / `RUNTIME_PIN_ADDED` audit event.
+- **Optional idle timeout for HTTP sessions.** Set `session_idle_timeout_seconds` (for example `1800`) to drop proxy sessions that have been idle that long and hold no open stream. The default `0` keeps today's behaviour.
+
 ## Future versions
 
 When a release changes the lockfile or configuration format, this page will describe the steps before that release is published. Older versions will refuse files written by a newer version with a clear error rather than misreading them.
