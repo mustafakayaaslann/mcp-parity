@@ -541,7 +541,6 @@ async def _start_mock_mcp_http_server(handler):
 async def test_f03e_http_and_stdio_pagination_cycle_and_duplicate_checks(
     cli_runner, tmp_path: Path
 ) -> None:
-    import json as _json
 
     from mcp_parity.cli.app import _collect_paginated_catalog, app
     from mcp_parity.schema_lock.lockfile import SchemaLockStore

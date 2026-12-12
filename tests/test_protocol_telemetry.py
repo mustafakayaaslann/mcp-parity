@@ -9,16 +9,13 @@ from types import SimpleNamespace
 import pytest
 
 from mcp_parity import (
-    AuthGuardConfig,
     CimdSsrfError,
     HeaderMismatchError,
     JsonRpcErrorCode,
     PinMode,
     PolicyViolationError,
     PromptInjectionError,
-    SanitizerConfig,
     SchemaDriftError,
-    SchemaLockConfig,
     ShieldConfig,
     ShieldError,
     TokenPassthroughError,
@@ -57,7 +54,8 @@ from mcp_parity.telemetry import AuditEvent, AuditLogger, RichTelemetrySink
 
 @pytest.mark.unit
 def test_package_exports_and_error_hierarchy() -> None:
-    import pathlib, tomllib
+    import pathlib
+    import tomllib
     _pyproject = pathlib.Path(__file__).resolve().parents[1] / "pyproject.toml"
     assert __version__ == tomllib.loads(_pyproject.read_text(encoding="utf-8"))["project"]["version"]
     cases = [

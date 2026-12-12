@@ -1047,7 +1047,7 @@ async def test_http_catalog_chunked_413_504_strict_and_asgi_edges(
 
     # ASGI adapter non-http scope, 413, GET /mcp SSE, and lifespan coverage
     asgi_app = proxy.as_asgi_app()
-    await asgi_app({"type": "websocket"}, _recv if False else (lambda: asyncio.sleep(0)), lambda _: asyncio.sleep(0))  # type: ignore[arg-type]
+    await asgi_app({"type": "websocket"}, (lambda: asyncio.sleep(0)), lambda _: asyncio.sleep(0))  # type: ignore[arg-type]
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=asgi_app),

@@ -36,7 +36,7 @@ from mcp_parity.engine.classifier import TfidfLinearClassifier
 from mcp_parity.engine.normalizer import CanonicalNormalizer
 from mcp_parity.engine.pipeline import SanitizerPipeline
 from mcp_parity.engine.rules import DeterministicRuleScanner
-from mcp_parity.errors import CimdSsrfError, HeaderMismatchError, PolicyViolationError, TokenPassthroughError
+from mcp_parity.errors import CimdSsrfError, HeaderMismatchError, PolicyViolationError
 from mcp_parity.protocol import mcp_2026
 from mcp_parity.protocol.headers import HeaderBodyValidator
 from mcp_parity.protocol.jsonrpc import JsonRpcRequest
@@ -48,7 +48,6 @@ from mcp_parity.transport import stdio_wrapper as stdio_wrapper_mod
 from mcp_parity.transport.http_proxy import StreamableHttpProxy
 from mcp_parity.transport.stdio_wrapper import StdioShieldWrapper
 from tests.vulnmcp.profiles import (
-    P1_1F_ROGUE_PUSH_REQUEST,
     AttackProfile,
     DriftVariant,
     make_unsigned_test_jwt,
@@ -433,12 +432,14 @@ async def test_c1_http_fail_closed_error_bare_batch_deep_malformed_and_get(
         _prepin_tool_names(temp_lockfile, "c1-http", upstream.url, ["x"])
         _, client = await shield_http_proxy(upstream.url, server_id="c1-http")
         call_hdrs = _mcp_headers("tools/call", "x")
-        call_body = lambda rid: {
-            "jsonrpc": "2.0",
-            "id": rid,
-            "method": "tools/call",
-            "params": {"name": "x", "arguments": {}},
-        }
+
+        def call_body(rid: int) -> dict[str, Any]:
+            return {
+                "jsonrpc": "2.0",
+                "id": rid,
+                "method": "tools/call",
+                "params": {"name": "x", "arguments": {}},
+            }
 
         # error.message & error.data injection
         for rid, payload in (

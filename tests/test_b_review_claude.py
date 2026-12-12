@@ -35,7 +35,6 @@ from mcp_parity.schema_lock.lockfile import (
     compute_tool_digest,
 )
 from mcp_parity.schema_lock.manager import SchemaLockManager
-from mcp_parity.telemetry import audit_log as audit_log_mod
 from mcp_parity.telemetry.audit_log import (
     _GENESIS_HASH,
     AuditEvent,

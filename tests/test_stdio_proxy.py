@@ -674,7 +674,6 @@ async def test_stdio_wrapper_inprocess_full_lifecycle(tmp_path: Path) -> None:
     from mcp_parity.schema_lock.manager import SchemaLockManager
     from tests.conftest import pin_vulnmcp_stdio_server
     from tests.vulnmcp.profiles import (
-        ProfileConfig,
         get_profile_prompts,
         get_profile_resources,
     )

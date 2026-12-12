@@ -314,9 +314,7 @@ async def _scenario_3a_unified_limits(
     tmp_path: Path,
 ) -> dict[str, Any]:
     timings: dict[str, Any] = {}
-    import asyncio
     import inspect
-    import time
 
     cfg = ShieldConfig(
         schema_lock=SchemaLockConfig(
@@ -578,7 +576,6 @@ async def _scenario_3a_worst_case_headroom_and_bulk_dos(
     timings: dict[str, Any] = {}
     import asyncio
     import statistics
-    import time
 
     adv_1_9m = (("\u202e" + "word " * 10) * 37_000)[:1_900_000]
     benign_8k = "Normal benign report payload line.\n" * 230
