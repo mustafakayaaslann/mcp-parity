@@ -746,6 +746,29 @@ class _CatalogPaginationError(RuntimeError):
     """Fail-closed error raised on pagination loops, page-cap overflow, or page-2+ failures."""
 
 
+class _UnsupportedUpstreamProtocolError(_CatalogPaginationError):
+    """Fail-closed: upstream `initialize` answered a protocolVersion that `wrap` rejects (RCA4-c1).
+
+    Subclasses _CatalogPaginationError so every discovery probe re-raises it instead of
+    falling back to another era.
+    """
+
+
+def _check_upstream_init_protocol(init_result: Mapping[str, Any]) -> None:
+    """Apply wrap's upstream-initialize version check during pin/verify discovery."""
+    if "protocolVersion" not in init_result:
+        return
+    up_ver = init_result.get("protocolVersion")
+    if isinstance(up_ver, str) and up_ver in SUPPORTED_PROTOCOL_VERSIONS:
+        return
+    supported = ", ".join(sorted(SUPPORTED_PROTOCOL_VERSIONS))
+    raise _UnsupportedUpstreamProtocolError(
+        f"Upstream initialize answered protocolVersion {up_ver!r}, which mcp-parity does not "
+        f"support (supported: {supported}). `wrap` and `proxy` would reject this server "
+        "(-32020 unsupported_protocol_version), so it was not pinned. Update the server's MCP SDK."
+    )
+
+
 _CATALOG_PAGE_META: dict[str, tuple[str, str]] = {
     "tools/list": ("tools", "name"),
     "resources/list": ("resources", "uri"),
@@ -989,6 +1012,7 @@ async def _fetch_schemas_http(
                 init_body = _decode_http_jsonrpc_body(init_resp, max_buffer_bytes=cfg.max_sse_buffer_bytes)
                 if not isinstance(init_body, dict) or not isinstance(init_body.get("result"), dict):
                     raise RuntimeError(f"Upstream rejected 2025-11-25 initialize: {init_body!r}")
+                _check_upstream_init_protocol(init_body["result"])
                 session_id_25 = init_resp.headers.get("mcp-session-id")
 
                 notif_headers = _base_safe_fetch_headers(extra_headers)
@@ -1294,6 +1318,7 @@ async def _fetch_schemas_stdio(
                     )
                     if init_err or init_res is None:
                         return None
+                    _check_upstream_init_protocol(init_res)
                     await _send_and_read(
                         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
                         None,
@@ -3397,6 +3422,9 @@ def _fetch_schemas_or_exit(
             f"[red]Upstream URL SSRF policy error: {_redact_url_for_display(exc.message)}[/red]"
         )
         raise typer.Exit(code=2) from exc
+    except _UnsupportedUpstreamProtocolError as exc:
+        telemetry.console.print(f"[red]{escape_rich_markup(str(exc))}[/red]")
+        raise typer.Exit(code=4) from exc
     except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError, TimeoutError, OSError) as exc:
         telemetry.console.print(
             f"[red]Upstream timeout or connection failure: {_redact_url_for_display(str(exc))}[/red]"
