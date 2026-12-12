@@ -5096,7 +5096,10 @@ class SanitizerPipeline:
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
             )
 
-        effective_max_bytes = self._effective_scan_limit(ScanTarget.TOOL_CALL_ARGS)
+        # Opaque tokens travel client -> server, so they are scanned (budget and key=value secret
+        # rules) as outbound tool-call arguments.
+        target = ScanTarget.TOOL_CALL_ARGS
+        effective_max_bytes = self._effective_scan_limit(target)
         canaries = self._all_canaries()
         canary_sigs = (
             [(tok, *_encoded_canary_signatures(tok)) for tok in canaries]

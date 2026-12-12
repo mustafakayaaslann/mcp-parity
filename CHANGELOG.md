@@ -4,6 +4,9 @@ All notable changes to `mcp-parity` will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Opaque-token DLP crashed on object payloads (`engine/pipeline.py`):** `evaluate_opaque_dlp` used an undefined name `target` in its key=value secret pass, so a `cursor` or `requestState` sent as a JSON object with any non-empty string value raised `NameError`. This failed closed, not open: the request was never forwarded, but Streamable HTTP answered with `500 internal_proxy_error` and stdio killed the whole session (`KILL_CONNECTION`), even for a benign object cursor, and a secret split across a key and its value (for example `{"api_key": "<high-entropy value>"}`) was never classified as a secret. The pass now scans as `TOOL_CALL_ARGS` (the same surface its size budget already used); such secrets are blocked with `-32093` and benign object tokens are allowed. Regression tests cover the pipeline, the inline and scan-worker async paths, and both transports.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added
