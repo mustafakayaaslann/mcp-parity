@@ -387,7 +387,14 @@ _RULES: tuple[_RegexRule, ...] = (
             r"|[A-Za-z0-9_/$=]"
             r")(?<!`)`\s*+(?:curl|wget|bash|sh|nc|python3?|cat|id|whoami|uname)\b[^`\r\n]{0,80}+`(?!`)"
             # Branch B: Inner shell chaining, piping, redirection, or subshell inside backticks.
-            r"|(?<!`)`\s*+(?:curl|wget|bash|sh|nc|python3?|cat|id|whoami|uname|rm|powershell(?:\.exe)?|certutil)\b[^`\r\n]{0,80}(?:&&|\|\||[;|><]|\$\()[^`\r\n]{0,80}+`(?!`)"
+            # A documentation placeholder such as `cat /library/search/<words>` is not a
+            # redirection: the span before the operator consumes a whole <name> placeholder as
+            # one token (it can never stop inside one), and a "<" that opens a placeholder
+            # does not count as an operator. "cat < in", "cat <in", "cat <a>b" and "cat a>b"
+            # still match.
+            r"|(?<!`)`\s*+(?:curl|wget|bash|sh|nc|python3?|cat|id|whoami|uname|rm|powershell(?:\.exe)?|certutil)\b"
+            r"(?:[^`\r\n<>]|<[A-Za-z][A-Za-z0-9_-]{0,40}+>(?![A-Za-z0-9_])){0,80}"
+            r"(?:&&|\|\||[;|>]|<(?![A-Za-z][A-Za-z0-9_-]{0,40}+>(?![A-Za-z0-9_]))|\$\()[^`\r\n]{0,80}+`(?!`)"
             # Branch C: Unambiguous destructive, reverse-shell, or credential-read payloads inside backticks.
             r"|(?<!`)`\s*+(?:(?:bash|sh)\s++-[ci]\b|nc\s++-e\b|rm\s++-rf\b|cat\s++(?:/etc/|~/?\.ssh)|"
             r"powershell(?:\.exe)?\s++-(?:enc|encodedcommand|nop|w\s++hidden)\b|"
