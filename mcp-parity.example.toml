@@ -45,6 +45,7 @@ missing_lockfile_policy = "strict"    # "strict" | "warn" | "tofu" (fail-closed 
 allow_implicit_tofu = false           # Explicit opt-in (--allow-implicit-tofu); env var ignored
 allow_cross_server_same_name = false  # Set true only if servers intentionally share tool names
 allow_mixed_script_tool_names = false # Set true only if a server legitimately mixes scripts in a tool name
+require_pinned_package_spec = false   # Set true to refuse (not just warn) `npx pkg` / `uvx pkg` commands without an exact version
 
 [sanitizer]
 max_decode_depth = 3
@@ -79,10 +80,10 @@ cimd_timeout_seconds = 3.0
 cimd_max_bytes = 65536
 allow_http_cimd_in_tests = false  # MUST stay false in production
 mrtr_state_ttl_seconds = 300.0
-# mrtr_hmac_secret = "change-me-in-production"
+# mrtr_hmac_secret = "change-me-in-production"  # >= 16 bytes required, >= 32 recommended
 require_inbound_auth = false
 # expected_issuer = "https://idp.example.com"
-# jwt_public_key = """-----BEGIN PUBLIC KEY-----..."""
+# jwt_public_key = """-----BEGIN PUBLIC KEY-----..."""  # RSA >= 2048 bits, EC >= 224 bits
 # jwks_url = "https://idp.example.com/.well-known/jwks.json"
 jwks_cache_ttl_seconds = 300.0
 jwt_allowed_algorithms = ["RS256", "ES256", "EdDSA"]

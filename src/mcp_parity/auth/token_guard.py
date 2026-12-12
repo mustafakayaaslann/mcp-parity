@@ -28,7 +28,7 @@ from mcp_parity.auth.ssrf_guard import (
     SsrfGuard,
     SyncPinningHttpxTransport,
 )
-from mcp_parity.config import AuthGuardConfig
+from mcp_parity.config import AuthGuardConfig, check_hmac_secret_length
 from mcp_parity.errors import (
     CimdSsrfError,
     InboundAuthError,
@@ -59,6 +59,12 @@ _ALL_SUPPORTED_ALGS = _ASYMMETRIC_ALGS | _SYMMETRIC_ALGS
 _RSA_ALGS = frozenset({"RS256", "RS384", "RS512", "PS256", "PS384", "PS512"})
 _EC_ALGS = frozenset({"ES256", "ES384", "ES512"})
 _OKP_ALGS = frozenset({"EdDSA"})
+# NIST SP 800-57 Part 1 Rev. 5 / SP 800-131A Rev. 2: at least 112 bits of
+# security through 2030, i.e. RSA moduli >= 2048 bits and elliptic curves
+# >= 224 bits. Ed25519 (~128-bit) and Ed448 (~224-bit) have fixed sizes that
+# already meet this, so EdDSA keys need no length check.
+_MIN_RSA_KEY_BITS = 2048
+_MIN_EC_KEY_BITS = 224
 _FORBIDDEN_JWT_HEADER_FIELDS = frozenset({"jwk", "jku", "x5u", "x5c", "crit"})
 _ALLOWED_JWKS_CONTENT_TYPES = frozenset({"application/json", "application/jwk-set+json"})
 _B64URL_SEGMENT_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
@@ -137,6 +143,22 @@ def _is_compatible_asymmetric_key(key_obj: Any, alg: str) -> bool:
     return False
 
 
+def _weak_asymmetric_key_message(key_obj: Any) -> str | None:
+    """Return why ``key_obj`` is below parity's minimum key length, or ``None`` if it is long enough."""
+    if isinstance(key_obj, rsa.RSAPublicKey):
+        bits = key_obj.key_size
+        if bits < _MIN_RSA_KEY_BITS:
+            return f"RSA public key is too short ({bits} bits; minimum {_MIN_RSA_KEY_BITS} bits)"
+    elif isinstance(key_obj, ec.EllipticCurvePublicKey):
+        bits = key_obj.curve.key_size
+        if bits < _MIN_EC_KEY_BITS:
+            return (
+                f"EC public key curve {key_obj.curve.name} is too short "
+                f"({bits} bits; minimum {_MIN_EC_KEY_BITS} bits)"
+            )
+    return None
+
+
 def _looks_like_url_client_id(value: str) -> bool:
     stripped = value.strip()
     lower = stripped.lower()
@@ -177,6 +199,11 @@ class TokenAndAuthGuard:
                 raise ValueError("jwt_hmac_secret must not contain asymmetric PEM/JWK public key material")
             if config.jwt_public_key and _ct_str_eq(config.jwt_hmac_secret.strip(), config.jwt_public_key.strip()):
                 raise ValueError("jwt_hmac_secret must not match jwt_public_key")
+            check_hmac_secret_length("jwt_hmac_secret", config.jwt_hmac_secret)
+        # The config model enforces this too; repeat it here because
+        # model_construct(), model_copy(update=...) and attribute assignment
+        # skip pydantic validation.
+        check_hmac_secret_length("mrtr_hmac_secret", config.mrtr_hmac_secret)
 
         if config.require_inbound_auth:
             if not (config.expected_resource_uri and config.expected_resource_uri.strip()):
@@ -362,6 +389,12 @@ class TokenAndAuthGuard:
             raise InboundAuthError(
                 "Configured public key family does not match JWT algorithm",
                 data={"action": "BLOCK_CALL", "reason": "jwt_verification_key_mismatch"},
+            )
+        weak_message = _weak_asymmetric_key_message(key_obj)
+        if weak_message is not None:
+            raise InboundAuthError(
+                f"Configured jwt_public_key rejected: {weak_message}",
+                data={"action": "BLOCK_CALL", "reason": "weak_jwt_key"},
             )
         return key_obj
 
@@ -562,6 +595,7 @@ class TokenAndAuthGuard:
             )
 
         candidates: list[Any] = []
+        weak_message: str | None = None
         for jwk_item in jwks_keys:
             kty = str(jwk_item.get("kty", ""))
             if not kty or kty.lower() == "oct":
@@ -581,8 +615,18 @@ class TokenAndAuthGuard:
             except Exception:
                 continue
             if _is_compatible_asymmetric_key(key_obj, alg):
+                key_weakness = _weak_asymmetric_key_message(key_obj)
+                if key_weakness is not None:
+                    # Never verify with a short key; remember why for the error.
+                    weak_message = weak_message or key_weakness
+                    continue
                 candidates.append(key_obj)
 
+        if not candidates and weak_message is not None:
+            raise InboundAuthError(
+                f"JWKS key rejected: {weak_message}",
+                data={"action": "BLOCK_CALL", "reason": "weak_jwt_key"},
+            )
         if not candidates or (token_kid is None and len(candidates) != 1):
             raise InboundAuthError(
                 "No matching asymmetric JWK found for Bearer JWT",

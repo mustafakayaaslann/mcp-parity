@@ -458,7 +458,7 @@ async def test_oturum_02_mrtr_state_bound_to_session_and_principal(tmp_path: Pat
             jwt_allowed_algorithms=["HS256"],
             expected_issuer="https://idp.test",
             expected_resource_uri="http://127.0.0.1:8765/mcp",
-            mrtr_hmac_secret="mrtr-secret-h",
+            mrtr_hmac_secret="mrtr-secret-h-16b",
         ),
     )
     proxy, _, _, _ = _build_proxy(tmp_path, _handler, cfg=cfg)

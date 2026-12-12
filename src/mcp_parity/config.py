@@ -82,6 +82,8 @@ class SchemaLockConfig(BaseModel):
     allow_cross_server_same_name: bool = False
     allow_implicit_tofu: bool = False
     allow_mixed_script_tool_names: bool = False
+    # Refuse (instead of warn) when a stdio command fetches a package without an exact version.
+    require_pinned_package_spec: bool = False
 
 
 class SanitizerConfig(BaseModel):
@@ -137,6 +139,25 @@ class SanitizerConfig(BaseModel):
         return self
 
 
+# Minimum length for HMAC secrets (MRTR state binding, HS256/384/512 JWT
+# verification). 16 bytes = 128 bits, above the 112-bit floor NIST SP 800-131A
+# Rev. 2 / SP 800-57 set through 2030, and the same floor parity already
+# enforces for operator lockfile and audit HMAC keys.
+MIN_HMAC_SECRET_BYTES = 16
+
+
+def check_hmac_secret_length(field_name: str, value: str | None) -> None:
+    """Raise ``ValueError`` when an HMAC secret is set but shorter than 16 UTF-8 bytes."""
+    if value is None:
+        return
+    key_bytes = len(value.encode("utf-8"))
+    if key_bytes < MIN_HMAC_SECRET_BYTES:
+        raise ValueError(
+            f"{field_name} is too short ({key_bytes} bytes; minimum {MIN_HMAC_SECRET_BYTES} bytes, "
+            ">=32 bytes recommended)"
+        )
+
+
 class AuthGuardConfig(BaseModel):
     """Configuration for OAuth 2.1, CIMD SSRF protection, MRTR, and inbound JWT/JWKS."""
 
@@ -164,6 +185,12 @@ class AuthGuardConfig(BaseModel):
     # --- [H] başlangıç ---
     max_used_mrtr_nonces: int = Field(default=10_000, ge=10)
     # --- [H] bitiş ---
+
+    @field_validator("mrtr_hmac_secret", "jwt_hmac_secret")
+    @classmethod
+    def _enforce_hmac_secret_min_length(cls, value: str | None, info: Any) -> str | None:
+        check_hmac_secret_length(f"auth.{info.field_name}", value)
+        return value
 
     @field_validator("jwt_allowed_algorithms")
     @classmethod

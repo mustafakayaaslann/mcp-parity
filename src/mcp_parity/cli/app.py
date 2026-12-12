@@ -73,6 +73,7 @@ from mcp_parity.protocol.jsonrpc import (
 )
 from mcp_parity.protocol.mcp_2026 import MCP_PROTOCOL_VERSION
 from mcp_parity.schema_lock._filelock import atomic_write_bytes, exclusive_file_lock, get_state_dir
+from mcp_parity.schema_lock.package_spec import unpinned_package_specs
 from mcp_parity.schema_lock.lockfile import SchemaLockStore
 # --- [E] başlangıç ---
 from mcp_parity.schema_lock.manager import (
@@ -746,6 +747,29 @@ class _CatalogPaginationError(RuntimeError):
     """Fail-closed error raised on pagination loops, page-cap overflow, or page-2+ failures."""
 
 
+class _UnsupportedUpstreamProtocolError(_CatalogPaginationError):
+    """Fail-closed: upstream `initialize` answered a protocolVersion that `wrap` rejects (RCA4-c1).
+
+    Subclasses _CatalogPaginationError so every discovery probe re-raises it instead of
+    falling back to another era.
+    """
+
+
+def _check_upstream_init_protocol(init_result: Mapping[str, Any]) -> None:
+    """Apply wrap's upstream-initialize version check during pin/verify discovery."""
+    if "protocolVersion" not in init_result:
+        return
+    up_ver = init_result.get("protocolVersion")
+    if isinstance(up_ver, str) and up_ver in SUPPORTED_PROTOCOL_VERSIONS:
+        return
+    supported = ", ".join(sorted(SUPPORTED_PROTOCOL_VERSIONS))
+    raise _UnsupportedUpstreamProtocolError(
+        f"Upstream initialize answered protocolVersion {up_ver!r}, which mcp-parity does not "
+        f"support (supported: {supported}). `wrap` and `proxy` would reject this server "
+        "(-32020 unsupported_protocol_version), so it was not pinned. Update the server's MCP SDK."
+    )
+
+
 _CATALOG_PAGE_META: dict[str, tuple[str, str]] = {
     "tools/list": ("tools", "name"),
     "resources/list": ("resources", "uri"),
@@ -989,6 +1013,7 @@ async def _fetch_schemas_http(
                 init_body = _decode_http_jsonrpc_body(init_resp, max_buffer_bytes=cfg.max_sse_buffer_bytes)
                 if not isinstance(init_body, dict) or not isinstance(init_body.get("result"), dict):
                     raise RuntimeError(f"Upstream rejected 2025-11-25 initialize: {init_body!r}")
+                _check_upstream_init_protocol(init_body["result"])
                 session_id_25 = init_resp.headers.get("mcp-session-id")
 
                 notif_headers = _base_safe_fetch_headers(extra_headers)
@@ -1294,6 +1319,7 @@ async def _fetch_schemas_stdio(
                     )
                     if init_err or init_res is None:
                         return None
+                    _check_upstream_init_protocol(init_res)
                     await _send_and_read(
                         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
                         None,
@@ -2899,6 +2925,7 @@ def cmd_wrap(
             f"[yellow]WARNING: --lockfile '{cfg.schema_lock.lockfile_path}' is relative; "
             "CWD changes break local anchor path matching. Prefer an absolute --lockfile path.[/yellow]"
         )
+    _check_package_spec_pinning(cmd_parts, cfg, telemetry)
     _enforce_or_warn_lock_key(cfg, telemetry)
     _warn_tofu_opt_in_or_ignored_env(cfg, telemetry)
     banner_pin_mode = _effective_banner_pin_mode(cfg)
@@ -3366,6 +3393,32 @@ def cmd_proxy(
         raise typer.Exit(code=2)
 
 
+def _check_package_spec_pinning(
+    cmd_argv: Sequence[str] | None, cfg: ShieldConfig, telemetry: RichTelemetrySink
+) -> None:
+    """Warn (or refuse, if configured) when a stdio launcher fetches a package without a version."""
+    if not cmd_argv:
+        return
+    specs = unpinned_package_specs(list(cmd_argv))
+    if not specs:
+        return
+    names = ", ".join(escape_rich_markup(s) for s in specs)
+    detail = (
+        f"the stdio command fetches {names} without an exact version, so the registry can serve "
+        "a new release on any start; a release that changes only code keeps the same tool "
+        "catalog and passes `verify`. Put an exact version in the command "
+        "(npm: name@1.2.3, Python: name==1.2.3)."
+    )
+    if cfg.schema_lock.require_pinned_package_spec:
+        telemetry.console.print(
+            f"[red]Refusing to start: {detail} "
+            "(schema_lock.require_pinned_package_spec = true)[/red]"
+        )
+        raise typer.Exit(code=2)
+    if not telemetry.console.quiet:
+        telemetry.console.print(f"[yellow]WARNING: {detail}[/yellow]")
+
+
 def _fetch_schemas_or_exit(
     target: str,
     *,
@@ -3397,6 +3450,9 @@ def _fetch_schemas_or_exit(
             f"[red]Upstream URL SSRF policy error: {_redact_url_for_display(exc.message)}[/red]"
         )
         raise typer.Exit(code=2) from exc
+    except _UnsupportedUpstreamProtocolError as exc:
+        telemetry.console.print(f"[red]{escape_rich_markup(str(exc))}[/red]")
+        raise typer.Exit(code=4) from exc
     except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError, TimeoutError, OSError) as exc:
         telemetry.console.print(
             f"[red]Upstream timeout or connection failure: {_redact_url_for_display(str(exc))}[/red]"
@@ -3824,6 +3880,8 @@ def cmd_pin(
     _warn_and_audit_dangerous_env(cfg, server_id=server_id, transport="stdio" if stdio else "http")
     # --- [E] bitiş ---
 
+    if stdio:
+        _check_package_spec_pinning(cmd_argv, cfg, telemetry)
     _enforce_or_warn_lock_key(cfg, telemetry)
 
     try:

@@ -126,7 +126,7 @@ active_canary_tokens = ["prty_canary_abc123"]
 [auth]
 expected_resource_uri = "https://mcp.example.com/api"
 mrtr_state_ttl_seconds = 120.0
-mrtr_hmac_secret = "super-secret"
+mrtr_hmac_secret = "super-secret-mrtr-key"
 """.strip(),
         encoding="utf-8",
     )
@@ -142,7 +142,7 @@ mrtr_hmac_secret = "super-secret"
     assert loaded.sanitizer.active_canary_tokens == ["prty_canary_abc123"]
     assert loaded.auth.expected_resource_uri == "https://mcp.example.com/api"
     assert loaded.auth.mrtr_state_ttl_seconds == 120.0
-    assert loaded.auth.mrtr_hmac_secret == "super-secret"
+    assert loaded.auth.mrtr_hmac_secret == "super-secret-mrtr-key"
 
     wrapped_toml = tmp_path / "wrapped.toml"
     wrapped_toml.write_text('[mcp_parity]\nstrict_protocol_version = true\n', encoding="utf-8")
