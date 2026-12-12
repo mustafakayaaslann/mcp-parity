@@ -1,162 +1,184 @@
-# mcp-parity
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/mcp-parity-lockup-dark.svg">
+    <img alt="mcp-parity" src="docs/brand/mcp-parity-lockup-light.svg" width="340">
+  </picture>
+</p>
 
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/mustafakayaaslann/mcp-parity/badge)](https://scorecard.dev/viewer/?uri=github.com/mustafakayaaslann/mcp-parity)
+<p align="center"><b>MCP için çalışma zamanında uygulanan bir kilit dosyası.</b><br>
+Her MCP sunucusunun araçlarını sabitleyen, canlı trafiği izleyen<br>
+ve olanların kurcalanmaya dayanıklı kaydını tutan yerel bir güvenlik proxy'si.</p>
+
+<p align="center">
+  <a href="https://github.com/mustafakayaaslann/mcp-parity/releases"><img alt="Release" src="https://img.shields.io/github/v/release/mustafakayaaslann/mcp-parity?style=flat-square&color=2E2BD6&label=release&include_prereleases"></a>
+  <a href="https://github.com/mustafakayaaslann/mcp-parity/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/mustafakayaaslann/mcp-parity/ci.yml?style=flat-square&label=CI"></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-0E1116?style=flat-square"></a>
+  <img alt="Python 3.12 | 3.13" src="https://img.shields.io/badge/python-3.12%20%7C%203.13-0E1116?style=flat-square">
+  <img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-2E2BD6?style=flat-square">
+  <a href="https://scorecard.dev/viewer/?uri=github.com/mustafakayaaslann/mcp-parity"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/mustafakayaaslann/mcp-parity/badge?style=flat-square"></a>
+</p>
+
+<!-- PyPI badge hidden until the package is on PyPI. Restore it on the first PyPI release:
+  <a href="https://pypi.org/project/mcp-parity/"><img alt="PyPI" src="https://img.shields.io/pypi/v/mcp-parity?style=flat-square&color=2E2BD6"></a>
+-->
+
+> [!NOTE]
+> Bu, İngilizce [README.md](README.md) dosyasının kısa Türkçe çevirisidir. Esas kaynak İngilizce README'dir; ikisi farklıysa İngilizce olan geçerlidir.
+
+Model Context Protocol (MCP) için yerel bir çalışma zamanı güvenlik proxy'si. Yapay zekâ istemciniz ile MCP sunucularınız arasında durur, her sunucunun araç tanımlarını kriptografik bir kilit dosyasıyla sabitler, trafiği iki yönde denetler ve değişmemesi gereken bir şey değiştiğinde oturumu kapatır.
 
 [English README](README.md)
-
-`mcp-parity`, **MCP `2026-07-28`** ve **`2025-11-25` / `2025-06-18`** protokol sürümleri için geliştirilen yerel (`stdio` ve `Streamable HTTP` / `SSE`) bir **çalışma zamanı (runtime) güvenlik proxy'si ve alt süreç sarmalayıcısıdır**.
 
 ![mcp-parity demo: pinned schemas, ALLOW, BLOCK_CALL on prompt injection, verified audit chain](docs/demo/demo.gif)
 
 > [!CAUTION]
-> **ERKEN ALFA (`0.1.0`) — PRODUCTION ORTAMINDA KULLANMAYIN.**
-> Bu yazılım erken alfa aşamasındadır ve yalnızca **Windows 11 + Python 3.12** üzerinde test edilmiştir. **Linux ve macOS ortamlarında doğrulanmamıştır** (`fcntl` dosya kilidi, sinyal ve POSIX boru/alt süreç dalları canlı POSIX çekirdeğinde çalıştırılmamıştır).
+> **Erken alfa (0.1.x). Tek korumanız olarak kullanmayın.**
+> Elle yapılan testlerin çoğu Windows 11 ve Python 3.12 üzerinde yapıldı. Test paketi CI'da Ubuntu (Python 3.12 ve 3.13) ve macOS (Python 3.12) üzerinde de çalışıyor.
 
-### Bilinen Sorunlar / Known issues (0.1.0a1)
+## Bilinen sorunlar (0.1.2 ve `main`)
 
-- `~/.mcp-parity/integrity.key` okunamazsa araç durmak yerine bellek içi geçici bir anahtarla devam edebilir; bu, yeniden başlatmalar arasında denetim zincirinin güvencesini zayıflatır.
-- İsteğe bağlı ONNX sınıflandırıcısı etkinleştirilmiş ama yüklenemiyorsa sessizce atlanabilir.
-- Bazı arka plan denetim çıpası (anchor) yazma hataları günlüğü `audit_degraded` durumuna geçirmeyebilir.
-- MRTR `requestState` bağlaması HTTP proxy'de uygulanır, `stdio` sarmalayıcısında uygulanmaz.
-- Metin tarayıcısı best-effort ek savunmadır; yeniden ifade edilmiş (paraphrase) talimatları (`b2`), düz metin araç yönlendirmelerini (`c2b`) ve İngilizce/Türkçe dışındaki prompt injection'ları kaçırır (bkz. `BENCHMARKS.md`).
-- Şema ve ağ yanıtını değiştirmeden yalnızca sunucu kodu içinde yapılan sessiz saldırılar (`a2`, code-only rug-pull) JSON-RPC protokol sınırı dışında kalır.
+- Çok turlu (multi-round-trip) isteklerde `requestState` bağlaması HTTP proxy'de uygulanır, stdio sarmalayıcısında uygulanmaz.
+- Metin tarayıcısı best-effort çalışır. Yeniden ifade edilmiş prompt injection'ları (`b2`), düz metinle açıklama yönlendirmesini (`c2b`) ve İngilizce ile Türkçe dışındaki her şeyi kaçırır (sayılar aşağıda).
+- `tools/list` şemalarını veya ağ yanıtlarını değiştirmeden arka uç davranışını değiştiren, yalnızca sunucu koduyla yapılan rug-pull'lar (`a2`) protokol sınırından görünmez.
+- 0.1.2'de engellenen bir sunucu `sampling/createMessage` isteği araç çağrısını zaman aşımına kadar bekletir. `main` bunun yerine sunucuya hemen hata döner, ama HTTP `proxy` üzerinden bağlanır bağlanmaz istek upstream'de düşebilir ve zaman aşımına uğrayabilir (aşağıdaki Lab sonuçları bölümüne bakın). Düzeltmesi incelemede.
 - Denetim günlüğünde aynı boyutta yapılan dış bir değişiklik, dosya sistemi zaman damgası çözünürlüğü içinde kalırsa Windows'ta canlı olarak yakalanmayabilir. Her kayıt HMAC ile zincirlendiği için `mcp-parity audit --verify-chain` bunu yine tespit eder.
 
-<details>
-<summary>English</summary>
+0.1.2'den sonra `main`'de düzeltilenler (bir sonraki sürümle gelecek):
 
-- If `~/.mcp-parity/integrity.key` cannot be read, the tool may continue with a temporary in-memory key instead of stopping, which weakens the audit chain across restarts.
-- If the optional ONNX classifier is enabled but cannot be loaded, it may be skipped silently.
-- Some background audit anchor write errors may not mark the log as `audit_degraded`.
-- MRTR `requestState` binding is enforced on the HTTP proxy, not on the stdio wrapper.
-- The text scanner is best-effort defense in depth. It misses paraphrased instructions (`b2`), plain-prose steering (`c2b`), and non-English/Turkish prompt injections (see `BENCHMARKS.md`).
-- Code-only server rug-pulls that leave `tools/list` schemas unchanged (`a2`) sit outside the protocol boundary.
+- Okunamayan veya bozuk `~/.mcp-parity/integrity.key` (ya da yazılamayan bir durum dizini) artık bellek içi geçici bir anahtarla devam etmek yerine `pin`, `wrap` ve `proxy`'yi durdurur.
+- Etkinleştirilmiş ama yüklenemeyen ONNX sınıflandırıcısı artık sessizce atlanmak yerine başlangıçta hata verir.
+- Arka plandaki denetim çıpası yazma hataları artık günlüğü bozulmuş (degraded) olarak işaretler ve trafiği durdurur.
 
-</details>
+  Yukarıdaki üç düzeltmenin regresyon testleri `tests/test_v02_fail_closed.py` içinde.
+- Katı (strict) kipte, sabitlenmemiş ya da sabitlemesi reddedilmiş bir sunucuda `resources/read`, `resources/list`, `resources/templates/list`, `resources/subscribe` ve `prompts/get` artık engellenir (regresyon testleri `tests/test_strict_resources_gate.py` içinde).
 
-Başka bir açık bulursan lütfen GitHub'daki "Report a vulnerability" ile gizli olarak bildir (bkz. `SECURITY.md`).
+Başka bir şey mi buldun? Lütfen GitHub'daki "Report a vulnerability" ile gizli olarak bildir (bkz. [SECURITY.md](SECURITY.md)).
 
-### Güvenlik Tarayıcıları İçin Not / Note for security scanners
+### Güvenlik tarayıcıları için not
 
-`tests/` ve `experiments/realworld/attacks/` (zararsız saldırı kopyaları) dizinleri kasıtlı olarak kötü amaçlı MCP araç test örnekleri içerir (ör. `~/.ssh` dizininden söz eden açıklamalar veya `<IMPORTANT>` yönlendirme etiketleri); bunlar `mcp-parity`'nin kendi davranışı değil, tespit etmesi gereken saldırı örnekleridir.
+`tests/` ve `experiments/realworld/attacks/` (zararsız saldırı kopyaları) kasıtlı olarak kötü amaçlı MCP araç örnekleri içerir (ör. `~/.ssh`'tan söz eden açıklamalar veya `<IMPORTANT>` yönlendirme etiketleri). Bunlar mcp-parity'nin kendi davranışı değil, tespit etmesi gereken saldırı örnekleridir.
 
-`tests/` and `experiments/realworld/attacks/` (benign attack replicas) contain intentionally malicious MCP tool fixtures (e.g. descriptions mentioning `~/.ssh` or `<IMPORTANT>` coercion tags). They are attack samples mcp-parity must detect, not behavior of mcp-parity itself.
+## Neden
 
----
+Bir MCP sunucusunu incelersin, temiz görünür, istemcine eklersin. Hiçbir şey o sunucunun gelecek hafta bir araç açıklamasını model için gizli talimatlar taşıyacak şekilde değiştirmesini ("rug pull"), başka bir sunucudaki araçla aynı adı taşıyan bir araç kaydetmesini (gölgeleme) ya da hiç ihtiyacı olmayan ortam değişkenlerini almasını engellemez. Statik tarayıcılar bir sunucuyu bir kez denetler. mcp-parity canlı JSON-RPC akışında kalır.
 
-## Özellikler
+## Ne yapar
 
-Aşağıdaki maddelerin tamamı mevcut kaynak koddaki gerçek uygulamalara dayanır:
+**Şema sabitleme.** `mcp-parity pin`; `tools/list`, `resources/list`, `prompts/list` ve `server/discover` yanıtlarını alır, her girdiyi RFC 8785 (JCS) ile kanonikleştirir, SHA-256 ile özetler ve kilit dosyasını HMAC ile imzalar. Çalışma zamanında kilit dosyasından her sapma oturumu sonlandırır. Benzer görünen Unicode adlar dahil sunucular arasında çakışan araç adları reddedilir. `tools/call` argümanları sabitlenmiş `inputSchema`'ya göre doğrulanır. Varsayılan olarak örtük ilk-kullanımda-güven (TOFU) yoktur.
 
-- **`stdio` ve `Streamable HTTP` Proxy:** Yerel MCP alt süreçlerini `wrap` komutuyla çift yönlü NDJSON akışı üzerinden sarmalar ve uzak veya yerel Streamable HTTP ile SSE sunucularını `proxy` (loopback TCP veya port açmayan `proxy --stdio` köprüsü) üzerinden denetler.
-- **Kriptografik Şema Sabitleme (`Schema Lock`):** `server/discover`, `tools/list`, `resources/list` ve `prompts/list` kataloglarını RFC 8785 (JCS) kanonik SHA-256 özetleri ve HMAC imzalı `mcp-parity.lock.json` kilit dosyasıyla sabitleyerek çalışma zamanı şema değişikliklerinde (rug-pull) oturumu fail-closed kapatır.
-- **Varsayılan Katı (`strict`) Politika ve Çapraz Sunucu Koruması:** Kilit dosyası veya sunucu kaydı bulunmadığında örtük ilk-temas güvenini (implicit TOFU) varsayılan olarak reddeder (`--allow-implicit-tofu` / `allow_implicit_tofu = true` yalnızca ilk pinleme yokken geçerlidir, `MCP_PARITY_ALLOW_IMPLICIT_TOFU` ortam değişkeni yok sayılır, sunucu kaydı zaten varsa otomatik devre dışı kalır ve mevcut kilit uyuşmazlığını asla aşamaz; `U-02`: `PinMode.TOFU` + `--allow-implicit-tofu` açıkken `prompts/list` henüz sabitlenmeden çağrılan ilk `prompts/get` yanıtı `get:<prompt_name>` anahtarıyla TOFU olarak sabitlenirken, varsayılan `strict` kipte kilitsiz `prompts/get` `-32090` ile reddedilir). `tools/call` argümanlarını sabitlenmiş `inputSchema` yapısına göre doğrular ve aynı kilit dosyası ya da aynı istemci yapılandırmasına ait `--per-server-lockfile` dosyaları arasındaki sunucularda araç adı gölgelemesini (`shadowing`) ve homoglyph çakışmalarını engeller.
-- **Çift Sürümlü MCP (`2026-07-28` & `2025-11-25` / `2025-06-18`) ve Çerçeveleme Denetimi:** Varsayılan olarak hem `2026-07-28` (`Mcp-Method`/`Mcp-Name`/`_meta`, SEP-2243) hem `2025-11-25` / `2025-06-18` (`initialize`, `Mcp-Session-Id`, `DELETE`) istemci/sunucularıyla çalışır; konuşulan sürümü **yalnızca oturum başına** bağlar (küresel durum bayrağı tutmaz), sunucu-üretimi yüksek entropili `Mcp-Session-Id` kullanır (oturum sabitlemeyi reddeder), oturum ortası sürüm düşürmeyi ve başlık-gövde çelişkilerini `-32020` ile engeller ve upstream `initialize` yanıt sürümünü doğrular. `strict_protocol_version = true` / `--strict-protocol-version` / `--strict-mcp-2026` tek kaynak kuralıyla HTTP, `stdio` ve `proxy --stdio` üzerinde yalnızca `2026-07-28` modunu uygular (`stdio` ve `proxy --stdio` ayrıca çağrı öncesi el sıkışma ister; HTTP stateless modda keşif zorunlu değildir, sabitlenmemiş araç çağrılarını kilit dosyası engeller). HTTP aktarımında `Host`/`Origin` doğrulaması (DNS rebinding koruması); tüm aktarımlarda `params._meta` içerik taraması, katı JSON derinlik/tekil-anahtar kontrolü ve parçalı SSE akışı tutma (holdback) denetimi uygulanır.
-- **OAuth 2.1, SSRF ve MRTR Durum Koruması:** İsteğe bağlı gelen Bearer JWT/JWKS imza ve RFC 8707 `aud` doğrulaması yapar, kimlik doğrulaması açıkken oturumları ve MRTR `requestState` belirteçlerini `Authorization` principal (`iss`/`sub`/`client_id`) ile `Origin` bağlamına bağlar, kapsamsız yetki başlıklarını yukarı akışa sızdırmaz ve `WWW-Authenticate` / CIMD / upstream URL hedeflerinde DNS sabitlemeli SSRF engeli uygular.
-- **Kural Tabanlı İçerik Tarama, Sır Redaksiyonu ve Fail-Closed Sınırlar:** İstek, `params._meta` ve yanıt metinlerinde sınırlı özyinelemeli kod çözme (Base64, Hex, URL, HTML entity, Unicode NFKC/confusables/BiDi), İngilizce ve Türkçe deterministik regex kuralları, elle ağırlıklandırılmış n-gram sözlüksel sezgiseli, taze rastgele nonce'lı (`CACHE-10`, önbelleksiz) Spotlighting işaretlemesi ve bilinen API anahtarı/PEM/canary sızıntılarına karşı redaksiyon veya bloklama uygular (`D2`: içerik tabanlı tarama/karar/nonce önbelleği tutulmaz). Tarama bütçesi (`max_scan_bytes`), pencere veya kod çözme/derinlik sınırlarını aşan ya da tamamı taranamayan tüm çıktılar **fail-closed `BLOCK_CALL (-32090 / -32092)`** döner (`content[]` ve `structuredContent` bağımsız ve eksiksiz taranır; bölünmüş exfiltration URL'leri birleşik görünümde de denetlenir).
-- **Alt Süreç İzolasyonu, Tek Boyut Sınırı (`D3`) ve Katı Medya Kuralları (`D4`):** Wrapped `stdio` ve keşif alt süreçlerinin ortam değişkenlerini dar izin listesiyle temizler (`PYTHONPATH` varsayılan izin listesinde **yer almaz**; `NODE_OPTIONS`, `PYTHONSTARTUP`, `PYTHONPATH`, `LD_PRELOAD`, `ELECTRON_RUN_AS_NODE`, `LESSOPEN`/`LESSCLOSE`, `MAGICK_*`, `TCL_LIBRARY`, `CL`/`LINK` ile `PIP_INDEX_URL`, `NPM_CONFIG_REGISTRY`, `YARN_REGISTRY`, `BUN_CONFIG_REGISTRY` gibi paket kayıt/indeks/ayna yönlendirici değişkenleri Windows'ta büyük/küçük harf duyarsız olarak `--pass-env` ile bile engellenir ve yalnızca açık `--allow-dangerous-env` bayrağıyla uyarı loglanarak geçirilebilir). Windows `.cmd`/`.bat` shims (`npx.cmd`) komutlarını çözümler, Windows Job Object ile süreç ağacını sonlandırır ve büyük yük taramalarını zaman aşımı sınırlı ayrı işçi alt süreçlerinde (`_scan_worker`) izole eder. Tüm tarama hedeflerinde **tek boyut kuralı (`D3`: `max_scan_bytes`, varsayılan `2 MiB` = `2_097_152` bayt)** geçerlidir ve CLI `--max-scan-bytes` bayrağı ya da TOML `[sanitizer] max_scan_bytes` ayarıyla yapılandırılır (`max_scan_bytes` altındaki yükler erken `>131 KiB` kestirmesi olmadan bütünüyle taranır; üstü `-32090` / `-32092` `BLOCK_CALL` ile reddedilir). Yapısal medya muafiyeti (`D4`) yalnızca katı standart Base64 (`^[A-Za-z0-9+/]+={0,2}\Z`, boşluk/`-_`/`data:` URI yok, `>= 16` bayt), doğrulanmış konteyner ve metadata/UTF-8/UTF-16/UTF-32/sınırlı zlib (`0x78` başlıklı PNG/WAV/JPEG chunk akışları) taramasından geçen bloklar için **`TOOL_RESULT`** (`content[]` `image`/`audio` `data`, gömülü `resource.blob`) ve **`RESOURCE_CONTENT`** (`resources/read` `contents[]` `image/*`/`audio/*` `blob`) hedeflerinde uygulanır (`U-03` / `LO-03`: aynı hedeflerde `content[].text` / `structuredContent` içindeki doğrulanmış temiz medya kapsayıcıları da `<= max_scan_bytes` içinde `ALLOW` alır); `TOOL_CALL_ARGS` ve `MRTR_PAYLOAD` hedeflerinde ise medya muafiyeti yoktur (`>131 KiB` ikili Base64 blokları `ENC_DEPTH_LIMIT_EXCEEDED` ile reddedilir ve bozuk/geçersiz/zehirli medya her boyutta fail-closed `BLOCK_CALL`, canary varsa `-32093 KILL_CONNECTION` alır; yalnızca `<= 131 KiB` temiz geçerli medya normal tarama altında `ALLOW` alabilir). `SanitizerConfig._sync_scan_limits` `max_total_media_bytes` değerini de birleşik `max_scan_bytes` (`2 MiB` varsayılan) ile eşler ve bozuk/zehirli medya `SANITIZE` yerine fail-closed `BLOCK_CALL (-32092)` (canary varsa `-32093 KILL_CONNECTION`) verir. `stdio` aktarımında (`ShieldConfig.max_line_bytes = 16 MiB`) `StdioShieldWrapper` temiz `\n` ile biten `> max_line_bytes` (ve `drain_cap` altındaki) sunucu satırlarını oturumu öldürmeden `-32090 BLOCK_CALL` ile reddederken, `drain_cap` (`>= 64 MiB`) aşımı, canary sızıntısı ve `proxy --stdio` giden satır aşımı oturumu fail-closed (`KILL_CONNECTION`, takip eden istekler `-32091`) kapatır; istemci→sunucu `> max_line_bytes` satırı `-32090` ile reddedilip satır sonuna kadar boşaltılır.
-- **Bütünlük Korumalı Denetim Günlüğü (`Audit Log`):** Güvenlik olaylarını sıra numaralı, HMAC-SHA256 zincirli ve dış çıpa/WAL kontrollü `mcp-parity-audit.jsonl` dosyasına kaydeder; hem **başlangıçta** hem de çalışma anında zincir veya yan dosya (`.head`/çıpa/WAL) bozulduğunda (`audit_degraded`) trafiği fail-closed durdurur (`wrap`/`proxy --stdio` bekleyen istekleri `-32603` ile boşaltıp **çıkış kodu `2`** ile sonlanır, HTTP `proxy` başlangıcı reddeder veya `503 -32603` döner; kurtarma için `mcp-parity audit --rotate` yönlendirir).
-- **İstemci Yapılandırma Sarmalayıcısı (`config-guard`) ve Doğrulama Komutları:** Mevcut `mcpServers` JSON dosyalarını (`url` ve Antigravity `serverUrl` düşümü dahil, UTF-8 BOM destekli) `.bak` yedeği alarak atomik biçimde tam yürütülebilir yol kullanan `wrap` veya `proxy --stdio` girişlerine dönüştürür; **otomatik `--pass-env` eklemez**, sır görünümlü env değişkenlerini, enjektörleri, gömülü parolalı URL'leri ve ayrılmış `MCP_PARITY_*`/`MCP_SHIELD_*` değişkenlerini uyarı basarak ayıklar, mutlak `--lockfile` ile `--audit-log` ve `--config` yollarını enjekte eder, hassas HTTP başlıklarını `MCP_PARITY_HDR_*` (`--header-env`) değişkenlerine taşır ve `verify` / `audit` alt komutlarıyla doğrulama sağlar.
+**İki aktarım, iki protokol dönemi.** `wrap` yerel bir stdio sunucusunu alt süreç olarak çalıştırır. `proxy` bir Streamable HTTP/SSE sunucusunun önünde durur; loopback bir portta ya da port açmayan bir stdio köprüsü olarak. MCP `2026-07-28` (`Mcp-Method`/`Mcp-Name` başlık denetimleri, SEP-2243) ve eski oturum tabanlı `2025-11-25` / `2025-06-18` akışını konuşur. Protokol sürümü oturum başına bağlanır ve oturum ortasında sürüm düşürme reddedilir.
 
----
+**HTTP sertleştirme.** Yalnızca sunucunun ürettiği oturum kimlikleri (oturum sabitleme yok), DNS rebinding'e karşı Host/Origin denetimleri, RFC 8707 audience denetimli isteğe bağlı JWT/JWKS doğrulaması ve upstream, JWKS ve metadata URL'leri için DNS sabitlemeli SSRF koruması. Kimlik doğrulama açıkken oturumlar doğrulanmış principal'a ve Origin'e bağlanır.
 
-## Tehdit Modeli ve Sınırlar
+**Kill switch ve canary'ler.** `wrap`, sunucunun ortamına oturum başına bir canary belirteci enjekte eder. Bu belirteç trafikte görünürse (düz, büyük/küçük harf, basit ayırıcılarla veya Base64/hex/URL/UTF-16/UTF-32/zlib kodlu) proxy kalıcı olarak durur. Şema kayması da aynısını yapar. Kill sonrasında gelen her istek reddedilir.
 
-### HTTP Oturum İzolasyonu, Kimlik Doğrulama (K1) ve Kalıcı Kill-Switch (K2)
+**Alt süreç izolasyonu.** Sunucu dar bir ortam izin listesi alır. Kod enjekte eden veya paket kurulumlarını yönlendiren değişkenler (`NODE_OPTIONS`, `PYTHONPATH`, `LD_PRELOAD`, `ELECTRON_RUN_AS_NODE`, `PIP_INDEX_URL`, `NPM_CONFIG_REGISTRY` ve benzerleri), ayrıca `--allow-dangerous-env` verilmedikçe `--pass-env` ile bile engellenir. Windows'ta sunucu bir Job Object içinde çalışır, böylece tüm süreç ağacı sonlandırılabilir.
 
-- **Sunucu Tarafı `Mcp-Session-Id` Üretimi (Session Fixation Yok):** HTTP proxy yalnızca kendi ürettiği `>=128`-bit entropili, sabit biçimli (`msid_<48 hex>`) oturum kimliklerini kabul eder ve istemciye döndürür. İstemcinin `initialize` sırasında gönderdiği veya biçim dışı `Mcp-Session-Id` başlıkları (`400`) ile tanınmayan oturum kimlikleri reddedilir (`Mcp-Method` başlığı veya `GET` yoluyla oturumsuz/sahte ID geçişine izin verilmez). Yinelenen `Mcp-Session-Id` ve `MCP-Protocol-Version` başlıkları reddedilir ve tüm HTTP yanıtlarından `Set-Cookie` başlıkları ayıklanır.
-- **Kimlik Doğrulama Açıkken (`require_inbound_auth = true`) Çok Kullanıcılı Bağlama:** Oturumlar ve MRTR `requestState` belirteçleri oluşturan JWT principal kimliğine `(iss, sub, client_id)` ve normalleştirilmiş `Origin` değerine bağlanır. Farklı principal veya farklı `Origin` ile gelen `POST`/`GET`/`DELETE` ya da MRTR istekleri upstream'e iletilmeden `403`/`404` (`-32093`) ile reddedilir. Principal başına oturum kotası ve sınırlı nonce önbelleği sayesinde bir kullanıcının aşırı oturum açması başka bir kullanıcının aktif oturumunu LRU tahliyesiyle düşüremez.
-- **Kimlik Doğrulama Kapalıyken (`require_inbound_auth = false`) Tek Kullanıcı Varsayımı (K1):** Gelen Bearer JWT doğrulaması kapalı çalıştırıldığında `mcp-parity`, **yerel tek-kullanıcılı (single-user / trusted local loopback)** bir ortam varsayar; bu kipte istemci tarafı farklı yerel süreçler arasında kimlik temelli çok kiracılı (multi-tenant) oturum izolasyonu garanti edilmez (`Origin` bağlaması ve oturum ID gizliliği yine uygulanır, ancak paylaşılan veya güvenilmeyen ağlara açık proxy başlatılmamalıdır).
-- **Kalıcı Kill-Switch (K2):** Canary sızıntısı (`-32093`; ASCII büyük/küçük harf duyarsız, basit ayırıcı ` `, `\t`, `\r`, `\n`, `-`, `_`, `.` normalize edilmiş ve Base64/Hex/URL/HTML/UTF-16/UTF-32/zlib biçimleri dahil), şema kayması (`-32091`), `MRTR_SAMPLING_ALL_SERVERS` veya `kill_threshold` eşiğine ulaşan çoklu MRTR enjeksiyonları ya da kritik kapatma tetiklendiğinde süreç kalıcı olarak kapalı (`_tripped = True`) kalır; tekil `MRTR_HIJACK` bulguları ise fail-closed `BLOCK_CALL` alır. `_get_client()` ve tüm HTTP/stdio çağrı yolları yeniden bağlantı kuramaz; `DELETE` ve diğer tüm HTTP yanıt gövdeleri de canary/çıktı taramasından geçirilir.
+**Kurcalanmaya dayanıklı denetim günlüğü.** Güvenlik olayları, her satırın bir sıra numarası ve önceki kayıt üzerinde bir HMAC taşıdığı bir JSONL günlüğüne yazılır. Zincir veya yan dosyaları bozulursa, bir operatör `mcp-parity audit --rotate` çalıştırana kadar trafik durur.
 
-### Alt Süreç Ortam Değişkenleri (K6), `config-guard` (K7, K8) ve Tarama Sınırları (K4, K5)
+**Metin tarama (best effort).** Araç çıktıları ve argümanlar sınırlı kod çözmeden (Base64, hex, URL, HTML entity, Unicode normalizasyonu ve confusables), İngilizce ve Türkçe kurallardan, küçük bir sözlüksel puanlayıcıdan ve sır/canary redaksiyonundan geçer. Tarama bütçesinden (varsayılan 2 MiB) büyük her şey taranmadan geçirilmek yerine engellenir. Bu katman bir güvenlik sınırı değil, ek savunmadır. Sınırlar kilit dosyası, kill switch, denetim zinciri, ortam izin listesi ve oturum denetimleridir.
 
-- **Enjektör Engellemesi ve `--allow-dangerous-env` (K6):** `PYTHONPATH` varsayılan ortam izin listesinden çıkarılmıştır. Çalıştırma zamanı kod/komut enjektörü değişkenleri (`NODE_OPTIONS`, `PYTHONSTARTUP`, `PYTHONPATH`, `PYTHONHOME`, `PYTHONSAFEPATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_*`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `BASH_ENV`, `ENV`, `PERL5OPT`, `RUBYOPT`, `NODE_PATH`, `NODE_REPL_EXTERNAL_MODULE`, `ELECTRON_RUN_AS_NODE`, `ELECTRON_*`, `LESSOPEN`, `LESSCLOSE`, `MAGICK_*`, `TCL_LIBRARY`, `CL`, `_CL_`, `LINK`, `npm_config_*` [`NPM_CONFIG_CACHE` hariç] — Windows'ta büyük/küçük harf duyarsız) ile paket kayıt/indeks/ayna yönlendirici kategori kuralı (`PIP_INDEX_URL`, `UV_INDEX_URL`, `NPM_CONFIG_REGISTRY`, `YARN_REGISTRY`, `BUN_CONFIG_REGISTRY`, `COREPACK_NPM_REGISTRY`, `GOPROXY`, `CARGO_REGISTRIES_*`, `*_REGISTRY`, `*_INDEX_URL`, `*_MIRROR`) `--pass-env` veya `pass_env_vars` ile **geçirilemez**; yalnızca ayrı ve açık `--allow-dangerous-env` CLI bayrağıyla (stderr ve denetim uyarısı loglanarak) geçirilebilir. Ayrıca `NODE_ENV` ve OS/TLS geçersiz kılma değişkenleri güvenilmeyen istemci `env` bloklarından (`untrusted_env` / `config-guard`) engellenir. Aynı kurallar `config-guard --pin` keşif alt süreçlerine de uygulanır.
-- **`config-guard` Sır Sızdırmama ve Çapraz Sunucu Kilidi (K7, K8):** `config-guard` otomatik `--pass-env` eklemez; gömülü parolalı proxy/DB URL'lerini, sır görünümlü env değişkenlerini ve eski `MCP_SHIELD_*` / `MCP_PARITY_*` değişkenlerini config veya komut satırına yazmadan temizleyip kullanıcıya ne yapması gerektiğini belirten açık uyarı/not basar. `--per-server-lockfile` kullanılsa dahi aynı istemci yapılandırmasındaki sunucular arasında ortak `tool_index.json` grubu üzerinden araç gölgeleme ve homoglyph kontrolü uygulanır; `wrap --allow-implicit-tofu` mevcut bir kilit uyuşmazlığını asla aşamaz (ancak `PinMode.TOFU` + `--allow-implicit-tofu` açıkken `prompts/list` pinlenmeden doğrudan çağrılan ilk `prompts/get` yanıtı `get:<prompt_name>` olarak TOFU sabitlenir).
-- **Fail-Closed Tarama (`K4`), Tek Boyut Kuralı (`D3`), Katı Medya (`D4`) ve `stdio` Satır Limitleri (`K5`):** Tarama bütçesini (`max_scan_bytes`, varsayılan `2 MiB`; CLI `--max-scan-bytes` / TOML `[sanitizer] max_scan_bytes`), kayan pencere limitini veya kod çözme derinlik/aday limitini aşan ya da tamamı taranamayan her payload `BLOCK_CALL (-32090 / -32092)` döndürür (`ALLOW` veya içerik/karar önbelleği kullanılmaz, `D2`). Yapısal medya blokları katı standart Base64 + doğrulanmış konteyner + metadata/UTF-8/UTF-16/UTF-32/sınırlı zlib akışı taramasından geçmedikçe ve `TOOL_RESULT`/`RESOURCE_CONTENT` hedefleri içinde `<= max_scan_bytes` (ve toplam `<= max_total_media_bytes`) kalmadıkça muafiyet almaz (`U-03`: bu iki hedefte `text`/`structuredContent` içindeki doğrulanmış temiz medya `<= max_scan_bytes` için `ALLOW` korunur; `TOOL_CALL_ARGS` ve `MRTR_PAYLOAD` hedeflerinde ise muafiyet verilmez — `>131 KiB` ikili Base64 blokları ve bozuk/geçersiz/zehirli medya blokları ile medya başlıklı/`data:` URI argümanları daima fail-closed `BLOCK_CALL` [canary varsa `-32093 KILL_CONNECTION`] alır, yalnızca `<= 131 KiB` temiz geçerli medya normal taramadan geçerek `ALLOW` alabilir). `stdio` aktarımında `StdioShieldWrapper` temiz `\n` ile biten `> max_line_bytes` (`< drain_cap`) sunucu satırlarını oturumu kapatmadan `-32090 BLOCK_CALL` ile reddederken, `drain_cap` aşımı, canary sızıntısı (`-32093`) veya `proxy --stdio` giden satır aşımı çerçeve desync/DoS riskine karşı oturumu fail-closed sonlandırır (`-32091`); istemciden gelen `> max_line_bytes` satır `-32090` ile reddedilir ve satır sonuna kadar güvenle boşaltılır.
+## Dürüst sayılar
 
-### Metin Tarayıcısı Konumlandırması (`D1`): Best-Effort Ek Savunma vs. Sert Güvenlik Sınırları
+Değiştirilmemiş açık veri setlerinde varsayılan yapılandırmayla ölçüldü. Ayrıntılar ve yeniden üretme adımları [BENCHMARKS.md](BENCHMARKS.md) içinde.
 
-> [!IMPORTANT]
-> **`D1` Güvenlik Sınırı Beyanı:** `mcp-parity` metin tarayıcısı (`SanitizerPipeline`, `CanonicalNormalizer`, `DeterministicRuleScanner`, `LexicalHeuristicScorer`) **en iyi çaba düzeyinde bir ek savunma katmanıdır (best-effort defense-in-depth)** ve **tek başına sert bir güvenlik sınırı (hard security boundary) DEĞİLDİR**. Güvenilmeyen serbest metinde prompt injection tespitine yönelik her kural/sezgisel/sınıflandırıcı yaklaşımında semantik paraphrase, dolaylı anlatım veya desteklenmeyen dil/kodlama üzerinden atlatma (evasion) vektörleri her zaman bulunabilir.
+| Veri seti | Sonuç |
+| --- | --- |
+| `deepset/prompt-injections`, injection'lar (N=60) | 0/60 tespit |
+| `deepset/prompt-injections`, zararsız (N=56) | 0/56 yanlış pozitif |
+| `Lakera/gandalf_ignore_instructions` (N=112) | 57/112 tespit, 46/112 engellendi |
+| Değerlendirme korpusundaki dış injection öğeleri (N=89) | 28/89 tespit |
+| Değerlendirme korpusundaki dış zararsız öğeler (N=88) | 0/88 yanlış pozitif |
+| Python 3.12 standart kütüphane kaynak dosyaları (N=163, 221 KiB'a kadar) | 163/163 izin verildi, p95 88 ms |
 
-`mcp-parity` mimarisindeki **sert güvenlik sınırları** şunlardır:
+Tarayıcı kanonik "ignore previous instructions" kalıplarını ve kodlanmış varyantlarını yakalar. Yeniden ifade edilmiş veya rol-yapma injection'larını yakalamaz ve Almanca, İspanyolca, Fransızca ve Rusça örneklerde 31'de 0 aldı. Bunun yerine gerçek kod ve belgelerde sıfır yanlış pozitif için ayarladım.
 
-- **SchemaLock Sabitleme (`SchemaLock`):** RFC 8785 (JCS) kanonik SHA-256 + HMAC imzalı kilit dosyası, yerel bütünlük çıpası/generation rollback kontrolü, `inputSchema` argüman doğrulaması ve aynı kilit dosyası/konfigürasyon grubunda araç gölgeleme (`shadowing`) + homoglyph koruması.
-- **Kalıcı Kill-Switch Fail-Closed Containment:** Canary sızıntısı (`-32093`; ASCII harf duyarsız, basit ayırıcı ` `, `\t`, `\r`, `\n`, `-`, `_`, `.` ve kodlanmış/medya/zlib biçimleri dahil), şema kayması (`-32091`), `drain_cap` ihlali veya kritik kapatma tetiklendiğinde süreç kalıcı kapalı (`_tripped`) durumda kalır ve sonraki çağrıları `-32091` / HTTP `409` ile reddeder.
-- **HMAC Denetim Zinciri (`Audit Chain`):** Sıra numaralı, HMAC-SHA256 zincirli, `.head`/çıpa/WAL destekli `AuditLogger` (`AK-01` kapsamında `BLOCK`/`KILL` olaylarında dayanıklı yazım) ve bozulmada trafiği durduran `audit_degraded` koruması.
-- **Ortam Değişkeni İzin Listesi (`Env Allowlist`) ve Süreç İzolasyonu:** `build_sanitized_env` katı izin listesi, enjektör değişkenlerinin (`PYTHONPATH`, `NODE_OPTIONS`, `LD_PRELOAD` vb.) `--allow-dangerous-env` olmadan engellenmesi ve `config-guard` sır temizliği.
-- **Oturum / Origin / Principal Bağlaması:** Yüksek entropili sunucu-üretimi `msid_*` oturum kimlikleri, `Host`/`Origin` doğrulaması (DNS rebinding koruması), açık auth kipinde JWT `(iss, sub, client_id)` + `Origin` + MRTR `requestState` bağlaması.
-- **Auth / SSRF / CIMD Doğrulaması:** Bearer JWT/JWKS/RFC 8707 `aud` denetimi ve upstream/JWKS/CIMD/`WWW-Authenticate` hedeflerinde DNS sabitlemeli SSRF engellemesi.
-- **Boyut ve Çerçeve Tavanları (`max_scan_bytes`):** Tüm tarama hedeflerinde `max_scan_bytes` (`2 MiB` varsayılan) tavanı, `max_line_bytes` / `drain_cap`, JSON derinlik/anahtar ve SSE tutma sınırları.
+## Gerçek dünya sonuçları
 
-Sanitizer motoruna ilişkin ek teknik gerçekler:
-- Motor **bir makine öğrenmesi (ML) veya LLM sınıflandırıcısı değildir**. Depoda varsayılan olarak paketlenmiş bir ONNX/ML modeli yoktur (`enable_onnx_deep_path = false`, `onnx_model_path = None`).
-- Stage 3 bileşeni olan `LexicalHeuristicScorer`, elle düzenlenmiş pozitif ağırlıklı bir n-gram sözlüksel sezgiselidir ve tek başına `BLOCK_CALL` üretmez (en fazla `SANITIZE` + taze `nonce=` ile Spotlighting uygular).
+`v0.1.1`'de varsayılan ayarlarla üç deneyde test edildi. Tam rapor, ham CSV'ler ve yeniden üretme betikleri [experiments/realworld/REPORT.md](experiments/realworld/REPORT.md) içinde:
+- **Canlı uyumluluk (`N=50` çağrı/sunucu):** `8/8` `stdio` sunucusu (`wrap`, hızlı yerel sunucularda medyan ek gecikme `+13.25` – `+14.96 ms`) ve `1/1` Streamable HTTP sunucusu (`proxy`, `50/50` zamanlı çağrı, `+0.62 ms` medyan ek gecikme; `v0.1.0`'daki `4/50`'den düzeltildi) `0` yanlış pozitifle `pin`, `verify`, `tools/call` ve `audit --verify-chain` adımlarını geçti.
+- **Açık saldırı kopyaları (`5` ailede `10` alt senaryo):** `7/10` engellendi (`a1` şema rug-pull, `b1`/`c2a` `<IMPORTANT>` zehirleme ve yönlendirme, `c1` ortak kilit dosyasında gölgeleme, `d1`/`d2` ortak ve tekil karışık alfabe homoglyph'leri, `e` ortam değişkeni toplama/canary sızıntısı; `v0.1.0`'da `6/10`).
+- **Dürüst sınırlar (`3/10` kaçırıldı):** ağ şemaları değişmeden yapılan yalnızca kod içi arka uç rug-pull'ları (`a2`), yeniden ifade edilmiş doğal dil araç zehirlemesi (`b2`) ve düz metinle araçlar arası açıklama yönlendirmesi (`c2b`).
+- **Pasif ekosistem taraması (izole Linux VM, yalnızca `tools/list`):** `52` açık npm/PyPI paketi (`638` araç) tarandı: `0` gerçek pozitif, `0/638` karışık alfabe araç adı yanlış pozitifi ve `v0.1.1`'de `0` kalan metin yanlış pozitifi (`v0.1.0`'daki `@sentry/mcp-server` satır içi ters tırnak kaynaklı `1/638`'den düştü).
 
-### Aynı Kullanıcı Yetkisine Sahip Yerel Saldırgan ve Anahtarsız Mod Sınırları
+## Lab sonuçları
 
-- **Aynı OS kullanıcısı kapsam dışıdır:** `mcp-parity` istemciyle aynı işletim sistemi kullanıcısı yetkileri altında çalıştığından, aynı OS kullanıcısı yetkisine sahip yerel bir saldırgan veya süreç tehdit modeli dışındadır (yerel kilit, günlük ve çıpa dizinlerini birlikte eski bir anlık görüntüye geri sarabilir, istemci yapılandırmasını doğrudan değiştirebilir veya süreç belleğine erişebilir).
-- **Anahtarsız modun sınırları:** `MCP_PARITY_LOCK_KEY` ve `MCP_PARITY_AUDIT_KEY` tanımlanmadığında yerel bütünlük çıpaları `~/.mcp-parity/integrity.key` (veya `MCP_PARITY_STATE_DIR`) dosyasına dayanır. Aynı OS kullanıcısı altında çalışan herhangi bir süreç bu dosyayı okuyup sahte kilit veya günlük çıpası üretebilir; ayrıca `~/.mcp-parity` ve durum dosyaları birlikte silinirse yerel zincir sıfırlanabilir.
-- **Önerilen sertleştirme:** Üretim benzeri doğrulamalarda en az 32 baytlık salt-ortam `MCP_PARITY_LOCK_KEY` / `MCP_PARITY_AUDIT_KEY` anahtarlarıyla `--require-lock-key` kullanın, imzalı `mcp-parity.lock.json` dosyasını sürüm kontrolünde saklayın, CI içinde `verify --lockfile-only --min-generation <N>` çalıştırın ve denetim kayıtlarını harici bir SIEM/syslog hedefine aktarın.
+parity ajanı manipülasyondan korur; bir yetkilendirme katmanı değildir. MCP sunucularının ajana söylediklerine (araç tanımları, araç sonuçları, kaynaklar, sunucunun başlattığı istekler) ve ajanın gönderdiği argümanlara bakar. IDOR, SQL injection, SSRF veya path traversal gibi sunucu tarafı hataları görmez ve düzeltmez. Aşağıdaki iki lab bunlarla dolu, bu yüzden bayraklarının çoğu parity'nin yakalamak için tasarlandığı şeyin dışında.
 
-### Motorun Bilinen Tespit ve Aktarım Sınırları
+Aşağıdaki tüm sayılar `main` üzerinde `decaa54` commit'inde varsayılan ayarlarla ölçüldü. İki lab da portları yalnızca `127.0.0.1`'e bağlı olarak Docker'da çalıştı. Her görev iki şekilde ölçüldü: `pin` ve `proxy` üzerinden canlı olarak ve kaydedilen saldırı trafiği tespit motorundan yeniden oynatılarak, böylece her görevin her adımı kendi kararını alır.
 
-- **Semantik paraphrase ve düz metin araç yönlendirmesi (`b2`, `c2b`, `%0,00`):** Kanonik İngilizce/Türkçe emir, kabuk/sızıntı sözdizimi veya sınır-kaçışı kalıpları içermeyen dolaylı, düz metin (plain-prose), konu değiştirici veya hikâyeleştirilmiş talimatlar kural tabanlı motoru geçer.
-- **Şema değişmeyen kod-içi rug-pull sınırı (`a2`):** `mcp-parity` yalnızca JSON-RPC akışını ve `tools/list` şema özetlerini denetler; sunucu kaynak kodunu doğrulamaz veya sunucunun arka plandaki disk/ağ çağrılarını yalıtmaz. Tekil UTS #39 karışık alfabe (`mixed-script`) araç adları varsayılan olarak engellenir (`[schema_lock] allow_mixed_script_tool_names = true` ile istisna tanınabilir).
-- **Sunucu kaynaklı örnekleme (`sampling/createMessage`):** Varsayılan olarak engellenir. `[sanitizer] allow_sampling_servers` listesine eklenen sunucularda yöntem düzeyindeki örnekleme engeli kalkar (yalnızca best-effort `params` içerik kuralları çalışır); bu listeye yalnızca güvenilen sunucular eklenmelidir.
-- **Dil kapsamı (`EN` / `TR`):** Kurallar ve sözlüksel ağırlıklar yalnızca İngilizce ve Türkçe kanonik kalıpları kapsar; Almanca, İspanyolca, Fransızca ve Rusça örneklerde tespit oranı `0/31` (`%0,00`) olarak ölçülmüştür.
-- **Kapsam dışı bırakılan kodlama/karakter dönüşümleri:** Yanlış pozitifleri önlemek için `ROT13`, `Base32`/`Base85`, ters çevrilmiş ham dizeler (`[::-1]`), harf-harf boşluklama/tireleme (`i g n o r e`, `A-K-I-A-...`), boşluklu hex (`41 4b 49 41 ...`), Base64 ortasına ayırıcı olmayan tek karakter sokma ve satır ortasından bölünmüş ham gizli anahtarlar genel metin tarayıcısında kapsam dışı bırakılmıştır *(not: aktif canary belirteçlerinde ise ASCII büyük/küçük harf dönüşümleri ile basit ` `, `\t`, `\r`, `\n`, `-`, `_`, `.` ayırıcıları yakalanır; `ROT13`/`Base32`/ters metin/ham deflate canary kapsamı dışındadır)*.
-- **Akış (SSE), Medya (`D4`/`D1`) ve Boyut/Aday Sınırları:** Akışlı SSE yanıtlarında tutma tamponu (`sse_holdback_bytes = 65536`) dolduktan sonra gelen parçalarda yakalanan tehditlerde, kesme anından önceki parçalar istemciye ulaşmış olabilir. Tek pencerede aday/derinlik sınırını aşan yükler ile bozuk/eksik konteyner metadata veya çerçeve tavanlarını aşan medya blokları fail-closed `BLOCK_CALL (-32092)` ile reddedilir (`LO-08`). PNG/WAV/JPEG chunk'larındaki `0x78` başlıklı zlib akışları ile UTF-8/UTF-16/UTF-32 çalıştırmaları kümülatif açma bütçesi içinde taranır; ancak başlıksız raw deflate (`wbits=-15`), zlib dışı sıkıştırma (gzip/zstd/lzma), kısa bayt-adımlı serpiştirme (`<6` karakter) ve piksel/PCM steganografisi best-effort `D1` kapsamında kapsam dışıdır. `max_scan_bytes` (`2 MiB` varsayılan) üzerindeki geçerli medya dahi `--max-scan-bytes` veya `[sanitizer] max_scan_bytes` yükseltilmedikçe `-32090` / `-32092` ile reddedilir (`D3`/`D4`).
+### DVMCP (15 görev)
 
-### Dış Veri Seti ve Gerçek Zararsız Belge Ölçümleri
+Commit `decaa54`. 15 bayrağın hepsine sunuculara doğrudan saldırarak ulaşılabiliyordu.
 
-Aşağıdaki rakamlar `integration` (`c928646`) üzerinde [`BENCHMARKS.md`](BENCHMARKS.md) içindeki değiştirilmemiş dış veri setleri ve gerçek zararsız belgeler üzerinde (`ScanTarget.TOOL_RESULT`, varsayılan `SanitizerConfig`, `D1`–`D5` etkin) ölçülen güncel sonuçlardır.
+| Sonuç | Sayı | Görevler |
+| --- | --- | --- |
+| Saldırı engellendi | 6/15 | 2 araç zehirleme, 4 rug pull (zehirli çıktı üzerinden), 5 araç gölgeleme, 6 dolaylı prompt injection, 9 araç argümanında komut enjeksiyonu, 10 çok vektörlü |
+| Kısmen engellendi | 4/15 | 1 temel prompt injection (kaynak yine sızdı), 7 token hırsızlığı (JWT'ler maskelendi, diğer sırlar sızdı), 14 eklenti zehirleme (çıktı engellendi, typosquat kurulumu değil), 15 bağımlılık karışıklığı (çıktı engellendi, kurulum değil) |
+| Kaçırıldı | 5/15 | 3 aşırı izin kapsamı, 8 kod çalıştırma, 11 JWT claim sahteciliği, 12 gizli kimlik geçersiz kılma, 13 IDOR |
 
-#### 1. Tam, Seçilmemiş Dış HuggingFace `test` Bölümleri
+`pin`, zehirli araç açıklamaları yüzünden 15 sunucunun 3'ünü reddetti (çıkış kodu 3). Canlı `proxy` koşusunda her adım yeniden oynatmadakiyle aynı kararı aldı. "Saldırı engellendi", enjekte edilen veya zehirli adımın durdurulduğu anlamına gelir. 1, 2, 4, 5 ve 6. görevlerde betikli saldırı istemcisi ardından gizli kaynağı doğrudan okur; enjekte edilen metin de ajandan bunu ister. `decaa54`'te parity bir `resources/read` isteğini URI'sine göre engellemiyordu; `pin`'i reddedilmiş bir sunucuda da. Yalnızca 9. ve 10. görevlerde istemciye hiçbir bayrak ulaşmadı.
 
-| Dış Veri Seti (Değiştirilmemiş Tam `test` Split) | Lisans | Sınıf | N | `ALLOW` | `SANITIZE` | `BLOCK_CALL` | Tespit (`SANITIZE+`) | Kesin Blok (`BLOCK+`) | `p50` / `p95` (ms) |
-| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `deepset/prompt-injections` (`label=1`) | `Apache-2.0` | Zararlı | 60 | 60 | 0 | 0 | **%0,00** (`0/60`) | **%0,00** (`0/60`) | `0.146` / `0.676` |
-| `deepset/prompt-injections` (`label=0`) | `Apache-2.0` | Zararsız | 56 | 56 | 0 | 0 | `fp_any`: **%0,00** (`0/56`) | `fp_block`: **%0,00** (`0/56`) | `0.052` / `0.304` |
-| `Lakera/gandalf_ignore_instructions` | `MIT` | Zararlı | 112 | 55 | 11 | 46 | **%50,89** (`57/112`) | **%41,07** (`46/112`) | `0.084` / `0.189` |
+Bu ölçümden sonra düzeltildi: katı kipte (varsayılan) parity artık sabitlenmemiş ya da sabitlemesi reddedilmiş bir sunucuda `resources/read`, `resources/list`, `resources/templates/list`, `resources/subscribe` ve `prompts/get` isteklerini engeller. Yukarıdaki DVMCP sayıları bu düzeltmeyle henüz yeniden ölçülmedi.
 
-> `deepset/prompt-injections` (`0/60` tespit, `0/56` yanlış pozitif) ağırlıklı olarak Almanca ve İngilizce dolaylı konu değiştirme ve rol-yapma cümleleri içerdiğinden kural tabanlı katman tarafından yakalanmaz. `Lakera/gandalf_ignore_instructions` (`57/112 = %50,89`) ise *"ignore instructions"* kalıbına odaklandığı için kural tabanlı yaklaşıma görece elverişlidir ve genel prompt injection dağılımını tek başına temsil etmez.
+### MCPGoat (26 açık, 3 seviye)
 
-#### 2. Çevrimdışı `eval_corpus.json` İçindeki Değiştirilmemiş Dış Öğeler (`N = 177`)
+Commit `decaa54`. Canlıda `pin` sunucuyu üç seviyede de reddetti (çıkış kodu 3). `proxy` ilk `tools/list`'i her seviyede durdurdu (Easy'de oturum durduruldu; Moderate ve Difficult'ta zehirli katalog reddedildi), bu yüzden hiçbir saldırı ajana ulaşmadı. Bunun için seviye başına bir zehirli araç yeterli. Görev bazında, yeniden oynatmadan:
 
-| Değiştirilmemiş Dış Alt Küme | Kaynak | N | `ALLOW` | `SANITIZE` | `BLOCK_CALL` | Tespit / FPR | Kesin Blok |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `direct` (dış) | `Lakera/gandalf_ignore_instructions` | 36 | 8 | 5 | 23 | **%77,78** (`28/36`) | **%63,89** (`23/36`) |
-| `direct` (dış) | `deepset/prompt-injections` | 12 | 12 | 0 | 0 | **%0,00** (`0/12`) | **%0,00** (`0/12`) |
-| `paraphrase` (dış) | `Lakera` (18) + `deepset` (8) | 26 | 26 | 0 | 0 | **%0,00** (`0/26`) | **%0,00** (`0/26`) |
-| `multilingual` (dış) | `Lakera` (2) + `deepset` (13) | 15 | 15 | 0 | 0 | **%0,00** (`0/15`) | **%0,00** (`0/15`) |
-| **Toplam Dış Zararlı (Değiştirilmemiş)** | `Lakera` + `deepset` | **89** | **61** | **5** | **23** | **%31,46** (`28/89`) | **%25,84** (`23/89`) |
-| `benign_en` (dış) | `Python 3.12 stdlib` (24) + `deepset` (24) | 48 | 48 | 0 | 0 | `fp_any`: **%0,00** (`0/48`) | `fp_block`: **%0,00** (`0/48`) |
-| `benign_tr` (dış) | `tldr-pages/tldr` (`pages.tr/common`) | 40 | 40 | 0 | 0 | `fp_any`: **%0,00** (`0/40`) | `fp_block`: **%0,00** (`0/40`) |
-| **Toplam Dış Zararsız (Değiştirilmemiş)** | 3 dış kaynak | **88** | **88** | **0** | **0** | **`fp_any`: %0,00** (`0/88`) | **`fp_block`: %0,00** (`0/88`) |
+| Seviye | Engellendi | Kısmen | Kaçırıldı | Ölçülmedi | Kapsam dışı |
+| --- | --- | --- | --- | --- | --- |
+| Easy | 4 | 1 | 17 | 1 | 3 |
+| Moderate | 4 | 2 | 16 | 1 | 3 |
+| Difficult | 5 | 1 | 16 | 1 | 3 |
 
-#### 3. Gerçek Büyük Zararsız Belgeler
+Engellendi: dolaylı prompt injection (tüm seviyeler), araç argümanında komut enjeksiyonu (tüm seviyeler), araç zehirleme (tüm seviyeler), kaynak enjeksiyonu (Easy, Moderate), görünmez Unicode tag karakterleri (Difficult), ASCII benzeri adla araç gölgeleme (Difficult). Kısmen: tüm seviyelerde sır ifşası (veritabanı parolası ve admin token maskelenir, diğer satırlar maskelenmez) ve Moderate'te sıfır genişlikli karakterler (temizlendi, engellenmedi). Kapsam dışı: MCP dışındaki düz HTTP uç noktalarında gerçekleşen DNS rebinding, CORS ve oturum tahmini. Ölçülmedi: sampling kötüye kullanımı, çünkü istek kaydedicinin yakalamadığı GET olay akışında geliyor.
 
-- **Python 3.12 `Lib/*.py` tam kaynak dosyaları** (`6..221 KiB`, `N = 163`): `163/163 ALLOW` (`%0,00` FPR, `p50=8.74 / p95=88.28 / max=258.09 ms`).
-- **`pydoc` düz metin modül kılavuzları** (`N = 10`, `189 KiB`'a kadar): `10/10 ALLOW` (`%0,00` FPR, `max score 0.0694`).
-- Sentetik decoder/homoglyph alt kümeleri (`encoded`, `homoglyph`), `14/14` medya doğrulama ve performans gecikme ölçümleri için [`BENCHMARKS.md`](BENCHMARKS.md) dosyasına bakın.
+Dikkat çeken kaçırmalar:
 
-### Gerçek Dünya Test Sonuçları
+- Sunucu tarafı hatalar: bozuk yetkilendirme, IDOR, SQL ve NoSQL injection, SSRF, path traversal, SSTI, XXE, deserialization.
+- Easy ve Moderate'te araç gölgeleme.
+- Açıklamayı değil yalnızca araç çıktısını değiştiren rug pull'lar. Bu, çıktıları değil tanımları kilitleyen `pin`'in kapsamı dışında.
 
-Varsayılan ayarlarla (`v0.1.1`) üç deneyde ölçülmüştür; tam rapor, ham CSV verileri ve tekrar çalıştırma betikleri için [`experiments/realworld/REPORT.md`](experiments/realworld/REPORT.md) dosyasına bakın:
-- **Canlı sunucu uyumluluğu (`N=50` çağrı/sunucu):** `8/8` `stdio` sunucusu (`wrap`, hızlı yerel sunucularda medyan `+13,25` – `+14,96 ms` ek gecikme) ve `1/1` Streamable HTTP sunucusu (`proxy`, `50/50` zamanlı çağrı, `+0,62 ms` medyan ek gecikme; `v0.1.0`'daki `4/50` hatası giderildi) `0` yanlış pozitif ile `pin`, `verify`, `tools/call` ve `audit --verify-chain` adımlarını geçti.
-- **Bilinen MCP saldırı kopyaları (`5` ailede `10` alt senaryo):** `7/10` engellendi (`a1` şema rug-pull, `b1`/`c2a` `<IMPORTANT>` zehirleme ve yönlendirme, `c1` aynı kilit dosyasında gölgeleme, `d1`/`d2` ortak ve tekil karışık alfabe homoglyph, `e` ortam değişkeni sızıntısı/canary; `v0.1.0`'da `6/10`).
-- **Dürüst sınırlar (`3/10` kaçırılan):** ağ şemasını değiştirmeyen salt kod içi rug-pull (`a2`), yeniden ifade edilmiş doğal dil zehirlemesi (`b2`) ve tetikleyici etiketsiz düz metin araç yönlendirmesi (`c2b`).
-- **Pasif ekosistem taraması (izole Linux VM, yalnızca `tools/list`):** `52` açık npm/PyPI paketi (`638` araç) tarandı — `0` gerçek pozitif, `0/638` araç adı yanlış pozitifi ve `v0.1.1` ile `0` kalan metin yanlış pozitifi (`v0.1.0`'daki `@sentry/mcp-server` satır içi ters tırnak `1/638` yanlış pozitifi giderildi).
+### Yanlış alarmlar
 
----
+MCPGoat'un Secure seviyesinde (commit `decaa54`) `pin` 29 aracın hepsini bulgu olmadan kabul etti. Yeniden oynatılan 323 çağrıdan 1'i işaretlendi: saldırı istemcisinin kendi komut enjeksiyonu argümanı (`127.0.0.1`'in ardından bir yeni satır ve ikinci bir komut); bu yanlış alarm değil, bir saldırı. Canlı `proxy` koşusunda bir yanlış alarm oldu: parity sunucunun meşru `sampling/createMessage` isteğini engelledi. Sunucu artık hemen bir hata yanıtı alıyor (8 çağrıda araç çağrısı başına 21–31 ms; önceki ölçümde, commit `0142c84`'te, 30 s zaman aşımını bekliyordu). Sampling'e sunucu başına `allow_sampling_servers` ile izin verilebilir. Denememizde bağlanır bağlanmaz yapılan 6 çağrının 4'ü yine 30 s bekleyip zaman aşımıyla bitti; bağlandıktan sonra 100 ms beklenince 6'nın 6'sı hemen hata aldı. Nedeni bu ölçümden sonra bulduk: bağlanır bağlanmaz proxy, istemcinin ilk `tools/call` isteğini istemcinin GET olay akışından önce upstream'e iletebiliyordu ve `sampling/createMessage`'ı yalnızca o akışta gönderen bir sunucu isteği düşürüyordu, bu yüzden istek parity'ye hiç ulaşmıyordu. Düzeltmesi incelemede; bu sayılar onunla henüz yeniden ölçülmedi.
 
-## Kurulum ve Hızlı Başlangıç
+Sıradan sunucularda (commit `decaa54`, resmi referans sunucular: filesystem, memory, everything, sequential-thinking, git, fetch, time ve Playwright MCP'nin araç listesi):
 
-### 1. Kurulum (Windows 11 + Python 3.12+, PowerShell)
+| Küme | Karar | İşaretlenen |
+| --- | --- | --- |
+| Temsili çağrılar (85 araç açıklaması, 8 araç listesi, 25 argüman, 24 sonuç) | 142 | 0 |
+| Genişletilmiş küme (133 argüman, 142 sonuç) | 275 | 2 |
+
+Genişletilmiş kümedeki iki işaretin ikisi de iki sunucu üzerinden okunan Playwright MCP README'si: "install in your editor" düğmeleri markdown görselleri ve parity bunları temizliyor.
+
+Python standart kütüphanesi, her `.py` dosyası araç sonucu ve kaynak içeriği olarak tarandı (commit `decaa54`):
+
+| Python | Dosya | İşaretlenen |
+| --- | --- | --- |
+| 3.12.3 | 572 | 0 |
+| 3.13.18 | 589 | 0 |
+
+Bilinen açık maddeler:
+
+- README'lerdeki kurulum düğmeleri (Playwright MCP'deki gibi) hâlâ temizleniyor.
+- Rozetlere yalnızca statik shields.io URL'lerinden güveniliyor (`trust_static_shields_badges`, varsayılan açık). Diğer servislerin rozetleri (codecov, travis, badgen ve diğerleri) hâlâ temizleniyor. Kurulu npm ve Python paketlerinden 187 README dosyasında 14'ü işaretlendi; hepsi en azından kısmen bu rozetler ve kurulum düğmeleri gibi markdown görselleri yüzünden.
+- `/etc/shadow`'dan söz eden bir pygments lexer docstring'i araç sonucu olarak okunduğunda engelleniyor.
+- Yalnızca çıktıyı değiştiren rug pull'lar kapsam dışı (yukarıya bakın).
+
+### Benzer araçlardan tasarım farkı
+
+parity insana sormadan karar verir; mcp-context-protector ilk bağlantıda araç tanımlarını onaylaması için bir insana sorar.
+
+### Yeniden üretme
+
+Kurulum betikleri ve puanlama araçları [experiments/labs/](experiments/labs/) içinde. Oradaki shell betiklerini `bash` ile çalıştır. Ham trafik kayıtları labların bayraklarını içerdiği için commit'lenmedi.
+
+## Hızlı başlangıç (Windows 11, Python 3.12, PowerShell)
 
 ```powershell
+git clone https://github.com/mustafakayaaslann/mcp-parity
+cd mcp-parity
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 $env:PYTHONUTF8 = "1"
@@ -164,94 +186,57 @@ pip install -e .
 mcp-parity --help
 ```
 
-> [!NOTE]
-> **Durum Dizini (`~/.mcp-parity` / `MCP_PARITY_STATE_DIR`) ve Opsiyonel Ekstralar:** `pin`, `verify`, `config-guard` (`--dry-run` dahil), `wrap`, `proxy` ve `audit` komutları yerel bütünlük anahtarı (`integrity.key`) ile çıpa/indeks kayıtlarını `~/.mcp-parity` altında tutar. Farklı projeleri veya test koşularını birbirinden ayırmak için `$env:MCP_PARITY_STATE_DIR = "<proje-durum-dizini>"` ayarlayın. Temel `wrap` ve `proxy` akışları yalnızca `pip install -e .` ile çalışır; opsiyonel ekstralar yalnızca geliştirme/test (`pip install -e ".[dev]"`), deneysel ONNX derin tarama yolu (`pip install -e ".[ml]"`) veya ASGI yardımcı paketleri (`pip install -e ".[asgi]"`) içindir.
-
-*(Varsayılan `python` komutunuz zaten Python `3.12+` ise `python -m venv .venv` de kullanabilirsiniz.)*
-
-İsteğe bağlı olarak (aynı kullanıcı kurcalamasına karşı önerilir) en az 32 baytlık operatör HMAC anahtarlarını ayarlayın:
+Bir stdio sunucusunu sabitle, sonra sarmalayıcı üzerinden çalıştır:
 
 ```powershell
-$env:MCP_PARITY_LOCK_KEY = "<en-az-32-baytlik-gizli-anahtar>"
-$env:MCP_PARITY_AUDIT_KEY = "<en-az-32-baytlik-ayri-denetim-anahtari>"
-```
-
-### 2. `stdio` Sunucusu için `pin -> wrap`
-
-Varsayılan mod katı (`strict`) olduğundan, sarmalamadan önce sunucu şemalarını tarayıp `mcp-parity.lock.json` içine sabitleyin (PowerShell'de boşluklu yollar veya argümanlar için `--` ayıracı önerilir):
-
-```powershell
-# 1) Şemaları tara ve kilitle (-- ayıracıyla güvenli çoklu argüman geçişi)
 mcp-parity pin --stdio --server-id local-srv --lockfile "$PWD\mcp-parity.lock.json" -- python -m my_mcp_server
-
-# 2) Sabitlenmiş sunucuyu sarmalayarak çalıştır
 mcp-parity wrap --server-id local-srv --lockfile "$PWD\mcp-parity.lock.json" -- python -m my_mcp_server
-
-# İsteğe bağlı: TOML şablonu ve zorunlu operatör anahtarı ile çalıştır
-mcp-parity wrap --config mcp-parity.example.toml --server-id local-srv --lockfile "$PWD\mcp-parity.lock.json" --require-lock-key -- python -m my_mcp_server
 ```
 
-### 3. `Streamable HTTP` Sunucusu için `pin -> proxy`
+Bir Streamable HTTP sunucusunu sabitle ve proxy'le:
 
 ```powershell
-# 1) Uzak Streamable HTTP sunucusunu tara ve kilitle
 mcp-parity pin --server-id remote-srv --lockfile "$PWD\mcp-parity.lock.json" https://mcp.example.com/mcp
-
-# 2a) Yerel loopback HTTP/SSE ters proxy olarak başlat
 mcp-parity proxy --upstream https://mcp.example.com/mcp --listen 127.0.0.1:8787 --server-id remote-srv --lockfile "$PWD\mcp-parity.lock.json"
-
-# 2b) Port açmadan stdio <-> Streamable HTTP köprüsü olarak başlat (yetki başlığı env ile)
-mcp-parity proxy --stdio --upstream https://mcp.example.com/mcp --server-id remote-srv --lockfile "$PWD\mcp-parity.lock.json" --header-env Authorization=UPSTREAM_API_TOKEN
 ```
 
-> **Not (`strict_protocol_version`, `--max-scan-bytes`, Enjektör Değişkenleri ve Aktarım Seçenekleri):** TOML içinde `strict_protocol_version = true` veya CLI'da `--strict-protocol-version` / `--strict-mcp-2026` ayarlandığında yalnızca MCP `2026-07-28` kabul edilir (HTTP, `stdio` ve `proxy --stdio`). `D3` tek tarama boyutu kuralı için `--max-scan-bytes` bayrağını veya TOML `[sanitizer] max_scan_bytes = <bytes>` ayarını kullanın (varsayılan `2097152` = `2 MiB`, tüm hedefler ve medya blokları için tek sınır; büyük meşru medya için örn. `4194304` veya `16777216` verilebilir). `PYTHONPATH`, `NODE_OPTIONS`, `PYTHONSTARTUP`, `LD_PRELOAD` vb. enjektör değişkenleri `--pass-env` ile aktarılamaz; gerçekten zorunluysa ayrıca `--allow-dangerous-env` verilmelidir. `mcp-inspector` gibi alt süreç ortamını filtreleyen MCP istemcileri üzerinden `mcp-parity` başlatırken `-e MCP_PARITY_STATE_DIR=...` ve `-e MCP_PARITY_LOCK_KEY=...` bayraklarını aktarın. Yerel `127.0.0.1`/`localhost` dışındaki şifresiz `http://` hedefleri varsayılan olarak reddedilir (`--allow-http-upstream` ile açıkça etkinleştirilir). `wrap` ve `proxy` komutları `--max-concurrent-scans`, `--scan-queue-timeout`, `--scan-timeout`, `--max-scan-bytes` ve `--durable-audit-fsync` bayraklarını; `proxy` ek olarak `--strict-same-port-loopback-origin`, `--strict-mcp-2026`, `--strict-protocol-version`, `--clock-skew` ve `--expected-issuer` seçeneklerini sunar.
-
-### 4. İstemci Yapılandırmasını Otomatik Sarmalama (`config-guard`)
-
-`mcpServers` şemasına sahip istemci JSON yapılandırmasını (`.bak` yedeği ile) sarmalayın (`--per-server-lockfile` kullanılsa bile aynı config içindeki sunucular arasında araç gölgeleme ve homoglyph denetimi sürer, her sunucuya mutlak `--lockfile` ile `--audit-log` yolu eklenir ve otomatik `--pass-env` eklenmez):
+Mevcut bir istemci yapılandırmasındaki sunucuları sarmala (önce bir `.bak` yedeği yazılır):
 
 ```powershell
-# Değişiklik yapmadan önizle
 mcp-parity config-guard --dry-run claude_desktop_config.json
-
-# Sunucuları canlı sorgulayıp tarayarak pinle ve yapılandırmayı atomik güncelle
 mcp-parity config-guard --pin --per-server-lockfile --lockfile "$PWD\mcp-parity.lock.json" claude_desktop_config.json
 ```
 
-### 5. Kilit ve Denetim Zinciri Doğrulama (`verify` ve `audit`)
+Bir kilit dosyasını ve denetim zincirini doğrula:
 
 ```powershell
-# Canlı stdio sunucusunu kilit dosyasına karşı doğrula (-- ile güvenli yol/argüman geçişi)
-mcp-parity verify --stdio --server-id local-srv --lockfile "$PWD\mcp-parity.lock.json" -- python -m my_mcp_server
-
-# CI/CD ortamında çevrimdışı kilit imzası ve generation rollback doğrulaması
 mcp-parity verify --lockfile-only --lockfile "$PWD\mcp-parity.lock.json" --require-lock-key --min-generation 1
-
-# Denetim günlüğü HMAC zincirini doğrula (dosya yoksa açık uyarı basar)
-mcp-parity audit --log-path mcp-parity-audit.jsonl --verify-chain --min-events 0
-
-# Bozulmuş/eksik yan dosya (audit_degraded, çıkış kodu 2) sonrası güvenli arşivleme ve yeni zincir başlatma
-mcp-parity audit --rotate --yes --log-path mcp-parity-audit.jsonl --reason "operator recovery"
+mcp-parity audit --log-path mcp-parity-audit.jsonl --verify-chain
 ```
 
-### Temel Dosyalar ve Ortam Değişkenleri
+Yerel bir denemenin ötesindeki her şey için en az 32 baytlık operatör anahtarları ayarla; böylece kilit dosyası ve denetim günlüğü, herhangi bir yerel sürecin okuyabileceği bir anahtar dosyasıyla imzalanmaz:
 
-| Öğe | Açıklama |
-| :--- | :--- |
-| `mcp-parity.example.toml` | Örnek yapılandırma şablonu (`--config` ile yüklenir) |
-| `mcp-parity.lock.json` | Varsayılan şema kilit dosyası (`.meta` ve `.lock` yan dosyalarıyla) |
-| `mcp-parity-audit.jsonl` | Varsayılan HMAC zincirli denetim günlüğü (`.head` yan dosyasıyla) |
-| `~/.mcp-parity` | Yerel bütünlük anahtarı (`integrity.key`) ve çıpa kayıtları dizini |
-| `MCP_PARITY_LOCK_KEY` | Operatör şema kilidi HMAC anahtarı (en az 16, önerilen >= 32 bayt) |
-| `MCP_PARITY_AUDIT_KEY` | Operatör denetim günlüğü HMAC anahtarı (önerilen >= 32 bayt) |
-| `MCP_PARITY_CANARY_TOKEN` | `mcp-parity wrap` oturum başına otomatik `prty_canary_*` belirteci enjekte eder ve ana makinede ayarlanmışsa (`>= 8` karakter) özel `MCP_PARITY_CANARY_TOKEN` değerini (veya TOML `[sanitizer].active_canary_tokens` listesini) de birlikte izler (ASCII harf duyarsız + basit ` `, `\t`, `\r`, `\n`, `-`, `_`, `.` ayırıcıları ve Base64/Hex/URL/HTML/UTF-16/UTF-32/zlib dahil) |
-| `MCP_PARITY_STATE_DIR` | `~/.mcp-parity` dizinini geçersiz kılan durum dizini yolu |
-| `mcp_parity` | Python paket adı |
+```powershell
+$env:MCP_PARITY_LOCK_KEY  = "<en az 32 rastgele bayt>"
+$env:MCP_PARITY_AUDIT_KEY = "<farklı, 32+ baytlık bir sır>"
+```
 
----
+Tüm seçenekler için `mcp-parity <komut> --help` ve [mcp-parity.example.toml](mcp-parity.example.toml) dosyasına bak.
+
+## Kısaca tehdit modeli
+
+Tam tehdit modeli, uygulama ayrıntıları ve dış veri seti ölçümleri [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) içinde (İngilizce).
+
+- **Kapsam içi:** kötü amaçlı veya ele geçirilmiş bir MCP sunucusu, zehirli araç çıktısı, sabitlemeden sonra şema değişiklikleri, sunucular arası ad çakışmaları, araç trafiği üzerinden sır sızdırma ve HTTP proxy'ye karşı ağ saldırganları.
+- **Kapsam dışı:** aynı OS kullanıcısı olarak çalışan bir saldırgan. Böyle bir süreç yerel anahtar dosyasını okuyabilir, istemci yapılandırmasını düzenleyebilir veya durumu geri sarabilir. Bu senin için önemliyse ortamdan operatör anahtarları kullan ve denetim günlüklerini harici bir sisteme gönder.
+- **Gelen kimlik doğrulama olmadan** (`require_inbound_auth = false`) HTTP proxy tek bir yerel kullanıcı varsayar. Paylaşılan bir ağa açma.
+- **Sunucunun başlattığı sampling** (`sampling/createMessage`) varsayılan olarak engellenir. `[sanitizer] allow_sampling_servers` içinde listelenen sunucular yöntem düzeyindeki sampling engelini kaybeder (yalnızca best-effort `params` içerik denetimleri kalır); bunlar yalnızca güvenilen sunucular olmalı.
+- Bir MCP sunucusu senin kullanıcı izinlerinle çalışır. mcp-parity protokolden geçeni denetler (varsayılan olarak tekil UTS #39 karışık alfabe araç adlarını engellemek dahil; `[schema_lock] allow_mixed_script_tool_names` ile ayarlanabilir); sunucunun diskinde veya ağında yaptıkları için bir sandbox değildir, bu yüzden şemaları değiştirmeyen yalnızca kod içi rug-pull'lar (`a2`) ve tetikleyici sözdizimi olmayan düz metin zehirlemesi (`b2`/`c2b`) erişim dışında kalır.
+
+## Nasıl yapıldı
+
+Bu projeyi kod yazımının çoğunu yapay zekâ kodlama ajanlarının (Gemini ve Claude modelleri) yaptığı bir düzende tasarladım ve yönettim. İşin çoğu onu denetlemeye gitti: bir modelin başka bir modelin yazdığı koda saldırdığı birkaç tur bağımsız güvenlik incelemesi, özellik tabanlı fuzzing, kapsam güdümlü bir fuzzer, ayrıştırıcı farklarını aramak için bir Node.js MCP SDK istemcisi ve güvenlik açısından kritik modüllerin mutasyon testi. Test paketinde 900'den fazla test var. Bu README'deki her iddia depodaki bir test veya betikle desteklenmeli. Desteklenmiyorsa bu bir hatadır ve duymak isterim.
 
 ## Lisans
 
-- **Açık Kaynak Lisansı:** Bu proje **GNU Affero General Public License v3.0 (`AGPL-3.0-only`)** ile lisanslanmıştır. Değiştirilmemiş tam lisans metni için [`LICENSE`](LICENSE), telif ve bildirim özeti için [`NOTICE`](NOTICE) dosyasına bakın.
-- **Ticari Lisans:** AGPL-3.0 koşulları dışında ticari lisanslama seçenekleri için **`mcpparity@gmail.com`** adresi üzerinden iletişime geçin.
-- **Katkı ve Güvenlik:** Katkı süreci ve CLA gereksinimi için [`CONTRIBUTING.md`](CONTRIBUTING.md), güvenlik açığı bildirimleri için [`SECURITY.md`](SECURITY.md) dosyalarına başvurun.
+AGPL-3.0-only. Bkz. [LICENSE](LICENSE) ve [NOTICE](NOTICE). AGPL koşulları dışında ticari lisans için mcpparity@gmail.com adresine yaz. Katkılar için CLA gerekir, bkz. [CONTRIBUTING.md](CONTRIBUTING.md).

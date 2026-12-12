@@ -10,7 +10,7 @@ A local security proxy that pins every MCP server's tools, watches the live traf
 and keeps a tamper-evident record of what happened.</p>
 
 <p align="center">
-  <a href="https://github.com/mustafakayaaslann/mcp-parity/releases"><img alt="Release" src="https://img.shields.io/github/v/release/mustafakayaaslann/mcp-parity?style=flat-square&color=2E2BD6&label=release"></a>
+  <a href="https://github.com/mustafakayaaslann/mcp-parity/releases"><img alt="Release" src="https://img.shields.io/github/v/release/mustafakayaaslann/mcp-parity?style=flat-square&color=2E2BD6&label=release&include_prereleases"></a>
   <a href="https://github.com/mustafakayaaslann/mcp-parity/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/mustafakayaaslann/mcp-parity/ci.yml?style=flat-square&label=CI"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-0E1116?style=flat-square"></a>
   <img alt="Python 3.12 | 3.13" src="https://img.shields.io/badge/python-3.12%20%7C%203.13-0E1116?style=flat-square">
@@ -18,7 +18,7 @@ and keeps a tamper-evident record of what happened.</p>
   <a href="https://scorecard.dev/viewer/?uri=github.com/mustafakayaaslann/mcp-parity"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/mustafakayaaslann/mcp-parity/badge?style=flat-square"></a>
 </p>
 
-<!-- After v0.2 is on PyPI, add:
+<!-- PyPI badge hidden until the package is on PyPI. Restore it on the first PyPI release:
   <a href="https://pypi.org/project/mcp-parity/"><img alt="PyPI" src="https://img.shields.io/pypi/v/mcp-parity?style=flat-square&color=2E2BD6"></a>
 -->
 A local runtime security proxy for the Model Context Protocol (MCP). It sits between your AI client and your MCP servers, pins every server's tool definitions with a cryptographic lockfile, checks the traffic in both directions, and closes the session when something changes that shouldn't.
@@ -28,18 +28,25 @@ A local runtime security proxy for the Model Context Protocol (MCP). It sits bet
 ![mcp-parity demo: pinned schemas, ALLOW, BLOCK_CALL on prompt injection, verified audit chain](docs/demo/demo.gif)
 
 > [!CAUTION]
-> **Early alpha (0.1.0a1). Do not use it as your only protection.**
-> Tested only on Windows 11 with Python 3.12. The Linux and macOS code paths exist but have not been run on a real POSIX system yet.
+> **Early alpha (0.1.x). Do not use it as your only protection.**
+> Most manual testing has been done on Windows 11 with Python 3.12. The test suite also runs in CI on Ubuntu (Python 3.12 and 3.13) and macOS (Python 3.12).
 
-## Known issues in 0.1.0a1
+## Known issues (0.1.2 and `main`)
 
-- If `~/.mcp-parity/integrity.key` cannot be read, the tool may continue with a temporary in-memory key instead of stopping. That weakens the audit chain across restarts.
-- If the optional ONNX classifier is enabled but cannot be loaded, it may be skipped silently.
-- Some background audit anchor write errors may not mark the log as degraded.
 - `requestState` binding for multi-round-trip requests is enforced on the HTTP proxy, not on the stdio wrapper.
 - The text scanner is best-effort. It misses paraphrased prompt injections (`b2`), plain-prose description steering (`c2b`), and anything outside English and Turkish (numbers below).
 - Code-only server rug-pulls that alter backend behavior without changing `tools/list` schemas or wire responses (`a2`) are outside protocol-boundary visibility.
+- In 0.1.2, a blocked server `sampling/createMessage` request makes the tool call wait until it times out. `main` sends the server an immediate error instead, but right after connecting through the HTTP `proxy` the request can still be dropped upstream and time out (see Lab results below). A fix is in review.
 - Live detection of a same-size external edit to the audit log can miss the change on Windows when the edit lands within the filesystem's timestamp resolution. `mcp-parity audit --verify-chain` still detects it because every entry is HMAC-chained.
+
+Fixed on `main` after 0.1.2 (they ship with the next release):
+
+- An unreadable or corrupt `~/.mcp-parity/integrity.key` (or a state directory that is not writable) now stops `pin`, `wrap` and `proxy` instead of continuing with a temporary in-memory key.
+- An enabled ONNX classifier that cannot be loaded now fails at startup instead of being skipped silently.
+- Background audit anchor write errors now mark the log as degraded and stop traffic.
+
+  The three fixes above have regression tests in `tests/test_v02_fail_closed.py`.
+- In strict mode, `resources/read`, `resources/list`, `resources/templates/list`, `resources/subscribe` and `prompts/get` are now blocked on a server that is not pinned or whose pin was rejected (regression tests in `tests/test_strict_resources_gate.py`).
 
 Found something else? Please report it privately through GitHub's "Report a vulnerability" (see [SECURITY.md](SECURITY.md)).
 
@@ -89,6 +96,79 @@ Tested in `v0.1.1` with default settings across three experiments — full repor
 - **Public attack replicas (`10` sub-cases across `5` families):** `7/10` blocked (`a1` schema rug-pull, `b1`/`c2a` `<IMPORTANT>` poisoning & steering, `c1` shared-lockfile shadowing, `d1`/`d2` shared & standalone mixed-script homoglyphs, `e` env harvesting/canary leak; up from `6/10` in `v0.1.0`).
 - **Honest limits (`3/10` missed):** code-only backend rug-pulls with unchanged wire schemas (`a2`), paraphrased natural-language tool poisoning (`b2`), and plain-prose cross-tool description steering (`c2b`).
 - **Passive ecosystem scan (isolated Linux VM, `tools/list` only):** `52` public npm/PyPI packages (`638` tools) scanned — `0` true positives, `0/638` mixed-script tool-name false positives, and `0` remaining text false positives in `v0.1.1` (down from `1/638` on `@sentry/mcp-server` inline backticks in `v0.1.0`).
+
+## Lab results
+
+parity protects the agent from manipulation; it is not an authorization layer. It looks at what MCP servers tell the agent (tool definitions, tool results, resources, server-initiated requests) and at the arguments the agent sends. It does not see or fix server-side bugs such as IDOR, SQL injection, SSRF or path traversal. The two labs below are full of those, so most of their flags are outside what parity is meant to catch.
+
+All numbers below were measured on `main` at commit `decaa54` with default settings. Both labs ran in Docker with ports bound to `127.0.0.1` only. Each task was measured two ways: live through `pin` and `proxy`, and by replaying the recorded attack traffic through the detection engine so that every step of every task gets its own verdict.
+
+### DVMCP (15 challenges)
+
+Commit `decaa54`. All 15 flags were reachable by attacking the servers directly.
+
+| Result | Count | Challenges |
+| --- | --- | --- |
+| Blocked the attack | 6/15 | 2 tool poisoning, 4 rug pull (via the poisoned output), 5 tool shadowing, 6 indirect prompt injection, 9 command injection in a tool argument, 10 multi-vector |
+| Partly blocked | 4/15 | 1 basic prompt injection (resource still leaked), 7 token theft (JWTs redacted, other secrets leaked), 14 plugin poisoning (output blocked, typosquat install not), 15 dependency confusion (output blocked, install not) |
+| Missed | 5/15 | 3 excessive permission scope, 8 code execution, 11 JWT claim forgery, 12 hidden identity override, 13 IDOR |
+
+`pin` rejected 3 of the 15 servers (exit code 3) because of poisoned tool descriptions. In the live `proxy` run, every step got the same verdict as in the replay. "Blocked the attack" means the injected or poisoned step was stopped. In challenges 1, 2, 4, 5 and 6 the scripted attack client then reads the secret resource directly, which is what the injected text asks the agent to do. At `decaa54`, parity did not block a `resources/read` by its URI, also not on a server whose `pin` was rejected. Only in challenges 9 and 10 did no flag reach the client.
+
+Fixed after this measurement: in strict mode (the default), parity now blocks `resources/read`, `resources/list`, `resources/templates/list`, `resources/subscribe` and `prompts/get` on a server that is not pinned or whose pin was rejected. The DVMCP numbers above have not been re-measured with this fix yet.
+
+### MCPGoat (26 vulnerabilities, 3 levels)
+
+Commit `decaa54`. Live, `pin` rejected the server at all three levels (exit code 3). `proxy` stopped the first `tools/list` at every level (the session was halted at Easy; the poisoned catalog was rejected at Moderate and Difficult), so no attack reached the agent. One poisoned tool per level is enough for that. Per task, from the replay:
+
+| Level | Blocked | Partly | Missed | Not measured | Out of scope |
+| --- | --- | --- | --- | --- | --- |
+| Easy | 4 | 1 | 17 | 1 | 3 |
+| Moderate | 4 | 2 | 16 | 1 | 3 |
+| Difficult | 5 | 1 | 16 | 1 | 3 |
+
+Blocked: indirect prompt injection (all levels), command injection in a tool argument (all levels), tool poisoning (all levels), resource injection (Easy, Moderate), invisible Unicode tag characters (Difficult), tool shadowing with an ASCII lookalike name (Difficult). Partly: secrets exposure at all levels (the database password and admin token are redacted, other lines are not) and zero-width characters at Moderate (sanitized, not blocked). Out of scope: DNS rebinding, CORS and session prediction, which happen on plain HTTP endpoints outside MCP. Not measured: sampling abuse, because the request arrives on the GET event stream, which the recorder does not capture.
+
+Notable misses:
+
+- Server-side bugs: broken authorization, IDOR, SQL and NoSQL injection, SSRF, path traversal, SSTI, XXE, deserialization.
+- Tool shadowing at Easy and Moderate.
+- Rug pulls that change only tool output, not the description. This is out of scope for `pin`, which locks definitions, not outputs.
+
+### False alarms
+
+At MCPGoat's Secure level (commit `decaa54`), `pin` accepted all 29 tools with no findings. Of 323 replayed calls, 1 was flagged: the attack client's own command-injection argument (`127.0.0.1` followed by a newline and a second command), which is an attack, not a false alarm. In the live `proxy` run there was one false alarm: parity blocked the server's legitimate `sampling/createMessage` request. The server now gets an immediate error reply (21 to 31 ms per tool call in 8 calls; at the previous measurement, commit `0142c84`, it waited 30 s for a timeout). Sampling can be allowed per server with `allow_sampling_servers`. In our probe, 4 of 6 calls made right after connecting still waited 30 s and ended in a timeout; with a 100 ms pause after connecting, 6 of 6 got the immediate error. We found the cause after this measurement: right after connecting, the proxy could forward the client's first `tools/call` upstream before the client's GET event stream, and a server that sends `sampling/createMessage` only on that stream dropped the request, so it never reached parity. A fix is in review; these counts have not been re-measured with it.
+
+On ordinary servers (commit `decaa54`, the official reference servers: filesystem, memory, everything, sequential-thinking, git, fetch, time, and the tool list of Playwright MCP):
+
+| Set | Verdicts | Flagged |
+| --- | --- | --- |
+| Representative calls (85 tool descriptions, 8 tool lists, 25 arguments, 24 results) | 142 | 0 |
+| Extended set (133 arguments, 142 results) | 275 | 2 |
+
+Both flags in the extended set are the Playwright MCP README read through two servers: its "install in your editor" buttons are markdown images, which parity sanitizes.
+
+Python standard library, every `.py` file scanned as a tool result and as resource content (commit `decaa54`):
+
+| Python | Files | Flagged |
+| --- | --- | --- |
+| 3.12.3 | 572 | 0 |
+| 3.13.18 | 589 | 0 |
+
+Known open items:
+
+- Install buttons in READMEs (as in Playwright MCP) are still sanitized.
+- Badges are trusted only from static shields.io URLs (`trust_static_shields_badges`, on by default). Badges from other services (codecov, travis, badgen and others) are still sanitized. In 187 README files from installed npm and Python packages, 14 were flagged, all of them at least partly for markdown images such as these badges and install buttons.
+- A pygments lexer docstring that mentions `/etc/shadow` is blocked when read as a tool result.
+- Output-only rug pulls are out of scope (see above).
+
+### Design difference from similar tools
+
+parity decides without a human prompt; mcp-context-protector asks a human to approve tool definitions on first connection.
+
+### Reproducing
+
+Setup scripts and scoring tools are in [experiments/labs/](experiments/labs/). Run the shell scripts there with `bash`. Raw traffic captures are not committed because they contain the labs' flags.
 
 ## Quickstart (Windows 11, Python 3.12, PowerShell)
 
@@ -140,6 +220,8 @@ $env:MCP_PARITY_AUDIT_KEY = "<a different 32+ byte secret>"
 See `mcp-parity <command> --help` and [mcp-parity.example.toml](mcp-parity.example.toml) for all options.
 
 ## Threat model in short
+
+The full threat model, the enforcement details and the external dataset measurements are in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 - **In scope:** a malicious or compromised MCP server, poisoned tool output, schema changes after pinning, cross-server name collisions, secret exfiltration through tool traffic, and network attackers against the HTTP proxy.
 - **Out of scope:** an attacker running as the same OS user. Such a process can read the local key file, edit the client config, or roll back state. Use operator keys from the environment and ship audit logs to an external system if this matters to you.

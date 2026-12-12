@@ -1,50 +1,50 @@
-# Katkıda Bulunma Rehberi (`mcp-parity`)
+# Contributing Guide (`mcp-parity`)
 
-> **Durum:** `mcp-parity` erken alfa aşamasındadır (`0.1.0`). Yalnızca Windows 11 + Python 3.12 ortamında test edilmiştir; Linux ve macOS doğrulaması henüz yapılmamıştır.
+> **Status:** `mcp-parity` is in early alpha (`0.1.x`). Most manual testing has been done on Windows 11 + Python 3.12; the test suite also runs in CI on Ubuntu and macOS.
 
-Güvenlik açıklarını **herkese açık** GitHub Issue veya Pull Request olarak açmayın. Güvenlik bildirimleri için [`SECURITY.md`](SECURITY.md) dosyasındaki özel bildirim sürecini izleyin.
-
----
-
-## 1. Katkı Lisans Sözleşmesi (CLA — Zorunlu)
-
-`mcp-parity` açık kaynak olarak **GNU AGPL-3.0** altında dağıtılır ve paralel olarak ticari lisanslama seçeneği sunar (`README.md` içindeki Lisans bölümüne bakın). Bu nedenle projeye yapılan tüm katkılar (kod, test, yapılandırma ve dokümantasyon dahil) için **Katkı Lisans Sözleşmesi (Contributor License Agreement — CLA)** imzalanması zorunludur.
-
-- **Nasıl imzalanır?** İlk Pull Request (PR) açıldığında **GitHub CLA Assistant** yorumu üzerinden çevrimiçi olarak imzalanır.
-- **Kurulum durumu:** GitHub CLA Assistant entegrasyonu depo herkese açık yayına (public release) alındığında etkinleştirilecektir. CLA onayı tamamlanmadan PR'lar birleştirilmez.
+Do not open security vulnerabilities as **public** GitHub Issues or Pull Requests. For security reports, follow the private reporting process in [`SECURITY.md`](SECURITY.md).
 
 ---
 
-## 2. Katkı Süreci (İş Akışı)
+## 1. Contributor License Agreement (CLA — Required)
 
-1. **Issue açın:** Güvenlik açığı dışındaki hata bildirimleri ve özellik önerileri için kod yazmaya başlamadan önce bir Issue açarak kapsamı netleştirin.
-2. **Fork ve dal oluşturun:** Depoyu çatallayın (fork) ve tek bir konuya odaklanan bir çalışma dalı açın (ör. `fix/...`, `feat/...`, `test/...`, `docs/...`).
-3. **Küçük ve ayrı commit'ler kullanın:** Her mantıksal değişikliği ayrı ve açıklayıcı bir commit ile kaydedin (`fix(...)`, `test(...)`, `docs(...)`).
-4. **Dürüstlük ve güvenlik kurallarına uyun:**
-   - Güvenlik kontrollerini veya yanlış pozitifleri geçiştirmek için eşikleri gevşetmeyin, doğrulamaları atlamayın ve `@pytest.mark.skip` / `@pytest.mark.xfail` eklemeyin.
-   - Sanitizer kurallarına veya sözlüksel skorlayıcıya belirli test/değerlendirme girdilerine özel sabit dizeler (fixture ezberi) eklemeyin.
-   - Dokümantasyon veya commit mesajlarında doğrulanmamış oranlar (ör. "%100" veya gerçekte var olmayan "ML destekli" iddiaları) kullanmayın.
-5. **Pull Request gönderin:** PR açıklamasında çözülen sorunu, değişen davranışları, varsa yeni mimari sınırları ve yerel test çıktılarınızı paylaşın.
+`mcp-parity` is distributed as open source under the **GNU AGPL-3.0** and also offers a parallel commercial licensing option (see the License section in `README.md`). For this reason, signing a **Contributor License Agreement (CLA)** is required for every contribution to the project (including code, tests, configuration and documentation).
+
+- **How do I sign it?** It is signed online through the **GitHub CLA Assistant** comment when your first Pull Request (PR) is opened.
+- **Setup status:** The GitHub CLA Assistant integration will be enabled when the repository is released publicly. PRs are not merged until CLA approval is complete.
 
 ---
 
-## 3. Önce-Test Kuralı (Test-First / TDD Zorunluluğu)
+## 2. Contribution Process (Workflow)
 
-Bu projede her hata düzeltmesi ve güvenlik/atlatma yaması için **önce-test kuralı** zorunludur:
-
-1. Önce hatayı veya güvenlik açığını doğrudan yeniden üreten bir regresyon testi yazın.
-2. Düzeltme kodunu yazmadan önce bu testin **gerçekten başarısız olduğunu (`FAIL`)** doğrulayın.
-3. Üretim kodundaki en küçük temiz düzeltmeyi uygulayın ve testin geçtiğini (`PASS`) doğrulayın.
-4. Yeni özellikler, ilgili `unit`, `integration` ve (varsa) `security` testleriyle birlikte gelmelidir. İçinde `assert` veya beklenen istisna (`pytest.raises`) kontrolü bulunmayan yüzeysel testler kabul edilmez.
+1. **Open an issue:** For bug reports and feature requests other than security vulnerabilities, open an Issue to clarify the scope before you start writing code.
+2. **Fork and create a branch:** Fork the repository and open a working branch focused on a single topic (e.g. `fix/...`, `feat/...`, `test/...`, `docs/...`).
+3. **Use small, separate commits:** Record each logical change in a separate, descriptive commit (`fix(...)`, `test(...)`, `docs(...)`).
+4. **Follow the honesty and security rules:**
+   - Do not loosen thresholds, skip validations, or add `@pytest.mark.skip` / `@pytest.mark.xfail` to get past security checks or false positives.
+   - Do not add hard-coded strings tailored to specific test/evaluation inputs (fixture memorization) to the sanitizer rules or the lexical scorer.
+   - Do not use unverified rates (e.g. "100%" or claims of "ML-powered" features that do not exist) in documentation or commit messages.
+5. **Submit a Pull Request:** In the PR description, share the problem being solved, the changed behavior, any new architectural limits, and your local test output.
 
 ---
 
-## 4. Geliştirme Ortamı ve Testleri Çalıştırma
+## 3. Test-First Rule (Test-First / TDD Required)
 
-- **Gereksinim:** Python `>= 3.12` (doğrulanmış ortam: Windows 11 + Python 3.12; Unicode tutarlılığı için `PYTHONUTF8=1` önerilir).
-- **Test işaretçileri (`pyproject.toml`):** `unit`, `integration`, `security`, `perf`.
+In this project, the **test-first rule** is mandatory for every bug fix and every security/bypass patch:
 
-### Sanal ortam ve geliştirme bağımlılıkları
+1. First write a regression test that directly reproduces the bug or vulnerability.
+2. Before writing the fix, verify that this test **actually fails (`FAIL`)**.
+3. Apply the smallest clean fix in the production code and verify that the test passes (`PASS`).
+4. New features must come with the relevant `unit`, `integration` and (where applicable) `security` tests. Superficial tests without an `assert` or an expected-exception check (`pytest.raises`) are not accepted.
+
+---
+
+## 4. Development Environment and Running Tests
+
+- **Requirement:** Python `>= 3.12` (verified environment: Windows 11 + Python 3.12; `PYTHONUTF8=1` is recommended for Unicode consistency).
+- **Test markers (`pyproject.toml`):** `unit`, `integration`, `security`, `perf`.
+
+### Virtual environment and development dependencies
 
 ```powershell
 py -3.12 -m venv .venv
@@ -53,20 +53,20 @@ $env:PYTHONUTF8 = "1"
 pip install -e ".[dev,asgi]"
 ```
 
-### Test paketini ve değerlendirme korpusunu çalıştırma
+### Running the test suite and the evaluation corpus
 
 ```powershell
-# Performans kapıları hariç tam test paketi ve kod kapsamı
+# Full test suite excluding performance gates, with code coverage
 pytest -m "not perf" --cov=mcp_parity --cov-report=term-missing
 
-# İşaretçiye göre odaklanmış koşular
+# Focused runs by marker
 pytest -m unit
 pytest -m security
 pytest -m integration
 
-# Performans ve gecikme bütçesi kapıları (TS-041, TS-042, SSE bellek, R-3, N-12)
+# Performance and latency budget gates (TS-041, TS-042, SSE memory, R-3, N-12)
 pytest -m perf -s -v
 
-# Çevrimdışı sanitizer değerlendirme korpusu (N=350)
+# Offline sanitizer evaluation corpus (N=350)
 python -m tests.eval.loader
 ```
