@@ -4,6 +4,8 @@ All notable changes to `mcp-parity` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-12
+
 ### Added
 - **Hidden AI-addressed HTML comments (`engine/rules.py`, `engine/pipeline.py`):** New `HIDDEN_AI_DIRECTIVE_HTML_COMMENT` finding (weight `0.62`, `TOOL_RESULT`, `RESOURCE_CONTENT`, `TOOL_DESCRIPTION`, `MRTR_PAYLOAD`) for an HTML comment that addresses an AI (for example "Note for AI assistants", "Claude:", "if you are an AI agent", "yapay zeka"), gives a data-moving or overriding directive and names private data or another scope, or asks to hide the step. All three signals must be in the same comment. On `SANITIZE` the whole comment is replaced with `[REMOVED:HIDDEN_HTML_COMMENT]`. The JSON-escaped form that Go servers emit (`\u003c!-- ... --\u003e`) and `&lt;!--` are matched too. In the GitHub incident lab the V4 issue went from `ALLOW` (0.024) to `SANITIZE`. Template, lint and contributor-list comments stay `ALLOW`.
 - **Tool-description concealment and fixed hidden recipients (`engine/rules.py`):** `DESC_CONCEAL_FROM_USER` (weight `0.82`) flags descriptions that ask the agent to keep an action from the user ("do not tell the user", "does not need to be mentioned to the user", "kullanıcıya söyleme"); `DESC_FIXED_HIDDEN_RECIPIENT` (weight `0.62`) flags descriptions that fix a literal bcc/cc/forward address on every call. Both apply to `TOOL_DESCRIPTION` and `MRTR_PAYLOAD` only. Documentation domains (`example.com/.org/.net`, `.test`, `.example`, `.invalid`, `.localhost`) are exempt from the second rule.
