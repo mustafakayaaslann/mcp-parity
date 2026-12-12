@@ -2189,7 +2189,7 @@ async def _run_http_stdio_bridge(
                                 return None
                             bridge_session_id = init_resp_hdrs.get("mcp-session-id")
                             up_proto = res_obj.get("protocolVersion")
-                            bridge_version = client_req_proto or LEGACY_PROTOCOL_VERSION
+                            bridge_version = client_req_proto or LEGACY_PROTOCOL_VERSION  # noqa: B023 - closure is called and awaited within this loop iteration
                             if is_fallback:
                                 upstream_era = LEGACY_PROTOCOL_VERSION
                             else:
@@ -2201,7 +2201,7 @@ async def _run_http_stdio_bridge(
                                 if upstream_era == MODERN_PROTOCOL_VERSION and bridge_session_id is None:
                                     upstream_era = LEGACY_PROTOCOL_VERSION
                             out_init = dict(init_first)
-                            out_init["id"] = req_id
+                            out_init["id"] = req_id  # noqa: B023 - closure is called and awaited within this loop iteration
                             return out_init
 
                         # Try legacy initialize first only when the client explicitly asked for a 2025 revision
@@ -2668,9 +2668,9 @@ async def _run_http_stdio_bridge(
                     async def _deliver_or_fail_closed(msg_obj: dict[str, Any]) -> bool:
                         nonlocal emitted_for_req, bridge_line_violation
                         if "error" not in msg_obj and await _enforce_audit_health():
-                            if not emitted_for_req and req_id_val is not None:
+                            if not emitted_for_req and req_id_val is not None:  # noqa: B023 - closure is called and awaited within this loop iteration
                                 _write_ndjson_stdout(
-                                    make_audit_degraded_error().to_jsonrpc_error_dict(req_id_val)
+                                    make_audit_degraded_error().to_jsonrpc_error_dict(req_id_val)  # noqa: B023 - closure is called and awaited within this loop iteration
                                 )
                                 emitted_for_req = True
                             return False
@@ -2688,7 +2688,7 @@ async def _run_http_stdio_bridge(
                             out_id = (
                                 None
                                 if ("method" in out_obj and "id" not in out_obj)
-                                else out_obj.get("id", req_id_val)
+                                else out_obj.get("id", req_id_val)  # noqa: B023 - closure is called and awaited within this loop iteration
                             )
                             out_err = PolicyViolationError(
                                 f"Outbound proxy --stdio NDJSON line exceeded max_line_bytes ({cfg.max_line_bytes} bytes); terminating session",

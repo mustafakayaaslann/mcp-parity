@@ -2611,7 +2611,7 @@ class StreamableHttpProxy:
                 timeout=self.config.upstream_timeout_seconds,
             )
         except _KillSwitchAbortedError:
-            raise self._halted_error()
+            raise self._halted_error() from None
         if self._tripped:
             with contextlib.suppress(Exception):
                 writer.close()
@@ -2711,7 +2711,7 @@ class StreamableHttpProxy:
                         abort_event=session_abort_event,
                     )
                 except (_KillSwitchAbortedError, _SessionClosedAbortedError, SessionHaltedError):
-                    raise self._halted_error()
+                    raise self._halted_error() from None
                 except (EOFError, ConnectionResetError, BrokenPipeError, asyncio.IncompleteReadError) as exc:
                     if self._tripped:
                         raise self._halted_error() from exc
@@ -2743,7 +2743,7 @@ class StreamableHttpProxy:
                             abort_event=session_abort_event,
                         )
                     except (_KillSwitchAbortedError, _SessionClosedAbortedError):
-                        raise self._halted_error()
+                        raise self._halted_error() from None
                     except asyncio.LimitOverrunError as exc:
                         raise HeaderMismatchError(
                             "Upstream HTTP header section too large",
@@ -2958,10 +2958,10 @@ class StreamableHttpProxy:
 
                     async def _iter_raw_sse() -> AsyncIterator[bytes]:
                         try:
-                            if is_chunked:
+                            if is_chunked:  # noqa: B023 - the loop exits through the return below, so captured values never change
                                 while True:
                                     sz_line = await self._await_with_abort(
-                                        reader_ref.readuntil(b"\r\n"),
+                                        reader_ref.readuntil(b"\r\n"),  # noqa: B023 - the loop exits through the return below, so captured values never change
                                         timeout=timeout_s,
                                         abort_event=session_abort_event,
                                     )
@@ -2973,7 +2973,7 @@ class StreamableHttpProxy:
                                         trailer_bytes = 0
                                         while True:
                                             t_line = await self._await_with_abort(
-                                                reader_ref.readuntil(b"\r\n"),
+                                                reader_ref.readuntil(b"\r\n"),  # noqa: B023 - the loop exits through the return below, so captured values never change
                                                 timeout=timeout_s,
                                                 abort_event=session_abort_event,
                                             )
@@ -2992,23 +2992,23 @@ class StreamableHttpProxy:
                                             },
                                         )
                                     chunk = await self._await_with_abort(
-                                        reader_ref.readexactly(sz),
+                                        reader_ref.readexactly(sz),  # noqa: B023 - the loop exits through the return below, so captured values never change
                                         timeout=timeout_s,
                                         abort_event=session_abort_event,
                                     )
                                     crlf = await self._await_with_abort(
-                                        reader_ref.readexactly(2),
+                                        reader_ref.readexactly(2),  # noqa: B023 - the loop exits through the return below, so captured values never change
                                         timeout=timeout_s,
                                         abort_event=session_abort_event,
                                     )
                                     if crlf != b"\r\n":
                                         raise HeaderMismatchError("Missing CRLF in upstream chunked SSE")
                                     yield chunk
-                            elif sse_cl is not None:
-                                remaining = sse_cl
+                            elif sse_cl is not None:  # noqa: B023 - the loop exits through the return below, so captured values never change
+                                remaining = sse_cl  # noqa: B023 - the loop exits through the return below, so captured values never change
                                 while remaining > 0:
                                     raw_chunk = await self._await_with_abort(
-                                        reader_ref.read(min(8192, remaining)),
+                                        reader_ref.read(min(8192, remaining)),  # noqa: B023 - the loop exits through the return below, so captured values never change
                                         timeout=timeout_s,
                                         abort_event=session_abort_event,
                                     )
@@ -3025,7 +3025,7 @@ class StreamableHttpProxy:
                             else:
                                 while True:
                                     raw_chunk = await self._await_with_abort(
-                                        reader_ref.read(8192),
+                                        reader_ref.read(8192),  # noqa: B023 - the loop exits through the return below, so captured values never change
                                         timeout=timeout_s,
                                         abort_event=session_abort_event,
                                     )
@@ -3048,10 +3048,10 @@ class StreamableHttpProxy:
                     async def _close_sse() -> None:
                         if self._tripped or (session_abort_event is not None and session_abort_event.is_set()):
                             with contextlib.suppress(Exception):
-                                transport = getattr(writer_ref, "transport", None)
+                                transport = getattr(writer_ref, "transport", None)  # noqa: B023 - the loop exits through the return below, so captured values never change
                                 if transport is not None:
                                     transport.abort()
-                        self._release_upstream_conn(reader_ref, writer_ref, close=True)
+                        self._release_upstream_conn(reader_ref, writer_ref, close=True)  # noqa: B023 - the loop exits through the return below, so captured values never change
 
                     up_sse_sid = _extract_validated_upstream_session_id(
                         resp_headers, allow_session_id=allow_upstream_session_id
@@ -3131,7 +3131,7 @@ class StreamableHttpProxy:
                             },
                         )
                 except (_KillSwitchAbortedError, _SessionClosedAbortedError):
-                    raise self._halted_error()
+                    raise self._halted_error() from None
                 except _UpstreamResponseTooLargeError:
                     raise
                 except ShieldError:
@@ -3184,7 +3184,7 @@ class StreamableHttpProxy:
         try:
             pinned = await self._await_with_abort(self._ensure_upstream_pinned())
         except (_KillSwitchAbortedError, _SessionClosedAbortedError):
-            raise self._halted_error()
+            raise self._halted_error() from None
         if self._tripped:
             raise self._halted_error()
         if self._can_fast_pool:
@@ -3213,7 +3213,7 @@ class StreamableHttpProxy:
         try:
             upstream_resp = await self._await_with_abort(client.send(req, stream=True))
         except (_KillSwitchAbortedError, _SessionClosedAbortedError):
-            raise self._halted_error()
+            raise self._halted_error() from None
         except Exception as exc:
             if self._tripped:
                 raise self._halted_error() from exc
@@ -3287,7 +3287,7 @@ class StreamableHttpProxy:
                 )
             )
         except (_KillSwitchAbortedError, _SessionClosedAbortedError):
-            raise self._halted_error()
+            raise self._halted_error() from None
         except Exception as exc:
             if self._tripped:
                 raise self._halted_error() from exc

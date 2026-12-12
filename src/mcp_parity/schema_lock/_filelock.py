@@ -172,7 +172,7 @@ def exclusive_file_lock(
                         if time.monotonic() >= deadline:
                             raise TimeoutError(
                                 f"Timed out waiting for exclusive file lock on '{lock_path}'"
-                            )
+                            ) from None
                         time.sleep(0.005)
 
                 held[key] = 1

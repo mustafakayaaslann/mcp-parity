@@ -772,7 +772,7 @@ class AuditLogger:
                             if time.monotonic() >= deadline:
                                 raise TimeoutError(
                                     f"Timed out waiting for exclusive file lock on '{lock_path_str}'"
-                                )
+                                ) from None
                             attempt += 1
                             if attempt <= 8:
                                 time.sleep(0)
@@ -790,7 +790,7 @@ class AuditLogger:
                             if time.monotonic() >= deadline:
                                 raise TimeoutError(
                                     f"Timed out waiting for exclusive file lock on '{lock_path_str}'"
-                                )
+                                ) from None
                             attempt += 1
                             if attempt <= 8:
                                 time.sleep(0)

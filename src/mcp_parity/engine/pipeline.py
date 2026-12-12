@@ -4411,7 +4411,7 @@ class SanitizerPipeline:
         mirror_leaf_aliases: list[tuple[int, int]] = []  # (src_leaf_idx, mirrored_leaf_idx)
         seen_large_by_sec: dict[str, dict[str, list[int]]] = {"content": {}, "structured": {}}
         if exact_mirrored_sections:
-            mirror_leaf_aliases.extend(zip(content_indices, struct_indices))
+            mirror_leaf_aliases.extend(zip(content_indices, struct_indices, strict=True))
         else:
             for l_idx in nonempty_indices:
                 val = leaves[l_idx][1]
@@ -4604,7 +4604,7 @@ class SanitizerPipeline:
         # Track per-section SANITIZE triggers so content[] sanitizing never causes structuredContent[] skip (SL-03)
         sanitized_sections: set[str] = set()
         handled_sections: set[str] = set()
-        for l_idx, (path, _, lv) in enumerate(leaf_results):
+        for _l_idx, (path, _, lv) in enumerate(leaf_results):
             if lv.action != RiskAction.ALLOW:
                 sec_name = _mirror_section(path) or "other"
                 handled_sections.add(sec_name)

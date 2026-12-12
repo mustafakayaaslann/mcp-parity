@@ -3328,7 +3328,7 @@ class StdioShieldWrapper:
 
                     async def _defer_pre_kill(reason: str) -> None:
                         self._latch_kill_state()
-                        kill_reasons_pre.append(reason)
+                        kill_reasons_pre.append(reason)  # noqa: B023 - closure is awaited within this loop iteration
 
                     deferred_pre_tel = _DeferredTelemetrySink(self.telemetry)
                     pv_tok_pre = set_audit_protocol_version(self._session_protocol_version)
@@ -3598,7 +3598,7 @@ class StdioShieldWrapper:
 
                 async def _defer_kill(reason: str) -> None:
                     self._latch_kill_state()
-                    kill_reasons.append(reason)
+                    kill_reasons.append(reason)  # noqa: B023 - closure is awaited within this loop iteration
 
                 deferred_in_tel = _DeferredTelemetrySink(self.telemetry)
                 pv_tok_in = set_audit_protocol_version(self._session_protocol_version)
