@@ -45,7 +45,7 @@ from mcp_parity.config import (
 from mcp_parity.engine.classifier import LexicalHeuristicScorer, OnnxSemanticClassifier
 from mcp_parity.engine.models import RiskAction, ScanTarget
 from mcp_parity.engine.normalizer import CanonicalNormalizer
-from mcp_parity.engine.pipeline import SanitizerPipeline
+from mcp_parity.engine.pipeline import SanitizerPipeline, _redact_surface_secrets
 from mcp_parity.engine.rules import DeterministicRuleScanner
 from mcp_parity.errors import (
     CimdSsrfError,
@@ -95,6 +95,8 @@ from mcp_parity.telemetry.audit_log import AuditEvent, AuditLogger
 # --- [E] bitiş ---
 from mcp_parity.telemetry.console import RichTelemetrySink
 from mcp_parity.transport.base import (
+    _ANSI_ESCAPE_RE,
+    _UNSAFE_CONSOLE_CTL_RE,
     _extract_nonstructural_dict_keys,
     _validate_catalog_result_shape,
     dumps_utf8_safe,
@@ -673,6 +675,66 @@ _LAST_FETCHED_LEGACY_INITIALIZE: ContextVar[dict[str, dict[str, Any]] | None] = 
     "_last_fetched_legacy_initialize",
     default=None,
 )
+
+
+# Bounded tail of a stdio probe server's stderr. ``pin``/``verify``/``diff``
+# show it when the probe fails, so a server that dies on start-up (missing
+# token, bad flag, crash) explains itself instead of "Connection lost".
+_STDIO_STDERR_TAIL_BYTES = 4096
+_STDIO_STDERR_MAX_LINES = 20
+_SECRETISH_ENV_NAME_RE = re.compile(
+    r"(?i)(TOKEN|SECRET|PASSW|API_?KEY|ACCESS_?KEY|PRIVATE|CREDENTIAL|AUTH|_PAT\b|COOKIE|SESSION)"
+)
+_LAST_STDIO_PROBE_STDERR: ContextVar[dict[str, Any] | None] = ContextVar(
+    "_last_stdio_probe_stderr",
+    default=None,
+)
+
+
+def _remember_stdio_probe_stderr(tail: bytes, returncode: int | None) -> None:
+    holder = _LAST_STDIO_PROBE_STDERR.get(None)
+    if holder is None:
+        return
+    if tail:
+        holder["tail"] = bytes(tail[-_STDIO_STDERR_TAIL_BYTES:])
+    if returncode is not None:
+        holder["returncode"] = returncode
+
+
+def _format_stdio_stderr_tail(
+    holder: Mapping[str, Any] | None,
+    *,
+    secret_values: tuple[str, ...] = (),
+) -> list[str]:
+    """Return display-safe lines for a failed stdio probe (no Rich markup applied)."""
+    if not holder:
+        return []
+    out: list[str] = []
+    returncode = holder.get("returncode")
+    if isinstance(returncode, int):
+        out.append(f"Server process exited on its own with code {returncode}.")
+    tail = holder.get("tail")
+    if not isinstance(tail, (bytes, bytearray)) or not tail:
+        return out
+    text = bytes(tail).decode("utf-8", errors="replace")
+    text = _ANSI_ESCAPE_RE.sub("", text)
+    for value in secret_values:
+        if len(value) >= 8:
+            text = text.replace(value, "[REDACTED:ENV]")
+    text = _redact_surface_secrets(text)
+    text = _redact_url_for_display(text)
+    lines: list[str] = []
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = _UNSAFE_CONSOLE_CTL_RE.sub("", raw).rstrip()
+        if line.strip():
+            lines.append(line[:300])
+    if len(bytes(tail)) >= _STDIO_STDERR_TAIL_BYTES and lines:
+        lines = lines[1:]  # the first line may be cut in the middle
+    lines = lines[-_STDIO_STDERR_MAX_LINES:]
+    if lines:
+        out.append(f"Server stderr (last {len(lines)} line{'s' if len(lines) != 1 else ''}):")
+        out.extend(f"  {line}" for line in lines)
+    return out
 
 
 def _remember_legacy_initialize(init_result: Mapping[str, Any]) -> None:
@@ -1290,6 +1352,23 @@ async def _fetch_schemas_stdio(
         if proc.stdin is None or proc.stdout is None:
             raise RuntimeError("internal invariant violated: proc.stdin is not None and proc.stdout is not None")
 
+        stderr_tail = bytearray()
+
+        async def _drain_stderr() -> None:
+            # Read stderr while the probe runs and keep only the last few KiB,
+            # which explain a failed start-up.
+            if proc.stderr is None:
+                return
+            while True:
+                chunk = await proc.stderr.read(4096)
+                if not chunk:
+                    return
+                stderr_tail.extend(chunk)
+                if len(stderr_tail) > 2 * _STDIO_STDERR_TAIL_BYTES:
+                    del stderr_tail[: len(stderr_tail) - _STDIO_STDERR_TAIL_BYTES]
+
+        stderr_task = asyncio.create_task(_drain_stderr())
+
         async def _send_and_read(
             payload: dict[str, Any], expect_id: int | None
         ) -> tuple[dict[str, Any] | None, bool]:
@@ -1407,6 +1486,7 @@ async def _fetch_schemas_stdio(
                 if proc.stdin and not proc.stdin.is_closing():
                     proc.stdin.close()
             grace_sec = cfg.schema_lock.kill_grace_ms / 1000.0
+            exited_on_own = proc.returncode
             if proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     proc.terminate()
@@ -1422,6 +1502,11 @@ async def _fetch_schemas_stdio(
             # as unclosed-transport ResourceWarnings at garbage collection.
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(proc.wait(), timeout=max(grace_sec, 1.0))
+            # wait_for() cancels and awaits the drain task if stderr is still
+            # held open (for example by a grandchild process).
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(stderr_task, timeout=0.5)
+            _remember_stdio_probe_stderr(bytes(stderr_tail), exited_on_own)
             _close_subprocess_transport(proc)
             # Let the transports' deferred connection_lost callbacks run.
             await asyncio.sleep(0)
@@ -3470,6 +3555,20 @@ def _fetch_schemas_or_exit(
     existing_holder = _LAST_FETCHED_PROTOCOL_VARIANTS.get(None)
     holder = existing_holder if existing_holder is not None else {}
     tok = _LAST_FETCHED_PROTOCOL_VARIANTS.set(holder) if existing_holder is None else None
+    stderr_holder: dict[str, Any] = {}
+    tok_err = _LAST_STDIO_PROBE_STDERR.set(stderr_holder)
+    secret_values = tuple(str(v) for v in (extra_env or {}).values()) + tuple(
+        os.environ.get(name, "")
+        for name in (getattr(cfg, "pass_env_vars", None) or ())
+        if _SECRETISH_ENV_NAME_RE.search(str(name))
+    )
+
+    def _show_stdio_stderr() -> None:
+        if not stdio:
+            return
+        for line in _format_stdio_stderr_tail(stderr_holder, secret_values=secret_values):
+            telemetry.console.print(f"[dim]{escape_rich_markup(line)}[/dim]")
+
     try:
         if extra_headers is None and cmd_argv is None and extra_env is None:
             coro = _fetch_live_schemas(target, stdio=stdio, cfg=cfg)
@@ -3490,18 +3589,22 @@ def _fetch_schemas_or_exit(
         raise typer.Exit(code=2) from exc
     except _UnsupportedUpstreamProtocolError as exc:
         telemetry.console.print(f"[red]{escape_rich_markup(str(exc))}[/red]")
+        _show_stdio_stderr()
         raise typer.Exit(code=4) from exc
     except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError, TimeoutError, OSError) as exc:
         telemetry.console.print(
             f"[red]Upstream timeout or connection failure: {_redact_url_for_display(str(exc))}[/red]"
         )
+        _show_stdio_stderr()
         raise typer.Exit(code=4) from exc
     except Exception as exc:
         telemetry.console.print(
             f"[red]Failed to query target server: {_redact_url_for_display(str(exc))}[/red]"
         )
+        _show_stdio_stderr()
         raise typer.Exit(code=4) from exc
     finally:
+        _LAST_STDIO_PROBE_STDERR.reset(tok_err)
         if tok is not None:
             _LAST_FETCHED_PROTOCOL_VARIANTS.reset(tok)
 
