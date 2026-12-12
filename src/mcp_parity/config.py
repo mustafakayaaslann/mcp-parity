@@ -82,6 +82,8 @@ class SchemaLockConfig(BaseModel):
     allow_cross_server_same_name: bool = False
     allow_implicit_tofu: bool = False
     allow_mixed_script_tool_names: bool = False
+    # Refuse (instead of warn) when a stdio command fetches a package without an exact version.
+    require_pinned_package_spec: bool = False
 
 
 class SanitizerConfig(BaseModel):

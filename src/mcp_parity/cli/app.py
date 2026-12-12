@@ -73,6 +73,7 @@ from mcp_parity.protocol.jsonrpc import (
 )
 from mcp_parity.protocol.mcp_2026 import MCP_PROTOCOL_VERSION
 from mcp_parity.schema_lock._filelock import atomic_write_bytes, exclusive_file_lock, get_state_dir
+from mcp_parity.schema_lock.package_spec import unpinned_package_specs
 from mcp_parity.schema_lock.lockfile import SchemaLockStore
 # --- [E] başlangıç ---
 from mcp_parity.schema_lock.manager import (
@@ -2924,6 +2925,7 @@ def cmd_wrap(
             f"[yellow]WARNING: --lockfile '{cfg.schema_lock.lockfile_path}' is relative; "
             "CWD changes break local anchor path matching. Prefer an absolute --lockfile path.[/yellow]"
         )
+    _check_package_spec_pinning(cmd_parts, cfg, telemetry)
     _enforce_or_warn_lock_key(cfg, telemetry)
     _warn_tofu_opt_in_or_ignored_env(cfg, telemetry)
     banner_pin_mode = _effective_banner_pin_mode(cfg)
@@ -3391,6 +3393,32 @@ def cmd_proxy(
         raise typer.Exit(code=2)
 
 
+def _check_package_spec_pinning(
+    cmd_argv: Sequence[str] | None, cfg: ShieldConfig, telemetry: RichTelemetrySink
+) -> None:
+    """Warn (or refuse, if configured) when a stdio launcher fetches a package without a version."""
+    if not cmd_argv:
+        return
+    specs = unpinned_package_specs(list(cmd_argv))
+    if not specs:
+        return
+    names = ", ".join(escape_rich_markup(s) for s in specs)
+    detail = (
+        f"the stdio command fetches {names} without an exact version, so the registry can serve "
+        "a new release on any start; a release that changes only code keeps the same tool "
+        "catalog and passes `verify`. Put an exact version in the command "
+        "(npm: name@1.2.3, Python: name==1.2.3)."
+    )
+    if cfg.schema_lock.require_pinned_package_spec:
+        telemetry.console.print(
+            f"[red]Refusing to start: {detail} "
+            "(schema_lock.require_pinned_package_spec = true)[/red]"
+        )
+        raise typer.Exit(code=2)
+    if not telemetry.console.quiet:
+        telemetry.console.print(f"[yellow]WARNING: {detail}[/yellow]")
+
+
 def _fetch_schemas_or_exit(
     target: str,
     *,
@@ -3852,6 +3880,8 @@ def cmd_pin(
     _warn_and_audit_dangerous_env(cfg, server_id=server_id, transport="stdio" if stdio else "http")
     # --- [E] bitiş ---
 
+    if stdio:
+        _check_package_spec_pinning(cmd_argv, cfg, telemetry)
     _enforce_or_warn_lock_key(cfg, telemetry)
 
     try:
