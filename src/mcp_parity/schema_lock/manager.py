@@ -339,6 +339,7 @@ def _confusable_skeleton(name: str) -> str:
 # casefold so that "I" (capital i) maps to "l" rather than "i". Used only for tool-name
 # collision checks, never for text normalisation, to avoid false positives in prose.
 _ASCII_LOOKALIKE_MAP: dict[str, str] = {"1": "l", "I": "l", "|": "l", "0": "o", "O": "o"}
+_ASCII_LOOKALIKE_PAIRS: tuple[tuple[str, str], ...] = (("rn", "m"), ("vv", "w"))
 
 
 def _ascii_lookalike_skeleton(name: str) -> str:
@@ -349,6 +350,9 @@ def _ascii_lookalike_skeleton(name: str) -> str:
     mapped = "".join(
         _ASCII_LOOKALIKE_MAP.get(ch, _CONFUSABLE_MAP.get(ch, ch)) for ch in without_marks
     ).casefold()
+    # Letter pairs that render like one letter in most UI fonts: send_ernail / send_email.
+    for pair, single in _ASCII_LOOKALIKE_PAIRS:
+        mapped = mapped.replace(pair, single)
     collapsed = _SKELETON_SEP_RE.sub("_", mapped).strip("_")
     return collapsed or mapped
 
@@ -1762,10 +1766,38 @@ class SchemaLockManager:
         if not pinned_by_skeleton:
             return []
 
+        # ASCII look-alikes (send_emaiI, send_emai1, send_ernail) next to another server's
+        # pinned name. The same server's own earlier names are left to the digest diff.
+        pinned_by_ascii: dict[str, list[tuple[str, str]]] = {}
+        for bucket_entries in pinned_by_skeleton.values():
+            for pinned_sid, pinned_name in bucket_entries:
+                if pinned_sid == server_id:
+                    continue
+                pinned_by_ascii.setdefault(_ascii_lookalike_skeleton(pinned_name), []).append(
+                    (pinned_sid, pinned_name)
+                )
+
         collisions: list[DriftItem] = []
         seen_reported: set[tuple[str, str, str]] = set()
         for raw_name in incoming_names:
             skel = _confusable_skeleton(raw_name)
+            for pinned_sid, pinned_name in pinned_by_ascii.get(_ascii_lookalike_skeleton(raw_name), []):
+                if pinned_name == raw_name or _confusable_skeleton(pinned_name) == skel:
+                    continue
+                key = ("homoglyph", pinned_sid, raw_name)
+                if key not in seen_reported:
+                    seen_reported.add(key)
+                    collisions.append(
+                        DriftItem(
+                            kind="homoglyph",
+                            name=raw_name,
+                            field="name",
+                            expected_sha256=sha256_jcs(pinned_name),
+                            actual_sha256=sha256_jcs(raw_name),
+                            expected_preview=f"{pinned_sid}:{pinned_name}",
+                            actual_preview=raw_name,
+                        )
+                    )
             for pinned_sid, pinned_name in pinned_by_skeleton.get(skel, []):
                 if pinned_name != raw_name:
                     key = ("homoglyph", pinned_sid, raw_name)
