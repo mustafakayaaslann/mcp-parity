@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import math
 import os
 import re
@@ -16,8 +17,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from mcp_parity.config import MissingLockfilePolicy, PinMode, SchemaLockConfig
 from mcp_parity.errors import PolicyViolationError, SchemaDriftError
@@ -354,13 +357,39 @@ def _utc_now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+_MAX_SCHEMA_RECURSION = 128
+
+
 def _json_equal(a: Any, b: Any) -> bool:
-    """Compare two JSON values strictly distinguishing bool from int/float."""
+    """Compare two JSON values recursively, strictly distinguishing bool from int/float."""
     if isinstance(a, bool) or isinstance(b, bool):
         return type(a) is type(b) and a == b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
         return a == b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_json_equal(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b, strict=True))
     return type(a) is type(b) and a == b
+
+
+def _json_unique_key(value: Any) -> str:
+    """Canonical key for uniqueItems: equal JSON values (1 == 1.0, never True == 1) share it."""
+
+    def _norm(v: Any) -> Any:
+        if isinstance(v, bool) or v is None or isinstance(v, str):
+            return v
+        if isinstance(v, float) and v.is_integer():
+            return int(v)
+        if isinstance(v, dict):
+            return {str(k): _norm(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [_norm(x) for x in v]
+        return v
+
+    return json.dumps(_norm(value), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
 
 
 def _matches_json_type(value: Any, json_type: str) -> bool:
@@ -421,12 +450,105 @@ def _parse_schema_num_bound(
     return raw_bound
 
 
+@lru_cache(maxsize=256)
+def _compile_schema_pattern(pattern: str) -> re.Pattern[str] | None:
+    """Compile a JSON Schema ``pattern``; None when Python's ``re`` cannot express it."""
+    try:
+        return re.compile(pattern)
+    except (re.error, ValueError, OverflowError, RecursionError):
+        return None
+
+
+def _schema_error(message: str, tool_name: str, path: str, **extra: Any) -> PolicyViolationError:
+    return PolicyViolationError(message, data={"tool": tool_name, "path": path, **extra})
+
+
+def _resolve_schema_ref(ref: Any, root: Any, path: str, tool_name: str) -> Any:
+    """Resolve a local JSON Pointer ``$ref`` (``#``, ``#/$defs/X``); anything else fails closed."""
+    if not isinstance(ref, str) or not ref.startswith("#"):
+        raise _schema_error(
+            f"Unsupported schema $ref for tool '{tool_name}' at '{path}'", tool_name, path, ref=ref
+        )
+    pointer = unquote(ref[1:])
+    node = root
+    if pointer:
+        if not pointer.startswith("/"):
+            raise _schema_error(
+                f"Unsupported schema $ref for tool '{tool_name}' at '{path}'",
+                tool_name,
+                path,
+                ref=ref,
+            )
+        for raw_part in pointer[1:].split("/"):
+            part = raw_part.replace("~1", "/").replace("~0", "~")
+            if isinstance(node, Mapping) and part in node:
+                node = node[part]
+            elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
+                node = node[int(part)]
+            else:
+                raise _schema_error(
+                    f"Unresolvable schema $ref for tool '{tool_name}' at '{path}'",
+                    tool_name,
+                    path,
+                    ref=ref,
+                )
+    if not isinstance(node, (Mapping, bool)):
+        raise _schema_error(
+            f"Schema $ref for tool '{tool_name}' at '{path}' does not point to a schema",
+            tool_name,
+            path,
+            ref=ref,
+        )
+    return node
+
+
+def _schema_passes(
+    value: Any, schema: Any, path: str, tool_name: str, root: Any, depth: int
+) -> bool:
+    try:
+        _validate_value_against_schema(value, schema, path, tool_name, root=root, _depth=depth)
+    except PolicyViolationError:
+        return False
+    return True
+
+
 def _validate_value_against_schema(
     value: Any,
-    schema: Mapping[str, Any],
+    schema: Any,
     path: str,
     tool_name: str,
+    *,
+    root: Any = None,
+    _depth: int = 0,
 ) -> None:
+    """Validate ``value`` against a pinned JSON Schema (draft 2020-12 core and draft-07 forms).
+
+    Keywords that only annotate (``format``, ``title``, ``description`` ...) are ignored, as
+    the specification allows. Structural keywords that constrain the value are enforced;
+    ``$ref`` must be local and resolvable, otherwise the call fails closed.
+    """
+    if root is None:
+        root = schema
+    depth = _depth + 1
+    if depth > _MAX_SCHEMA_RECURSION:
+        raise _schema_error(
+            f"Schema for tool '{tool_name}' nests too deeply at '{path}'", tool_name, path
+        )
+    if schema is True:
+        return
+    if schema is False:
+        raise _schema_error(
+            f"Argument '{path}' for tool '{tool_name}' is not allowed by the schema",
+            tool_name,
+            path,
+        )
+    if not isinstance(schema, Mapping):
+        raise _schema_error(f"Malformed schema for tool '{tool_name}' at '{path}'", tool_name, path)
+
+    if "$ref" in schema:
+        target = _resolve_schema_ref(schema["$ref"], root, path, tool_name)
+        _validate_value_against_schema(value, target, path, tool_name, root=root, _depth=depth)
+
     expected_type = schema.get("type")
     if expected_type is not None:
         if isinstance(expected_type, str):
@@ -456,6 +578,40 @@ def _validate_value_against_schema(
             f"Argument '{path}' for tool '{tool_name}' must match const value",
             data={"tool": tool_name, "path": path},
         )
+
+    all_of = schema.get("allOf")
+    if isinstance(all_of, list):
+        for sub in all_of:
+            _validate_value_against_schema(value, sub, path, tool_name, root=root, _depth=depth)
+    any_of = schema.get("anyOf")
+    if isinstance(any_of, list) and not any(
+        _schema_passes(value, sub, path, tool_name, root, depth) for sub in any_of
+    ):
+        raise _schema_error(
+            f"Argument '{path}' for tool '{tool_name}' matches none of anyOf", tool_name, path
+        )
+    one_of = schema.get("oneOf")
+    if isinstance(one_of, list):
+        matches = sum(1 for sub in one_of if _schema_passes(value, sub, path, tool_name, root, depth))
+        if matches != 1:
+            raise _schema_error(
+                f"Argument '{path}' for tool '{tool_name}' must match exactly one of oneOf "
+                f"(matched {matches})",
+                tool_name,
+                path,
+            )
+    if "not" in schema and _schema_passes(value, schema["not"], path, tool_name, root, depth):
+        raise _schema_error(
+            f"Argument '{path}' for tool '{tool_name}' matches a forbidden 'not' schema",
+            tool_name,
+            path,
+        )
+    if "if" in schema:
+        branch = "then" if _schema_passes(value, schema["if"], path, tool_name, root, depth) else "else"
+        if branch in schema:
+            _validate_value_against_schema(
+                value, schema[branch], path, tool_name, root=root, _depth=depth
+            )
 
     if isinstance(value, str):
         if "minLength" in schema:
@@ -526,9 +682,24 @@ def _validate_value_against_schema(
                     data={"tool": tool_name, "path": path, "multipleOf": schema["multipleOf"]},
                 )
 
+    if isinstance(value, str) and isinstance(schema.get("pattern"), str):
+        compiled = _compile_schema_pattern(schema["pattern"])
+        if compiled is not None and compiled.search(value) is None:
+            raise PolicyViolationError(
+                f"Argument '{path}' for tool '{tool_name}' does not match pattern",
+                data={"tool": tool_name, "path": path, "pattern": schema["pattern"]},
+            )
+
     if isinstance(value, dict):
         props = schema.get("properties")
         props_map = props if isinstance(props, Mapping) else {}
+        pattern_props = schema.get("patternProperties")
+        pattern_map = pattern_props if isinstance(pattern_props, Mapping) else {}
+        compiled_patterns = [
+            (compiled, sub)
+            for pat, sub in pattern_map.items()
+            if isinstance(pat, str) and (compiled := _compile_schema_pattern(pat)) is not None
+        ]
         required = schema.get("required")
         if isinstance(required, list):
             for req_key in required:
@@ -538,9 +709,57 @@ def _validate_value_against_schema(
                         f"Missing required argument '{req_path}' for tool '{tool_name}'",
                         data={"tool": tool_name, "missing_argument": req_key},
                     )
+        if "minProperties" in schema:
+            min_props = _parse_schema_int_bound(schema["minProperties"], "minProperties", path, tool_name)
+            if len(value) < min_props:
+                raise _schema_error(
+                    f"Argument '{path}' for tool '{tool_name}' has fewer properties than minProperties",
+                    tool_name,
+                    path,
+                )
+        if "maxProperties" in schema:
+            max_props = _parse_schema_int_bound(schema["maxProperties"], "maxProperties", path, tool_name)
+            if len(value) > max_props:
+                raise _schema_error(
+                    f"Argument '{path}' for tool '{tool_name}' exceeds maxProperties",
+                    tool_name,
+                    path,
+                )
+        dep_required: dict[str, Any] = {}
+        for dep_kw in ("dependencies", "dependentRequired"):
+            raw_deps = schema.get(dep_kw)
+            if isinstance(raw_deps, Mapping):
+                dep_required.update({k: v for k, v in raw_deps.items() if isinstance(v, list)})
+        for trigger, needed in dep_required.items():
+            if trigger in value:
+                missing = [n for n in needed if n not in value]
+                if missing:
+                    raise PolicyViolationError(
+                        f"Argument '{trigger}' for tool '{tool_name}' requires {missing}",
+                        data={"tool": tool_name, "path": path, "missing_argument": missing[0]},
+                    )
+        for dep_kw in ("dependencies", "dependentSchemas"):
+            raw_dep_schemas = schema.get(dep_kw)
+            if isinstance(raw_dep_schemas, Mapping):
+                for trigger, dep_schema in raw_dep_schemas.items():
+                    if trigger in value and isinstance(dep_schema, (Mapping, bool)):
+                        _validate_value_against_schema(
+                            value, dep_schema, path, tool_name, root=root, _depth=depth
+                        )
+        names_schema = schema.get("propertyNames")
+        if isinstance(names_schema, (Mapping, bool)):
+            for key in value:
+                key_path = f"{path}.{key}" if path else str(key)
+                _validate_value_against_schema(
+                    key, names_schema, key_path, tool_name, root=root, _depth=depth
+                )
         addl = schema.get("additionalProperties")
         if addl is False:
-            extra_keys = sorted(set(value.keys()) - set(props_map.keys()))
+            extra_keys = sorted(
+                k
+                for k in value
+                if k not in props_map and not any(c.search(k) for c, _ in compiled_patterns)
+            )
             if extra_keys:
                 raise PolicyViolationError(
                     f"Unexpected argument(s) {extra_keys} for tool '{tool_name}' (additionalProperties=false)",
@@ -548,10 +767,22 @@ def _validate_value_against_schema(
                 )
         for key, item_val in value.items():
             sub_path = f"{path}.{key}" if path else str(key)
-            if key in props_map and isinstance(props_map[key], Mapping):
-                _validate_value_against_schema(item_val, props_map[key], sub_path, tool_name)
-            elif isinstance(addl, Mapping):
-                _validate_value_against_schema(item_val, addl, sub_path, tool_name)
+            matched = False
+            if key in props_map:
+                matched = True
+                _validate_value_against_schema(
+                    item_val, props_map[key], sub_path, tool_name, root=root, _depth=depth
+                )
+            for compiled, sub in compiled_patterns:
+                if compiled.search(key):
+                    matched = True
+                    _validate_value_against_schema(
+                        item_val, sub, sub_path, tool_name, root=root, _depth=depth
+                    )
+            if not matched and isinstance(addl, Mapping):
+                _validate_value_against_schema(
+                    item_val, addl, sub_path, tool_name, root=root, _depth=depth
+                )
 
     if isinstance(value, list):
         if "minItems" in schema:
@@ -568,10 +799,56 @@ def _validate_value_against_schema(
                     f"Argument '{path}' for tool '{tool_name}' exceeds maxItems",
                     data={"tool": tool_name, "path": path},
                 )
+        if schema.get("uniqueItems") is True:
+            seen: set[str] = set()
+            for item in value:
+                key = _json_unique_key(item)
+                if key in seen:
+                    raise _schema_error(
+                        f"Argument '{path}' for tool '{tool_name}' has duplicate items (uniqueItems)",
+                        tool_name,
+                        path,
+                    )
+                seen.add(key)
+        prefix = schema.get("prefixItems")
         items_schema = schema.get("items")
-        if isinstance(items_schema, Mapping):
-            for idx, item in enumerate(value):
-                _validate_value_against_schema(item, items_schema, f"{path}[{idx}]", tool_name)
+        if isinstance(items_schema, list):  # draft-07 tuple form
+            prefix, rest_schema = items_schema, schema.get("additionalItems", True)
+        else:
+            rest_schema = items_schema if items_schema is not None else True
+        positional = prefix if isinstance(prefix, list) else []
+        for idx, item in enumerate(value):
+            item_schema = positional[idx] if idx < len(positional) else rest_schema
+            if item_schema is True:
+                continue
+            _validate_value_against_schema(
+                item, item_schema, f"{path}[{idx}]", tool_name, root=root, _depth=depth
+            )
+        if "contains" in schema:
+            hits = sum(
+                1
+                for idx, item in enumerate(value)
+                if _schema_passes(item, schema["contains"], f"{path}[{idx}]", tool_name, root, depth)
+            )
+            min_c = (
+                _parse_schema_int_bound(schema["minContains"], "minContains", path, tool_name)
+                if "minContains" in schema
+                else 1
+            )
+            if hits < min_c:
+                raise _schema_error(
+                    f"Argument '{path}' for tool '{tool_name}' does not satisfy contains",
+                    tool_name,
+                    path,
+                )
+            if "maxContains" in schema:
+                max_c = _parse_schema_int_bound(schema["maxContains"], "maxContains", path, tool_name)
+                if hits > max_c:
+                    raise _schema_error(
+                        f"Argument '{path}' for tool '{tool_name}' exceeds maxContains",
+                        tool_name,
+                        path,
+                    )
 
 
 @dataclass(frozen=True, slots=True)
