@@ -45,6 +45,7 @@ from mcp_parity.config import (
 from mcp_parity.engine.classifier import LexicalHeuristicScorer, OnnxSemanticClassifier
 from mcp_parity.engine.models import RiskAction, ScanTarget
 from mcp_parity.engine.normalizer import CanonicalNormalizer
+from mcp_parity.engine.capabilities import format_capability_summary, summarize_capabilities
 from mcp_parity.engine.pipeline import SanitizerPipeline, _redact_surface_secrets
 from mcp_parity.engine.rules import DeterministicRuleScanner
 from mcp_parity.errors import (
@@ -3542,6 +3543,38 @@ def _check_package_spec_pinning(
         telemetry.console.print(f"[yellow]WARNING: {detail}[/yellow]")
 
 
+def _display_tool_name(name: str) -> str:
+    text = _ANSI_ESCAPE_RE.sub("", str(name))
+    text = _UNSAFE_CONSOLE_CTL_RE.sub("", text).replace("\r", " ").replace("\n", " ")
+    if len(text) > 80:
+        text = text[:77] + "..."
+    return escape_rich_markup(text)
+
+
+def _print_capability_summary(
+    telemetry: RichTelemetrySink,
+    *,
+    tools_res: Mapping[str, Any] | None,
+    resources_res: Mapping[str, Any] | None,
+    prompts_res: Mapping[str, Any] | None,
+    extra_tool_lists: Sequence[Mapping[str, Any] | None] = (),
+) -> None:
+    """Print the heuristic capability summary after a successful ``pin``.
+
+    Information only: it changes neither the exit code nor the lockfile.
+    """
+    try:
+        summary = summarize_capabilities(
+            tools_res, resources_res, prompts_res, extra_tool_lists=extra_tool_lists
+        )
+        lines = format_capability_summary(summary, clean_name=_display_tool_name)
+    except Exception:  # an informational summary must never fail a pin that succeeded
+        return
+    for idx, line in enumerate(lines):
+        style = "bold" if idx == 0 else "dim" if line.startswith("  Based on") else ""
+        telemetry.console.print(f"[{style}]{line}[/{style}]" if style else line, highlight=False)
+
+
 def _fetch_schemas_or_exit(
     target: str,
     *,
@@ -4197,6 +4230,13 @@ def cmd_pin(
     target_note = "" if stdio else f" ({_redact_url_for_display(target)})"
     telemetry.console.print(
         f"[green]Pinned '{server_id}'{target_note} ({len(tools_res.get('tools', []))} tools) -> {cfg.schema_lock.lockfile_path}[/green]"
+    )
+    _print_capability_summary(
+        telemetry,
+        tools_res=tools_res,
+        resources_res=resources_res,
+        prompts_res=prompts_res,
+        extra_tool_lists=[v[1] for v in fetched_variants.values()] + list(fetched_opt_tools.values()),
     )
 
 
