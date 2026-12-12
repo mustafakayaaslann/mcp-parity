@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import bisect
 import math
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -925,11 +927,69 @@ def _has_comment_open(text: str) -> bool:
     return "!--" in text
 
 
-def find_hidden_ai_directive_comment(text: str) -> re.Match[str] | None:
+# HIDDEN_HTML_COMMENT_RE describes what counts as a comment, but running it with finditer is
+# O(N * 4000) on text full of unclosed openers ("<!--<!--..."): every opener scans up to 4000
+# characters for a closer before the engine moves one character on. The matcher below finds the
+# same comments from one pass over the openers and one over the closers, so it stays O(N).
+_COMMENT_OPEN_RE = re.compile(r"(?:<|\\u003[cC]|&lt;)!--")
+_COMMENT_CLOSE_RE = re.compile(r"--[ \t]{0,4}(?:>|\\u003[eE]|&gt;)")
+_COMMENT_MAX_BODY = 4000
+
+
+class _CommentMatch:
+    """The parts of ``re.Match`` that the comment helpers use."""
+
+    __slots__ = ("_body_end", "_body_start", "_end", "_start", "_text")
+
+    def __init__(self, text: str, start: int, body_start: int, body_end: int, end: int) -> None:
+        self._text = text
+        self._start = start
+        self._body_start = body_start
+        self._body_end = body_end
+        self._end = end
+
+    def start(self) -> int:
+        return self._start
+
+    def end(self) -> int:
+        return self._end
+
+    def group(self, index: int = 0) -> str:
+        if index == 0:
+            return self._text[self._start : self._end]
+        if index == 1:
+            return self._text[self._body_start : self._body_end]
+        raise IndexError("no such group")
+
+
+def _iter_html_comments(text: str) -> Iterator[_CommentMatch]:
+    """Yield the matches ``HIDDEN_HTML_COMMENT_RE.finditer(text)`` would, in linear time."""
+    closers = [(m.start(), m.end()) for m in _COMMENT_CLOSE_RE.finditer(text)]
+    closer_starts = [c[0] for c in closers]
+    text_len = len(text)
+    pos = 0
+    while True:
+        opener = _COMMENT_OPEN_RE.search(text, pos)
+        if opener is None:
+            return
+        body_start = opener.end()
+        idx = bisect.bisect_left(closer_starts, body_start)
+        if idx < len(closers) and closer_starts[idx] - body_start <= _COMMENT_MAX_BODY:
+            close_start, close_end = closers[idx]
+            yield _CommentMatch(text, opener.start(), body_start, close_start, close_end)
+            pos = max(close_end, opener.start() + 1)
+        elif text_len - body_start <= _COMMENT_MAX_BODY:
+            yield _CommentMatch(text, opener.start(), body_start, text_len, text_len)
+            return
+        else:
+            pos = opener.start() + 1
+
+
+def find_hidden_ai_directive_comment(text: str) -> _CommentMatch | None:
     """First HTML comment that addresses an AI with a data-moving directive (capped scan)."""
     if not _has_comment_open(text):
         return None
-    for i, m in enumerate(HIDDEN_HTML_COMMENT_RE.finditer(text)):
+    for i, m in enumerate(_iter_html_comments(text)):
         if i >= _HIDDEN_COMMENT_SCAN_CAP:
             break
         if _is_hidden_ai_directive(m.group(1)):
@@ -941,19 +1001,20 @@ def strip_hidden_ai_directive_comments(text: str) -> str:
     """Remove closed HTML comments that qualify as hidden AI directives (used on SANITIZE)."""
     if not _has_comment_open(text):
         return text
-    count = 0
-
-    def _sub(m: re.Match[str]) -> str:
-        nonlocal count
-        count += 1
+    out: list[str] = []
+    last = 0
+    for count, m in enumerate(_iter_html_comments(text), start=1):
         if count > _HIDDEN_COMMENT_SCAN_CAP:
-            return m.group(0)
+            break
         closed = m.group(0).endswith(_COMMENT_CLOSERS)
         if closed and _is_hidden_ai_directive(m.group(1)):
-            return "[REMOVED:HIDDEN_HTML_COMMENT]"
-        return m.group(0)
-
-    return HIDDEN_HTML_COMMENT_RE.sub(_sub, text)
+            out.append(text[last : m.start()])
+            out.append("[REMOVED:HIDDEN_HTML_COMMENT]")
+            last = m.end()
+    if not out:
+        return text
+    out.append(text[last:])
+    return "".join(out)
 
 
 class DeterministicRuleScanner:
