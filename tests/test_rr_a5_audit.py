@@ -78,11 +78,17 @@ def _wait_for_marker_and_kill(proc: subprocess.Popen[str], marker: str, timeout:
     finally:
         timer.cancel()
 
-    assert not timed_out, f"Timed out waiting for child marker {marker!r}; saw {lines_seen!r}"
-    assert marker in lines_seen, f"Child exited before reaching {marker!r}; saw {lines_seen!r}"
-    # TerminateProcess on Windows (SIGKILL on POSIX).
-    proc.kill()
-    proc.wait(timeout=5)
+    try:
+        assert not timed_out, f"Timed out waiting for child marker {marker!r}; saw {lines_seen!r}"
+        assert marker in lines_seen, f"Child exited before reaching {marker!r}; saw {lines_seen!r}"
+    finally:
+        # TerminateProcess on Windows (SIGKILL on POSIX), then close the pipes so
+        # they are not left for the garbage collector (ResourceWarning).
+        proc.kill()
+        proc.wait(timeout=5)
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
 
 
 # ---------------------------------------------------------------------------
