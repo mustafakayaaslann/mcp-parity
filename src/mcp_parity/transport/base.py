@@ -1384,6 +1384,18 @@ def shield_error_for_code(
     return ShieldError(message, code=code, data=data)
 
 
+def build_minimal_server_policy_error(req_id: JsonRpcId | None) -> dict[str, Any]:
+    """Return a minimal JSON-RPC error envelope safe to send upstream without leaking detection details."""
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {
+            "code": -32603,
+            "message": "Request blocked by client policy",
+        },
+    }
+
+
 def build_verdict_shield_error(
     verdict: EngineVerdict,
     *,
@@ -5068,19 +5080,17 @@ async def inspect_inbound_rpc_payload(
                 elem_res.error is not None
                 and elem_res.error.data.get("action") == ShieldErrorAction.KILL_CONNECTION.value
             ):
-                if elem_res.is_server_request and elem_res.error is not None:
-                    server_errors.append(elem_res.error.to_jsonrpc_error_dict(elem_id))
                 return InboundInspectResult(
                     payload=None,
                     error=elem_res.error,
                     killed=True,
                     error_id=reply_id,
-                    server_errors=server_errors,
+                    server_errors=[],
                 )
 
             if elem_res.error is not None:
                 if elem_res.is_server_request and not disallow_server_requests:
-                    server_errors.append(elem_res.error.to_jsonrpc_error_dict(elem_id))
+                    server_errors.append(build_minimal_server_policy_error(elem_id))
                     batch_modified = True
                 else:
                     out_batch.append(elem_res.error.to_jsonrpc_error_dict(reply_id))
@@ -5528,6 +5538,7 @@ __all__ = [
     "KillSwitchProtocol",
     "ProxyInterceptorProtocol",
     "TransportDirection",
+    "build_minimal_server_policy_error",
     "build_verdict_shield_error",
     "contains_any_canary_in_text_or_json",
     "contains_canary_token",

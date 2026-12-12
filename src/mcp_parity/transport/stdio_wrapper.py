@@ -83,6 +83,7 @@ from mcp_parity.transport.base import (
     BatchItemContext,
     TransportDirection,
     _is_entry_pinned,
+    build_minimal_server_policy_error,
     build_verdict_shield_error,
     contains_canary_token,
     dumps_utf8_safe,
@@ -862,25 +863,19 @@ class StdioShieldWrapper:
                 if stdin_pipe is not None:
                     stdin_pipe.abort()
 
-    async def _write_to_proc(
-        self, payload: dict[str, Any], *, allow_when_killed: bool = False
-    ) -> bool:
-        if not allow_when_killed and (self._killed or self._tripped):
+    async def _write_to_proc(self, payload: dict[str, Any]) -> bool:
+        if self._killed or self._tripped:
             return False
         proc = self._proc
         if proc is None or proc.stdin is None or proc.stdin.is_closing():
             return False
         encoded = dumps_utf8_safe(payload) + b"\n"
         async with self._proc_stdin_lock:
-            if (not allow_when_killed and (self._killed or self._tripped)) or proc.stdin.is_closing():
+            if self._killed or self._tripped or proc.stdin.is_closing():
                 return False
             try:
                 proc.stdin.write(encoded)
-                if allow_when_killed:
-                    with contextlib.suppress(Exception):
-                        await asyncio.wait_for(proc.stdin.drain(), timeout=0.2)
-                else:
-                    await proc.stdin.drain()
+                await proc.stdin.drain()
                 return True
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return False
@@ -3631,9 +3626,9 @@ class StdioShieldWrapper:
                     deferred_in_tel.flush()
                     break
 
-                if res.server_errors:
+                if res.server_errors and not is_killed:
                     for srv_err in res.server_errors:
-                        await self._write_to_proc(srv_err, allow_when_killed=is_killed)
+                        await self._write_to_proc(srv_err)
 
                 # 7a) Server-initiated push request (Madde 10 isolation)
                 if res.is_server_request:
@@ -3645,17 +3640,14 @@ class StdioShieldWrapper:
                     )
                     if res.error is not None:
                         if not is_killed:
-                            # BLOCK_CALL: reply error ONLY upstream to proc.stdin; NEVER touch _pending!
-                            await self._write_to_proc(res.error.to_jsonrpc_error_dict(push_id))
+                            # BLOCK_CALL: reply minimal -32603 error ONLY upstream to proc.stdin; NEVER touch _pending!
+                            await self._write_to_proc(build_minimal_server_policy_error(push_id))
                             deferred_in_tel.flush()
                             if getattr(self.audit, "audit_degraded", False):
                                 await self._fail_closed_audit_degraded(drain_pending=True)
                                 break
                             continue
 
-                        await self._write_to_proc(
-                            res.error.to_jsonrpc_error_dict(push_id), allow_when_killed=True
-                        )
                         client_err_id: JsonRpcId | None = (
                             push_id if _make_strict_id_key(push_id) is not None else None
                         )
@@ -3681,9 +3673,7 @@ class StdioShieldWrapper:
                         break
 
                     if getattr(self.audit, "audit_degraded", False):
-                        await self._write_to_proc(
-                            make_audit_degraded_error().to_jsonrpc_error_dict(push_id)
-                        )
+                        await self._write_to_proc(build_minimal_server_policy_error(push_id))
                         deferred_in_tel.flush()
                         await self._fail_closed_audit_degraded(drain_pending=True)
                         break

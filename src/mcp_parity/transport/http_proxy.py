@@ -68,6 +68,7 @@ from mcp_parity.transport.base import (
     _CURRENT_SCAN_CLIENT_KEY,
     TransportDirection,
     _is_entry_pinned,
+    build_minimal_server_policy_error,
     build_verdict_shield_error,
     contains_canary_token,
     derive_scan_client_key,
@@ -782,6 +783,7 @@ class StreamableHttpProxy:
         self._session_streams: dict[str, set[httpx.Response]] = {}
         self._active_writers: set[asyncio.StreamWriter] = set()
         self._active_tasks: set[asyncio.Task[Any]] = set()
+        self._bg_error_post_tasks: set[asyncio.Task[Any]] = set()
         self._scoped_cache_metadata: dict[tuple[str, str], dict[str, Any]] = {}
         self._catalog_cache_metadata: dict[tuple[str, str, str, str | None], dict[str, Any]] = {}
         self._session_versions: collections.OrderedDict[str, _ProxySessionRecord] = (
@@ -900,6 +902,7 @@ class StreamableHttpProxy:
                 await stream_resp.aclose()
         self._active_streams.clear()
         self._session_streams.clear()
+        await self._cancel_and_wait_bg_error_posts()
         self._close_all_upstream_sockets()
 
         if self._owns_client and self._http_client is not None:
@@ -1019,10 +1022,21 @@ class StreamableHttpProxy:
                 with contextlib.suppress(BaseException):
                     await abort_task
 
+    async def _cancel_and_wait_bg_error_posts(self) -> None:
+        tasks = [t for t in list(self._bg_error_post_tasks) if not t.done()]
+        self._bg_error_post_tasks.clear()
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def trigger_kill_switch(self, reason: str) -> None:
         """Trip the Kill-Switch permanently, aborting active streams and closing upstream pool."""
         self._tripped = True
         self._kill_event.set()
+        for task in list(self._bg_error_post_tasks):
+            if not task.done():
+                task.cancel()
         async with self._kill_lock:
             self._tripped = True
             self._kill_event.set()
@@ -1031,11 +1045,34 @@ class StreamableHttpProxy:
                     await stream_resp.aclose()
             self._active_streams.clear()
             self._session_streams.clear()
+            await self._cancel_and_wait_bg_error_posts()
             self._close_all_upstream_sockets()
             if self._owns_client and self._http_client is not None:
                 with contextlib.suppress(Exception):
                     await self._http_client.aclose()
                 self._http_client = None
+
+    def _schedule_server_request_errors_upstream(
+        self,
+        error_payloads: Sequence[dict[str, Any]],
+        *,
+        base_headers: Mapping[str, str] | Sequence[tuple[str, str]] | None = None,
+        upstream_session_id: str | None = None,
+        protocol_version: str | None = None,
+    ) -> None:
+        """Spawn a tracked background task to POST minimal JSON-RPC policy errors upstream."""
+        if not error_payloads or self._tripped:
+            return
+        task = asyncio.create_task(
+            self._post_server_request_errors_upstream(
+                list(error_payloads),
+                base_headers=base_headers,
+                upstream_session_id=upstream_session_id,
+                protocol_version=protocol_version,
+            )
+        )
+        self._bg_error_post_tasks.add(task)
+        task.add_done_callback(self._bg_error_post_tasks.discard)
 
     async def _post_server_request_errors_upstream(
         self,
@@ -1045,8 +1082,8 @@ class StreamableHttpProxy:
         upstream_session_id: str | None = None,
         protocol_version: str | None = None,
     ) -> None:
-        """Send JSON-RPC error responses upstream immediately for blocked server->client requests."""
-        if not error_payloads:
+        """Send minimal JSON-RPC policy error responses upstream for blocked server->client requests."""
+        if not error_payloads or self._tripped:
             return
         headers: dict[str, str] = {}
         strip_names = {
@@ -1079,49 +1116,27 @@ class StreamableHttpProxy:
 
         post_timeout = min(self.config.upstream_timeout_seconds, 5.0)
         with contextlib.suppress(Exception):
-            if not self._tripped:
-                client = self._get_client()
-                for err_obj in error_payloads:
-                    req = client.build_request(
-                        "POST",
-                        self.upstream_url,
-                        content=dumps_utf8_safe(err_obj),
-                        headers=headers,
-                        timeout=post_timeout,
-                    )
-                    resp = await client.send(req, stream=True)
-                    await resp.aclose()
+            if self._tripped:
                 return
-
-            if not self._owns_client and self._http_client is not None:
-                for err_obj in error_payloads:
-                    req = self._http_client.build_request(
-                        "POST",
-                        self.upstream_url,
-                        content=dumps_utf8_safe(err_obj),
-                        headers=headers,
-                        timeout=post_timeout,
-                    )
-                    resp = await self._http_client.send(req, stream=True)
-                    await resp.aclose()
-                return
-
-            pinned = await self._ensure_upstream_pinned()
-            async with httpx.AsyncClient(
-                transport=PinningHttpxTransport(pinned),
-                timeout=httpx.Timeout(post_timeout),
-                follow_redirects=False,
-                trust_env=False,
-            ) as tmp_client:
-                for err_obj in error_payloads:
-                    req = tmp_client.build_request(
-                        "POST",
-                        self.upstream_url,
-                        content=dumps_utf8_safe(err_obj),
-                        headers=headers,
-                    )
-                    resp = await tmp_client.send(req, stream=True)
-                    await resp.aclose()
+            client = self._get_client()
+            for err_obj in error_payloads:
+                if self._tripped:
+                    return
+                raw_id = err_obj.get("id") if isinstance(err_obj, dict) else None
+                safe_id: JsonRpcId | None = (
+                    raw_id
+                    if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool)
+                    else None
+                )
+                req = client.build_request(
+                    "POST",
+                    self.upstream_url,
+                    content=dumps_utf8_safe(build_minimal_server_policy_error(safe_id)),
+                    headers=headers,
+                    timeout=post_timeout,
+                )
+                resp = await client.send(req, stream=True)
+                await resp.aclose()
 
     def as_asgi_app(self) -> "ShieldASGIAdapter":
         """Return an ASGI 3.0 callable wrapping this proxy."""
@@ -1933,8 +1948,13 @@ class StreamableHttpProxy:
                     mrtr_principal_key=mrtr_principal_key,
                     **insp_sse_kwargs,
                 )
-                if inspect_res.server_errors and not disallow_server_requests:
-                    await self._post_server_request_errors_upstream(
+                if (
+                    inspect_res.server_errors
+                    and not disallow_server_requests
+                    and not inspect_res.killed
+                    and not self._tripped
+                ):
+                    self._schedule_server_request_errors_upstream(
                         inspect_res.server_errors,
                         base_headers=upstream_base_headers,
                         upstream_session_id=upstream_session_id,
@@ -1951,15 +1971,19 @@ class StreamableHttpProxy:
                         and not isinstance(obj["id"], bool)
                         else None
                     )
-                    if inspect_res.is_server_request and not disallow_server_requests:
-                        await self._post_server_request_errors_upstream(
-                            [inspect_res.error.to_jsonrpc_error_dict(srv_id)],
+                    if (
+                        inspect_res.is_server_request
+                        and not disallow_server_requests
+                        and not inspect_res.killed
+                        and not self._tripped
+                    ):
+                        self._schedule_server_request_errors_upstream(
+                            [build_minimal_server_policy_error(srv_id)],
                             base_headers=upstream_base_headers,
                             upstream_session_id=upstream_session_id,
                             protocol_version=proto_ver,
                         )
-                        if not inspect_res.killed and not self._tripped:
-                            return (None, False)
+                        return (None, False)
                     e_id: JsonRpcId | None = srv_id if srv_id is not None else req_id
                     return _err_frame(_format_sse_error(inspect_res.error, e_id))
 
@@ -6035,9 +6059,9 @@ class StreamableHttpProxy:
         eff_post_up_sid = upstream_sid or (
             bound_sess_rec.upstream_sid if bound_sess_rec is not None else None
         )
-        if not disallow_post_srv_req:
+        if not disallow_post_srv_req and not inspect_res.killed and not self._tripped:
             if inspect_res.server_errors:
-                await self._post_server_request_errors_upstream(
+                self._schedule_server_request_errors_upstream(
                     inspect_res.server_errors,
                     base_headers=outbound_headers,
                     upstream_session_id=eff_post_up_sid,
@@ -6045,8 +6069,8 @@ class StreamableHttpProxy:
                 )
             elif inspect_res.is_server_request and inspect_res.error is not None:
                 srv_req_id = extract_id_best_effort(resp_bytes)
-                await self._post_server_request_errors_upstream(
-                    [inspect_res.error.to_jsonrpc_error_dict(srv_req_id)],
+                self._schedule_server_request_errors_upstream(
+                    [build_minimal_server_policy_error(srv_req_id)],
                     base_headers=outbound_headers,
                     upstream_session_id=eff_post_up_sid,
                     protocol_version=spoken_version,
@@ -6257,9 +6281,9 @@ class StreamableHttpProxy:
                 disallow_server_requests=disallow_server_requests,
                 **insp_get_kwargs,
             )
-            if not disallow_server_requests:
+            if not disallow_server_requests and not inspect_res.killed and not self._tripped:
                 if inspect_res.server_errors:
-                    await self._post_server_request_errors_upstream(
+                    self._schedule_server_request_errors_upstream(
                         inspect_res.server_errors,
                         base_headers=upstream_base_headers,
                         upstream_session_id=upstream_session_id,
@@ -6274,8 +6298,8 @@ class StreamableHttpProxy:
                         if isinstance(raw_gid, (str, int)) and not isinstance(raw_gid, bool)
                         else None
                     )
-                    await self._post_server_request_errors_upstream(
-                        [inspect_res.error.to_jsonrpc_error_dict(srv_gid)],
+                    self._schedule_server_request_errors_upstream(
+                        [build_minimal_server_policy_error(srv_gid)],
                         base_headers=upstream_base_headers,
                         upstream_session_id=upstream_session_id,
                         protocol_version=protocol_version,

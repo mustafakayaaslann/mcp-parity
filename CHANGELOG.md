@@ -12,7 +12,7 @@ All notable changes to `mcp-parity` will be documented in this file.
 
 ### Fixed
 - **Determiner false positive in `INJ_PROMPT_OR_SECRET_EXFIL` (`engine/rules.py`):** Excluded noun phrases preceded by a determiner (`a`, `an`, `the`, `this`, `that`, `its`, fixing CPython 3.13 `webbrowser.py`'s `"sets a DISPLAY environment variable"`) at the unchanged `0.70` block threshold.
-- **Immediate JSON-RPC error replies for blocked server-initiated requests (`transport/base.py`, `transport/http_proxy.py`, `transport/stdio_wrapper.py`):** Returned an immediate JSON-RPC error response to the upstream server when `sampling/createMessage` or other server->client requests are blocked (including `KILL_CONNECTION`, batches, and HTTP POST/GET SSE streams), instead of letting the server wait until timeout.
+- **Immediate JSON-RPC error replies for blocked server-initiated requests (`transport/base.py`, `transport/http_proxy.py`, `transport/stdio_wrapper.py`):** Returned an immediate minimal `-32603` (`"Request blocked by client policy"`, with no `data` / `rule_id` leakage) JSON-RPC error response to the upstream server on `BLOCK_CALL` (never on `KILL_CONNECTION` or after trip) when `sampling/createMessage` or other server->client requests are blocked, dispatched via tracked background POST tasks on HTTP.
 - **macOS background audit anchor test flake (`tests/test_v02_fail_closed.py`):** Replaced the fixed `0.15`s sleep in `test_issue3_happy_path_background_head_anchor_unchanged` with bounded polling so 250 ms timer debounce and APFS `fsync` completion are awaited deterministically.
 
 ## [0.1.2] - 2026-12-11
