@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "mcp-parity"
 version = "0.1.2"
-description = "Defensive Runtime Proxy, Cryptographic Schema Pinning & Sanitizer for MCP 2026-07-28"
+description = "A local runtime security proxy for MCP: a signed lockfile for your servers' tools, enforced on live traffic."
 readme = "README.md"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE", "NOTICE"]
@@ -36,7 +36,7 @@ classifiers = [
     "Intended Audience :: Information Technology",
     "Intended Audience :: System Administrators",
     # Switch to "Operating System :: OS Independent" once v0.2/cross-platform lands and Linux CI is required.
-    "Operating System :: Microsoft :: Windows",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
