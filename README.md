@@ -30,14 +30,15 @@ A local runtime security proxy for the Model Context Protocol (MCP). It sits bet
 > **Early alpha (0.2.x). Do not use it as your only protection.**
 > Most manual testing has been done on Windows 11 with Python 3.12. The test suite also runs in CI on Ubuntu (Python 3.12 and 3.13) and macOS (Python 3.12).
 
-## Known issues (0.2.1)
+## Known issues (0.2.2)
 
 - `requestState` binding for multi-round-trip requests is enforced on the HTTP proxy, not on the stdio wrapper.
 - The text scanner is best-effort. It misses paraphrased prompt injections (`b2`), plain-prose description steering (`c2b`), and anything outside English and Turkish (numbers below).
 - Code-only server rug-pulls that alter backend behavior without changing `tools/list` schemas or wire responses (`a2`) are outside protocol-boundary visibility.
+- `mcp-parity verify` does not check the `initialize` pin added in 0.2.2; `wrap` and `proxy` enforce it.
 - Live detection of a same-size external edit to the audit log can miss the change on Windows when the edit lands within the filesystem's timestamp resolution. `mcp-parity audit --verify-chain` still detects it because every entry is HMAC-chained.
 
-Fixes that shipped in 0.2.0 (fail-closed key, ONNX and audit anchor handling, the strict-mode pin gate for resources and prompts, and the connect-time sampling race) are listed in [CHANGELOG.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/CHANGELOG.md). 0.2.1 adds detection of AI-addressed hidden HTML comments and concealment phrases in tool descriptions, makes `pin` and `wrap` agree on protocol versions, warns on unpinned `npx`/`uvx` package specs, and enforces minimum lengths for JWT keys and HMAC secrets.
+Fixes that shipped in 0.2.0 (fail-closed key, ONNX and audit anchor handling, the strict-mode pin gate for resources and prompts, and the connect-time sampling race) are listed in [CHANGELOG.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/CHANGELOG.md). 0.2.1 adds detection of AI-addressed hidden HTML comments and concealment phrases in tool descriptions, makes `pin` and `wrap` agree on protocol versions, warns on unpinned `npx`/`uvx` package specs, and enforces minimum lengths for JWT keys and HMAC secrets. 0.2.2 fixes a kill-switch bypass through compressed HTTP 401 bodies, pins the 2025-era `initialize` answer (including `instructions`), enforces the full JSON Schema keyword set on tool arguments, and hardens the audit log against lone surrogates and symlinked paths; see [UPGRADING.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/docs/UPGRADING.md) before upgrading.
 
 Found something else? Please report it privately through GitHub's "Report a vulnerability" (see [SECURITY.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/SECURITY.md)).
 
