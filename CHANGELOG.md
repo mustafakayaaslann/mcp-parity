@@ -4,6 +4,12 @@ All notable changes to `mcp-parity` will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **HMAC secrets in their own files (`config.py`):** `[auth] jwt_hmac_secret_file` and `[auth] mrtr_hmac_secret_file` read the JWT and MRTR HMAC secrets from a file that holds only the secret, so they no longer have to sit in the TOML config next to other settings and can be replaced without editing it. One trailing line break is removed. A missing, unreadable, empty, non-UTF-8 or larger than 64 KiB file stops startup, and setting both the inline secret and its file (with different values) is an error. The existing minimum length check applies to the value read from the file.
+
+### Security
+- **Configuration errors no longer echo input values (`config.py`):** Validation errors for the configuration (for example a too-short `mrtr_hmac_secret`) used to include the rejected value in the message. `ShieldConfig` and `AuthGuardConfig` now hide input values in errors; the field and the reason are still shown.
+
 ## [0.2.2] - 2026-12-12
 
 ### Changed

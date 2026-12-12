@@ -81,9 +81,11 @@ cimd_max_bytes = 65536
 allow_http_cimd_in_tests = false  # MUST stay false in production
 mrtr_state_ttl_seconds = 300.0
 # mrtr_hmac_secret = "change-me-in-production"  # >= 16 bytes required, >= 32 recommended
+# mrtr_hmac_secret_file = "/etc/mcp-parity/mrtr.key"  # or keep the secret in its own file (set one of the two)
 require_inbound_auth = false
 # expected_issuer = "https://idp.example.com"
 # jwt_public_key = """-----BEGIN PUBLIC KEY-----..."""  # RSA >= 2048 bits, EC >= 224 bits
+# jwt_hmac_secret_file = "/etc/mcp-parity/jwt.key"  # HS256/384/512 secret in its own file; one trailing newline is removed
 # jwks_url = "https://idp.example.com/.well-known/jwks.json"
 jwks_cache_ttl_seconds = 300.0
 jwt_allowed_algorithms = ["RS256", "ES256", "EdDSA"]

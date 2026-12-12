@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import tomllib
 from enum import StrEnum
 from pathlib import Path
@@ -158,10 +159,50 @@ def check_hmac_secret_length(field_name: str, value: str | None) -> None:
         )
 
 
+MAX_SECRET_FILE_BYTES = 65_536
+
+_SECRET_FILE_FIELDS: tuple[tuple[str, str], ...] = (
+    ("mrtr_hmac_secret", "mrtr_hmac_secret_file"),
+    ("jwt_hmac_secret", "jwt_hmac_secret_file"),
+)
+
+
+def read_secret_file(field_name: str, raw_path: Any) -> str:
+    """Read an HMAC secret from its own file.
+
+    The file holds only the secret. One trailing line break is removed so that
+    files written with ``echo`` or an editor work; any other whitespace is kept
+    as part of the secret. Every failure raises ``ValueError`` (fail closed)
+    and never includes the file's content in the message.
+    """
+    if not isinstance(raw_path, (str, Path)) or not str(raw_path).strip():
+        raise ValueError(f"{field_name} must be a non-empty path")
+    path = Path(str(raw_path).strip()).expanduser()
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(MAX_SECRET_FILE_BYTES + 1)
+    except OSError as exc:
+        raise ValueError(f"{field_name}: cannot read {path} ({exc.strerror or type(exc).__name__})") from None
+    if len(data) > MAX_SECRET_FILE_BYTES:
+        raise ValueError(f"{field_name}: {path} is larger than {MAX_SECRET_FILE_BYTES} bytes")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError(f"{field_name}: {path} is not valid UTF-8") from None
+    if text.endswith("\r\n"):
+        text = text[:-2]
+    elif text.endswith("\n"):
+        text = text[:-1]
+    if not text.strip():
+        raise ValueError(f"{field_name}: {path} is empty")
+    return text
+
+
 class AuthGuardConfig(BaseModel):
     """Configuration for OAuth 2.1, CIMD SSRF protection, MRTR, and inbound JWT/JWKS."""
 
-    model_config = ConfigDict(extra="forbid")
+    # hide_input_in_errors: validation errors must not echo secrets back into logs.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     enforce_rfc8707_aud: bool = True
     expected_resource_uri: str | None = None
@@ -171,9 +212,13 @@ class AuthGuardConfig(BaseModel):
     allow_http_cimd_in_tests: bool = False  # Must remain False in production
     mrtr_state_ttl_seconds: float = Field(default=300.0, gt=0.0)
     mrtr_hmac_secret: str | None = None
+    # Path to a file that holds only the MRTR HMAC secret (instead of mrtr_hmac_secret).
+    mrtr_hmac_secret_file: str | None = None
     require_inbound_auth: bool = False
     jwt_public_key: str | None = None
     jwt_hmac_secret: str | None = None
+    # Path to a file that holds only the JWT HMAC secret (instead of jwt_hmac_secret).
+    jwt_hmac_secret_file: str | None = None
     jwks_url: str | None = None
     jwks_cache_ttl_seconds: float = Field(default=300.0, gt=0.0)
     jwt_allowed_algorithms: list[str] = Field(
@@ -185,6 +230,31 @@ class AuthGuardConfig(BaseModel):
     # --- [H] başlangıç ---
     max_used_mrtr_nonces: int = Field(default=10_000, ge=10)
     # --- [H] bitiş ---
+
+    @model_validator(mode="before")
+    @classmethod
+    def _load_secret_files(cls, data: Any) -> Any:
+        """Fill ``*_hmac_secret`` from ``*_hmac_secret_file`` so secrets can live outside the config file."""
+        if not isinstance(data, dict):
+            return data
+        loaded: dict[str, Any] | None = None
+        for secret_field, file_field in _SECRET_FILE_FIELDS:
+            raw_path = data.get(file_field)
+            if raw_path is None:
+                continue
+            secret = read_secret_file(f"auth.{file_field}", raw_path)
+            inline = data.get(secret_field)
+            if inline is not None:
+                # A dumped config carries both the path and the value read from it, and
+                # is validated again after CLI overrides; accept only that exact case.
+                if not isinstance(inline, str) or not hmac.compare_digest(
+                    inline.encode("utf-8"), secret.encode("utf-8")
+                ):
+                    raise ValueError(f"set either auth.{secret_field} or auth.{file_field}, not both")
+            if loaded is None:
+                loaded = dict(data)
+            loaded[secret_field] = secret
+        return data if loaded is None else loaded
 
     @field_validator("mrtr_hmac_secret", "jwt_hmac_secret")
     @classmethod
@@ -259,7 +329,8 @@ class TransportConfig(BaseModel):
 class ShieldConfig(BaseModel):
     """Top-level configuration for mcp-parity proxy and wrapper."""
 
-    model_config = ConfigDict(extra="forbid")
+    # The [auth] table can hold HMAC secrets; keep their values out of error messages.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     protocol_version: str = Field(default="2026-07-28")
     strict_protocol_version: bool = False
