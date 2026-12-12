@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -73,11 +74,10 @@ def test_handoff_b_r3_empty_catalog_pin_persists_across_restart_in_transport(
     assert load_readonly_calls == 4
 
 
-@pytest.mark.asyncio
-async def test_handoff_b_r6_schema_lock_filelock_contention_does_not_block_event_loop(
+async def _scenario_handoff_b_r6_schema_lock_filelock_contention(
     tmp_path: Path,
-) -> None:
-    """B R6: Sync filelock contention in schema_lock must not freeze the asyncio event loop."""
+) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     lockfile = tmp_path / "contended.lock.json"
     cfg = ShieldConfig()
     cfg.schema_lock.lockfile_path = lockfile
@@ -157,7 +157,7 @@ async def test_handoff_b_r6_schema_lock_filelock_contention_does_not_block_event
         hb_elapsed = time.monotonic() - t0
         assert heartbeat_done is True
         assert heartbeat_ticks == 5
-        assert hb_elapsed < 0.25
+        timings["hb_elapsed"] = hb_elapsed
         assert not verify_task.done()
     finally:
         release_lock.set()
@@ -166,6 +166,25 @@ async def test_handoff_b_r6_schema_lock_filelock_contention_does_not_block_event
         audit.close()
     assert err is None
     assert res == sample_tools
+    return timings
+
+
+@pytest.mark.asyncio
+async def test_handoff_b_r6_schema_lock_filelock_contention_does_not_block_event_loop(
+    tmp_path: Path,
+) -> None:
+    """B R6: Sync filelock contention in schema_lock must not freeze the asyncio event loop."""
+    await _scenario_handoff_b_r6_schema_lock_filelock_contention(tmp_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.perf
+async def test_handoff_b_r6_schema_lock_filelock_contention_does_not_block_event_loop_perf(
+    tmp_path: Path,
+) -> None:
+    """B R6: Sync filelock contention in schema_lock must not freeze the asyncio event loop."""
+    timings = await _scenario_handoff_b_r6_schema_lock_filelock_contention(tmp_path)
+    assert timings["hb_elapsed"] < 0.25
 
 
 @pytest.mark.asyncio

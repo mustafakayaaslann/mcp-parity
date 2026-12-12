@@ -1534,10 +1534,8 @@ async def test_cimd_runtime_enforced_on_jwt_client_id_and_mcp_client_id_header(
 # ===========================================================================
 
 
-@pytest.mark.integration
-@pytest.mark.security
-async def test_h3_inbound_read_timeout_and_max_concurrent_connections(shield_http_proxy) -> None:
-    """H-3: Slowloris partial TCP closes after inbound_read_timeout_seconds; excess connections get 503."""
+async def _scenario_h3_inbound_read_timeout(shield_http_proxy) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     upstream = _FakeUpstream()
     upstream.set_json({"jsonrpc": "2.0", "id": 1, "result": {"tools": []}})
     await upstream.start()
@@ -1553,7 +1551,7 @@ async def test_h3_inbound_read_timeout_and_max_concurrent_connections(shield_htt
             await w_tcp.drain()
             data = await asyncio.wait_for(r_tcp.read(4096), timeout=1.5)
             elapsed = time.perf_counter() - t0
-            assert elapsed < 1.2
+            timings["elapsed"] = elapsed
             # Proxy closed the connection (empty EOF or timeout error then EOF)
             if data:
                 eof = await asyncio.wait_for(r_tcp.read(4096), timeout=1.0)
@@ -1591,6 +1589,23 @@ async def test_h3_inbound_read_timeout_and_max_concurrent_connections(shield_htt
                     await ww.wait_closed()
     finally:
         await upstream.stop()
+    return timings
+
+
+@pytest.mark.integration
+@pytest.mark.security
+async def test_h3_inbound_read_timeout_and_max_concurrent_connections(shield_http_proxy) -> None:
+    """H-3: Slowloris partial TCP closes after inbound_read_timeout_seconds; excess connections get 503."""
+    await _scenario_h3_inbound_read_timeout(shield_http_proxy)
+
+
+@pytest.mark.integration
+@pytest.mark.security
+@pytest.mark.perf
+async def test_h3_inbound_read_timeout_and_max_concurrent_connections_perf(shield_http_proxy) -> None:
+    """H-3: Slowloris partial TCP closes after inbound_read_timeout_seconds; excess connections get 503."""
+    timings = await _scenario_h3_inbound_read_timeout(shield_http_proxy)
+    assert timings["elapsed"] < 1.2
 
 
 @pytest.mark.integration
@@ -1634,12 +1649,10 @@ async def test_h3_max_response_bytes_and_max_sse_buffer_bytes(
         await upstream.stop()
 
 
-@pytest.mark.integration
-@pytest.mark.security
-async def test_h3_large_payload_scan_does_not_block_event_loop(
+async def _scenario_h3_large_payload_scan_nonblocking(
     tmp_path: Path, fake_clock
-) -> None:
-    """H-3 / R-A3: Real CPU-bound ReDoS scan must NOT stall the event loop or block concurrent benign calls."""
+) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     redos_text = "see [a](http://x" + (" " * 40_000)
 
     def _responder(rec: _RecordedRequest) -> tuple[int, list[tuple[str, str]], bytes]:
@@ -1730,13 +1743,37 @@ async def test_h3_large_payload_scan_does_not_block_event_loop(
 
         assert resp.status_code in (200, 403)
         assert benign_resp.status_code == 200
-        assert benign_elapsed < 0.15, (
-            f"Concurrent benign tools/call stalled for {benign_elapsed:.3f}s (expected < 0.15s)"
-        )
-        assert max_gap < 0.10, f"Event loop stalled for {max_gap:.3f}s during real ReDoS payload scan"
+        timings["benign_elapsed"] = benign_elapsed
+        timings["max_gap"] = max_gap
     finally:
         await proxy.stop()
         await upstream.stop()
+    return timings
+
+
+@pytest.mark.integration
+@pytest.mark.security
+async def test_h3_large_payload_scan_does_not_block_event_loop(
+    tmp_path: Path, fake_clock
+) -> None:
+    """H-3 / R-A3: Real CPU-bound ReDoS scan must NOT stall the event loop or block concurrent benign calls."""
+    await _scenario_h3_large_payload_scan_nonblocking(tmp_path, fake_clock)
+
+
+@pytest.mark.integration
+@pytest.mark.security
+@pytest.mark.perf
+async def test_h3_large_payload_scan_does_not_block_event_loop_perf(
+    tmp_path: Path, fake_clock
+) -> None:
+    """H-3 / R-A3: Real CPU-bound ReDoS scan must NOT stall the event loop or block concurrent benign calls."""
+    timings = await _scenario_h3_large_payload_scan_nonblocking(tmp_path, fake_clock)
+    benign_elapsed = timings["benign_elapsed"]
+    max_gap = timings["max_gap"]
+    assert benign_elapsed < 0.15, (
+        f"Concurrent benign tools/call stalled for {benign_elapsed:.3f}s (expected < 0.15s)"
+    )
+    assert max_gap < 0.10, f"Event loop stalled for {max_gap:.3f}s during real ReDoS payload scan"
 
 
 # ===========================================================================

@@ -46,7 +46,6 @@ jobs:
         run: >-
           pytest -m "not perf"
           --deselect "tests/test_review_integration_carbon.py::test_carbon_02_cli_proxy_wrap_fail_closed_and_rotate_recovery"
-          --deselect "tests/test_engine_honesty_c.py::test_rt10_json_structural_key_split_bearer_jwt_split_and_empty_node_flood"
           --deselect "tests/test_final_audit.py::test_same_size_external_edit_on_last_and_first_line_detected_live"
 
   test-ubuntu:
@@ -82,7 +81,6 @@ jobs:
         shell: bash
         run: >-
           pytest -m "not perf"
-          --deselect "tests/test_engine_honesty_c.py::test_rt10_json_structural_key_split_bearer_jwt_split_and_empty_node_flood"
 
   test-macos:
     name: macOS (Python 3.12)
@@ -114,4 +112,3 @@ jobs:
         shell: bash
         run: >-
           pytest -m "not perf"
-          --deselect "tests/test_engine_honesty_c.py::test_rt10_json_structural_key_split_bearer_jwt_split_and_empty_node_flood"

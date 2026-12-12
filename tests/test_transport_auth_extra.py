@@ -3257,11 +3257,10 @@ async def test_sse_ssrf_auth_headers_and_stdio_stderr_edges(
     assert "safe stderr recovery" in stderr_buf.getvalue()
 
 
-@pytest.mark.integration
-@pytest.mark.security
-async def test_http_and_stdio_error_recovery_branches(
+async def _scenario_http_and_stdio_error_recovery_branches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     # 1. HTTP SSE block_on_output_secret=True, RemoteProtocolError, and unexpected Exception in _sse_gen
     block_sec_cfg = ShieldConfig(
         sse_holdback_bytes=200,
@@ -3377,7 +3376,7 @@ async def test_http_and_stdio_error_recovery_branches(
     w._client_stdout = _SlowWriter(mode="hang")  # type: ignore[assignment]
     t0 = time.monotonic()
     assert await w._flush_client_payload_shielded({"error": "timeout"}) is False
-    assert (time.monotonic() - t0) < 1.2
+    timings["flush_timeout_elapsed"] = time.monotonic() - t0
 
     cancel_task = asyncio.create_task(w._flush_client_payload_shielded({"error": "cancelled"}))
     await asyncio.sleep(0.02)
@@ -3445,5 +3444,24 @@ async def test_http_and_stdio_error_recovery_branches(
             if sub.poll() is None:
                 sub.kill()
                 sub.wait(timeout=5)
+    return timings
+
+
+@pytest.mark.integration
+@pytest.mark.security
+async def test_http_and_stdio_error_recovery_branches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _scenario_http_and_stdio_error_recovery_branches(tmp_path, monkeypatch)
+
+
+@pytest.mark.integration
+@pytest.mark.security
+@pytest.mark.perf
+async def test_http_and_stdio_error_recovery_branches_perf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    timings = await _scenario_http_and_stdio_error_recovery_branches(tmp_path, monkeypatch)
+    assert timings["flush_timeout_elapsed"] < 1.2
 
 

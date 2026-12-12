@@ -310,12 +310,10 @@ async def test_3d_m3_engine_rule_id_propagates_to_error_data_reason_http_and_std
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.integration
-@pytest.mark.security
-async def test_3a_unified_limits_benign_large_surrogate_and_fail_closed(
+async def _scenario_3a_unified_limits(
     tmp_path: Path,
-) -> None:
-    """Verify coherent limits: stdlib/257KiB/1.5MiB benign ALLOW, N2 surrogate safe, >256KiB args & >2MiB output fail closed."""
+) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     import asyncio
     import inspect
     import time
@@ -489,7 +487,7 @@ async def test_3a_unified_limits_benign_large_surrogate_and_fail_closed(
             elapsed_8m = time.perf_counter() - t0
             assert r_8m.status_code == 403
             assert r_8m.json()["error"]["data"]["reason"] == "scan_payload_too_large"
-            assert elapsed_8m < 1.0
+            timings["elapsed_8m"] = elapsed_8m
     finally:
         await proxy.stop()
         await client_up.aclose()
@@ -548,14 +546,33 @@ async def test_3a_unified_limits_benign_large_surrogate_and_fail_closed(
     )
     assert stdio_over.error is not None
     assert stdio_over.error.data.get("reason") == "scan_payload_too_large"
+    return timings
 
 
 @pytest.mark.integration
 @pytest.mark.security
-async def test_3a_worst_case_headroom_and_bulk_dos_worker_pool_isolation(
+async def test_3a_unified_limits_benign_large_surrogate_and_fail_closed(
     tmp_path: Path,
 ) -> None:
-    """1.9 MiB worst-case completes inside 4.0s default; tight timeout fails closed; 2MiB flood never starves normal lane or second client."""
+    """Verify coherent limits: stdlib/257KiB/1.5MiB benign ALLOW, N2 surrogate safe, >256KiB args & >2MiB output fail closed."""
+    await _scenario_3a_unified_limits(tmp_path)
+
+
+@pytest.mark.integration
+@pytest.mark.security
+@pytest.mark.perf
+async def test_3a_unified_limits_benign_large_surrogate_and_fail_closed_perf(
+    tmp_path: Path,
+) -> None:
+    """Verify coherent limits: stdlib/257KiB/1.5MiB benign ALLOW, N2 surrogate safe, >256KiB args & >2MiB output fail closed."""
+    timings = await _scenario_3a_unified_limits(tmp_path)
+    assert timings["elapsed_8m"] < 1.0
+
+
+async def _scenario_3a_worst_case_headroom_and_bulk_dos(
+    tmp_path: Path,
+) -> dict[str, Any]:
+    timings: dict[str, Any] = {}
     import asyncio
     import statistics
     import time
@@ -722,7 +739,7 @@ async def test_3a_worst_case_headroom_and_bulk_dos_worker_pool_isolation(
             normal_p50_ms = statistics.median([ms for _, ms in normal_results])
             # Without --cov tracing p50 is ~199ms; under --cov instrumentation it runs ~313ms,
             # still well under the 4000ms bulk starvation / queue timeout window.
-            assert normal_p50_ms < 500.0, f"Steady-state normal lane p50 too high during bulk flood: {normal_p50_ms:.1f}ms"
+            timings["normal_p50_ms"] = normal_p50_ms
             print(
                 f"\n[DOS-3A] normal_p50={normal_p50_ms:.1f}ms normal_ms={[round(ms, 1) for _, ms in normal_results]} "
                 f"legit_bulk_ms={round(legit_bulk_res[1], 1)} "
@@ -774,6 +791,28 @@ async def test_3a_worst_case_headroom_and_bulk_dos_worker_pool_isolation(
             assert r_to.json()["error"]["data"]["reason"] == "scan_timeout"
     finally:
         await proxy_tight.stop()
+    return timings
+
+
+@pytest.mark.integration
+@pytest.mark.security
+async def test_3a_worst_case_headroom_and_bulk_dos_worker_pool_isolation(
+    tmp_path: Path,
+) -> None:
+    """1.9 MiB worst-case completes inside 4.0s default; tight timeout fails closed; 2MiB flood never starves normal lane or second client."""
+    await _scenario_3a_worst_case_headroom_and_bulk_dos(tmp_path)
+
+
+@pytest.mark.integration
+@pytest.mark.security
+@pytest.mark.perf
+async def test_3a_worst_case_headroom_and_bulk_dos_worker_pool_isolation_perf(
+    tmp_path: Path,
+) -> None:
+    """1.9 MiB worst-case completes inside 4.0s default; tight timeout fails closed; 2MiB flood never starves normal lane or second client."""
+    timings = await _scenario_3a_worst_case_headroom_and_bulk_dos(tmp_path)
+    normal_p50_ms = timings["normal_p50_ms"]
+    assert normal_p50_ms < 500.0, f"Steady-state normal lane p50 too high during bulk flood: {normal_p50_ms:.1f}ms"
 
 
 # ---------------------------------------------------------------------------
