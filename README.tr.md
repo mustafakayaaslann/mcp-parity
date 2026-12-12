@@ -16,11 +16,9 @@ ve olanların kurcalanmaya dayanıklı kaydını tutan yerel bir güvenlik proxy
   <img alt="Python 3.12 | 3.13" src="https://img.shields.io/badge/python-3.12%20%7C%203.13-0E1116?style=flat-square">
   <img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-2E2BD6?style=flat-square">
   <a href="https://scorecard.dev/viewer/?uri=github.com/mustafakayaaslann/mcp-parity"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/mustafakayaaslann/mcp-parity/badge?style=flat-square"></a>
+  <a href="https://pypi.org/project/mcp-parity/"><img alt="PyPI" src="https://img.shields.io/pypi/v/mcp-parity?style=flat-square&color=2E2BD6"></a>
 </p>
 
-<!-- PyPI badge hidden until the package is on PyPI. Restore it on the first PyPI release:
-  <a href="https://pypi.org/project/mcp-parity/"><img alt="PyPI" src="https://img.shields.io/pypi/v/mcp-parity?style=flat-square&color=2E2BD6"></a>
--->
 
 > [!NOTE]
 > Bu, İngilizce [README.md](README.md) dosyasının kısa Türkçe çevirisidir. Esas kaynak İngilizce README'dir; ikisi farklıysa İngilizce olan geçerlidir.
