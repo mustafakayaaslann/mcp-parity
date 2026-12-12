@@ -16,6 +16,7 @@ and keeps a tamper-evident record of what happened.</p>
   <img alt="Python 3.12 | 3.13" src="https://img.shields.io/badge/python-3.12%20%7C%203.13-0E1116?style=flat-square">
   <img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-2E2BD6?style=flat-square">
   <a href="https://scorecard.dev/viewer/?uri=github.com/mustafakayaaslann/mcp-parity"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/mustafakayaaslann/mcp-parity/badge?style=flat-square"></a>
+  <a href="https://www.bestpractices.dev/projects/18064"><img alt="OpenSSF Best Practices" src="https://www.bestpractices.dev/projects/18064/badge"></a>
   <a href="https://pypi.org/project/mcp-parity/"><img alt="PyPI" src="https://img.shields.io/pypi/v/mcp-parity?style=flat-square&color=2E2BD6"></a>
 </p>
 
@@ -235,7 +236,8 @@ I designed and directed this project with AI coding agents (Gemini and Claude mo
 - **Bugs and feature requests:** open an issue at https://github.com/mustafakayaaslann/mcp-parity/issues (templates for bug reports and for false positives or bypasses).
 - **Security vulnerabilities:** do not open a public issue; follow [SECURITY.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/SECURITY.md).
 - **Contributing code or docs:** see [CONTRIBUTING.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/CONTRIBUTING.md) for the process, the test-first rule and how to run the tests.
+- **Project governance and direction:** [GOVERNANCE.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/GOVERNANCE.md), [Code of Conduct](https://github.com/mustafakayaaslann/mcp-parity/blob/main/CODE_OF_CONDUCT.md), [roadmap](https://github.com/mustafakayaaslann/mcp-parity/blob/main/docs/ROADMAP.md), [architecture](https://github.com/mustafakayaaslann/mcp-parity/blob/main/docs/ARCHITECTURE.md) and [security assurance case](https://github.com/mustafakayaaslann/mcp-parity/blob/main/docs/ASSURANCE_CASE.md).
 
 ## License
 
-AGPL-3.0-only. See [LICENSE](https://github.com/mustafakayaaslann/mcp-parity/blob/main/LICENSE) and [NOTICE](https://github.com/mustafakayaaslann/mcp-parity/blob/main/NOTICE). For a commercial license outside the AGPL terms, contact mcpparity@gmail.com. Contributions need a CLA, see [CONTRIBUTING.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/CONTRIBUTING.md).
+AGPL-3.0-only. See [LICENSE](https://github.com/mustafakayaaslann/mcp-parity/blob/main/LICENSE) and [NOTICE](https://github.com/mustafakayaaslann/mcp-parity/blob/main/NOTICE). A commercial license outside the AGPL terms can cover only code written by the maintainer; contributions accepted under the DCO stay AGPL-3.0-only. For a commercial license, contact mcpparity@gmail.com. Every commit in a contribution needs a DCO sign-off (`git commit -s`), see [CONTRIBUTING.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/CONTRIBUTING.md).

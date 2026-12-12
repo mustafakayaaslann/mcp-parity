@@ -5,9 +5,9 @@ Describe the change and link the related issue (for example, `Fixes #123`).
 > [!CAUTION]
 > Do not open public pull requests for unpatched security vulnerabilities. Follow `SECURITY.md` to report them privately.
 
-## Contributor License Agreement (CLA)
+## Developer Certificate of Origin (DCO)
 
-`mcp-parity` is licensed under `AGPL-3.0-only` with a parallel commercial license option. Every contributor must sign the CLA via GitHub CLA Assistant before a pull request can merge (see `CONTRIBUTING.md`).
+- [ ] Every commit in this pull request is signed off (`git commit -s`), certifying the [Developer Certificate of Origin 1.1](https://developercertificate.org/) (see `CONTRIBUTING.md` §1)
 
 ## Verification checklist
 

@@ -19,7 +19,7 @@ This guide documents the one-time PyPI/TestPyPI Trusted Publisher setup and the 
    - Publishes to TestPyPI (`https://test.pypi.org/legacy/`) via OIDC Trusted Publishing with PEP 740 digital attestations.
 
 > [!NOTE]
-> **Package name status:** As of initial packaging setup, `mcp-parity` is unregistered (`HTTP 404` on `/pypi/mcp-parity/json` and `/simple/mcp-parity/`) on both PyPI and TestPyPI, so the maintainer must register **Pending Trusted Publishers** before the first upload.
+> **Package name status:** `mcp-parity` has been published on PyPI since `0.2.0` (2026-12-12) through Trusted Publishing. The one-time setup below is already done for this repository; it is kept for reference, for example when re-creating a publisher or setting up a fork.
 
 ---
 
@@ -82,7 +82,6 @@ Open `https://github.com/mustafakayaaslann/mcp-parity/settings/environments` and
 
 - Update `[project].version` in `pyproject.toml` and `__version__` in `src/mcp_parity/__init__.py` to the exact same PEP 440 version `X.Y.Z` (the release workflow fails closed if they differ).
 - Update `CHANGELOG.md` (and any version/status callouts in `README.md`, `README.tr.md`, `SECURITY.md`, and `CONTRIBUTING.md`).
-- On the first PyPI release, restore the commented-out PyPI badge in `README.md` and `README.tr.md` after the upload succeeds.
 - Open a PR, wait for CI to pass, and merge into `main`.
 
 ### 3. Local Build and Fresh-Venv Smoke Check
