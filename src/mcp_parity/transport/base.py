@@ -73,7 +73,12 @@ from mcp_parity.errors import (
 )
 from mcp_parity.protocol.headers import LEGACY_HANDSHAKE_VERSIONS, LEGACY_PROTOCOL_VERSION
 from mcp_parity.protocol.jsonrpc import JsonRpcId, parse_json_strict
-from mcp_parity.schema_lock.manager import DriftItem, SchemaLockManager, VerificationReport
+from mcp_parity.schema_lock.manager import (
+    DriftItem,
+    SchemaLockManager,
+    VerificationReport,
+    format_pin_command_hint,
+)
 # --- [H] başlangıç ---
 from mcp_parity.schema_lock.lockfile import ProtocolEraPin, compute_server_aggregate_sha256
 # --- [H] bitiş ---
@@ -2752,6 +2757,85 @@ async def verify_tool_call_allowed_async(
     )
 
 
+STRICT_PIN_GATED_METHODS: frozenset[str] = frozenset(
+    {
+        "resources/read",
+        "resources/list",
+        "resources/templates/list",
+        "prompts/get",
+    }
+)
+
+
+async def check_strict_server_pin_gate(
+    *,
+    schema_lock: SchemaLockManager,
+    config: ShieldConfig,
+    server_id: str,
+    method: str,
+    protocol_version: str | None = None,
+) -> ShieldError | None:
+    """Fail closed in strict mode on resources/prompts when the server is unpinned or pin-rejected."""
+    if method not in STRICT_PIN_GATED_METHODS or config.schema_lock.pin_mode != PinMode.STRICT:
+        return None
+
+    rejected_fn = getattr(schema_lock, "is_strict_pin_rejected", None)
+    rejected = bool(rejected_fn(server_id)) if callable(rejected_fn) else False
+
+    pinned = False
+    if not rejected:
+        for catalog_method in ("tools/list", "resources/list", "prompts/list"):
+            try:
+                if await is_entry_pinned_async(
+                    schema_lock,
+                    server_id,
+                    catalog_method,
+                    protocol_version=protocol_version,
+                ):
+                    pinned = True
+                    break
+            except ShieldError as exc:
+                return exc
+            except Exception:
+                pinned = False
+                break
+
+    if pinned:
+        return None
+
+    pin_cmd = ""
+    with contextlib.suppress(Exception):
+        lockfile_path = (
+            getattr(getattr(schema_lock, "_store", None), "path", None)
+            or config.schema_lock.lockfile_path
+        )
+        pin_cmd = format_pin_command_hint(
+            server_id,
+            getattr(schema_lock, "_endpoint_or_cmd_hint", None),
+            lockfile_path,
+            stdio=getattr(schema_lock, "_stdio_hint", None),
+        )
+
+    if rejected:
+        msg = f"Server '{server_id}' is not pinned in strict mode (pin rejected); {method} is blocked."
+    else:
+        msg = f"Server '{server_id}' is not pinned in strict mode; {method} is blocked."
+    if pin_cmd:
+        msg = f"{msg} Run: {pin_cmd}"
+
+    err_data: dict[str, Any] = {
+        "action": ShieldErrorAction.BLOCK_CALL.value,
+        "reason": "server_unpinned",
+        "server_id": server_id,
+        "method": method,
+        "pin_state": "rejected" if rejected else "missing",
+    }
+    if pin_cmd:
+        err_data["pin_command"] = pin_cmd
+
+    return PolicyViolationError(msg, data=err_data)
+
+
 # ---------------------------------------------------------------------------
 # Strict Catalog Shape & Content Validation (R-A1)
 # ---------------------------------------------------------------------------
@@ -3303,6 +3387,10 @@ async def _verify_or_pin_catalog_lock(
                 error_code=int(strict_err.code),
                 details=strict_err.data,
             )
+            if method == "tools/list":
+                mark_fn = getattr(schema_lock, "mark_strict_pin_rejected", None)
+                if callable(mark_fn):
+                    mark_fn(server_id)
             return strict_err
 
         if config.schema_lock.pin_mode == PinMode.AUDIT:
@@ -3367,6 +3455,10 @@ async def _verify_or_pin_catalog_lock(
             },
         )
 
+    if method == "tools/list":
+        clear_fn = getattr(schema_lock, "clear_strict_pin_rejected", None)
+        if callable(clear_fn):
+            clear_fn(server_id)
     return None
 
 
@@ -5537,9 +5629,11 @@ __all__ = [
     "InterceptContext",
     "KillSwitchProtocol",
     "ProxyInterceptorProtocol",
+    "STRICT_PIN_GATED_METHODS",
     "TransportDirection",
     "build_minimal_server_policy_error",
     "build_verdict_shield_error",
+    "check_strict_server_pin_gate",
     "contains_any_canary_in_text_or_json",
     "contains_canary_token",
     "dumps_utf8_safe",

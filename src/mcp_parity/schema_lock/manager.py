@@ -697,6 +697,7 @@ class SchemaLockManager:
         self._empty_tools_pinned: set[str] = set()
         self._empty_resources_pinned: set[str] = set()
         self._empty_prompts_pinned: set[str] = set()
+        self._strict_pin_rejected: set[str] = set()
 
         if getattr(self._store, "path", None) is not None and self._store.path.exists():
             with contextlib.suppress(SchemaDriftError, OSError):
@@ -2831,6 +2832,21 @@ class SchemaLockManager:
             needs_reverify = count_due or ttl_due
             self._call_counts[server_id] = completed + 1
         return (True, needs_reverify)
+
+    def mark_strict_pin_rejected(self, server_id: str) -> None:
+        """Record that strict-mode pinning/verification was rejected for server_id."""
+        with self._state_lock:
+            self._strict_pin_rejected.add(server_id)
+
+    def clear_strict_pin_rejected(self, server_id: str) -> None:
+        """Clear strict-mode rejected-pin state once server_id is verified."""
+        with self._state_lock:
+            self._strict_pin_rejected.discard(server_id)
+
+    def is_strict_pin_rejected(self, server_id: str) -> bool:
+        """Return whether strict-mode pinning/verification was rejected for server_id."""
+        with self._state_lock:
+            return server_id in self._strict_pin_rejected
 
 
 __all__ = [
