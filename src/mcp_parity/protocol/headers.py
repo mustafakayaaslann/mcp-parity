@@ -1296,7 +1296,8 @@ class HeaderBodyValidator:
                 )
             return spoken_version
 
-        assert isinstance(envelope, JsonRpcRequest)
+        if not isinstance(envelope, JsonRpcRequest):
+            raise RuntimeError("internal invariant violated: isinstance(envelope, JsonRpcRequest)")
         if spoken_version >= MODERN_PROTOCOL_VERSION:
             HeaderBodyValidator._validate_sep2243_body_alignment(
                 headers, envelope, require_headers=True
@@ -1416,7 +1417,8 @@ class HeaderBodyValidator:
             return
 
         # JsonRpcRequest
-        assert isinstance(envelope, JsonRpcRequest)
+        if not isinstance(envelope, JsonRpcRequest):
+            raise RuntimeError("internal invariant violated: isinstance(envelope, JsonRpcRequest)")
         HeaderBodyValidator._validate_sep2243_body_alignment(
             headers, envelope, require_headers=True
         )

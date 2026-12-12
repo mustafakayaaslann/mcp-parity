@@ -942,7 +942,8 @@ class StreamableHttpProxy:
         """Start (if needed) and serve HTTP requests indefinitely until cancelled."""
         if self._server is None:
             await self.start()
-        assert self._server is not None
+        if self._server is None:
+            raise RuntimeError("internal invariant violated: self._server is not None")
         async with self._server:
             await self._server.serve_forever()
 
@@ -4637,7 +4638,8 @@ class StreamableHttpProxy:
                 return _method_not_allowed_response(
                     allow_hdr, ShieldErrorReason.METHOD_NOT_ALLOWED.value, extract_id_best_effort(body_bytes)
                 )
-            assert bound_sess_rec is not None
+            if bound_sess_rec is None:
+                raise RuntimeError("internal invariant violated: bound_sess_rec is not None")
             set_audit_protocol_version(bound_sess_proto)
             try:
                 await self._await_with_abort(self._ensure_upstream_pinned())
@@ -5084,7 +5086,8 @@ class StreamableHttpProxy:
             and spoken_version >= MODERN_PROTOCOL_VERSION
         )
 
-        assert not isinstance(envelope, list)
+        if isinstance(envelope, list):
+            raise RuntimeError("internal invariant violated: not isinstance(envelope, list)")
         if isinstance(envelope, JsonRpcResponse) and spoken_version >= MODERN_PROTOCOL_VERSION:
             resp_err = ShieldError(
                 "JSON-RPC responses must not be POSTed by client in MCP 2026-07-28",
@@ -5975,7 +5978,8 @@ class StreamableHttpProxy:
                 req_id=req_id,
             )
             if init_err_resp is not None or sess_rec is None:
-                assert init_err_resp is not None
+                if init_err_resp is None:
+                    raise RuntimeError("internal invariant violated: init_err_resp is not None")
                 return init_err_resp
             if self._tripped:
                 return _json_error_response(self._halted_error(), req_id)
@@ -6213,7 +6217,8 @@ class StreamableHttpProxy:
                 req_id=req_id,
             )
             if init_err_resp is not None or sess_rec is None:
-                assert init_err_resp is not None
+                if init_err_resp is None:
+                    raise RuntimeError("internal invariant violated: init_err_resp is not None")
                 return init_err_resp
             relay_resp_hdrs = [
                 ("Mcp-Session-Id", sess_rec.proxy_sid),

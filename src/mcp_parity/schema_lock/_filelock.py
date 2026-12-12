@@ -268,7 +268,8 @@ def atomic_write_bytes(path: Path, payload: bytes, *, sync: bool = True) -> None
             except FileExistsError:
                 if attempt == 7:
                     raise
-        assert tmp_path is not None
+        if tmp_path is None:
+            raise RuntimeError("internal invariant violated: tmp_path is not None")
         with os.fdopen(tmp_fd, "wb") as tmp_fh:
             tmp_fh.write(payload)
             tmp_fh.flush()

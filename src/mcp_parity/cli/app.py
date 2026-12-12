@@ -1261,7 +1261,8 @@ async def _fetch_schemas_stdio(
             env=env,
             limit=cfg.max_line_bytes,
         )
-        assert proc.stdin is not None and proc.stdout is not None
+        if proc.stdin is None or proc.stdout is None:
+            raise RuntimeError("internal invariant violated: proc.stdin is not None and proc.stdout is not None")
 
         async def _send_and_read(
             payload: dict[str, Any], expect_id: int | None
@@ -4140,7 +4141,8 @@ def cmd_verify(
         )
         return
 
-    assert target is not None
+    if target is None:
+        raise RuntimeError("internal invariant violated: target is not None")
     if server_id not in doc.servers:
         telemetry.console.print(
             f"[red]Server '{server_id}' is not pinned in {cfg.schema_lock.lockfile_path}[/red]"

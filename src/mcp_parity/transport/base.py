@@ -892,7 +892,8 @@ class _ScanWorkerPool:
     async def _exchange_raw(
         self, proc: asyncio.subprocess.Process, frame_bytes: bytes
     ) -> dict[str, Any]:
-        assert proc.stdin is not None and proc.stdout is not None
+        if proc.stdin is None or proc.stdout is None:
+            raise RuntimeError("internal invariant violated: proc.stdin is not None and proc.stdout is not None")
         proc.stdin.write(frame_bytes)
         await proc.stdin.drain()
         hdr_bytes = await proc.stdout.readexactly(4)
@@ -5264,7 +5265,8 @@ async def inspect_inbound_rpc_payload(
                     out_batch.append(elem_res.error.to_jsonrpc_error_dict(reply_id))
                     batch_modified = True
             else:
-                assert isinstance(elem_res.payload, dict)
+                if not isinstance(elem_res.payload, dict):
+                    raise RuntimeError("internal invariant violated: isinstance(elem_res.payload, dict)")
                 out_batch.append(elem_res.payload)
                 if elem_res.modified:
                     batch_modified = True
