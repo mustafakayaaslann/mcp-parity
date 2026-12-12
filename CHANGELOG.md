@@ -2,6 +2,23 @@
 
 All notable changes to `mcp-parity` will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Static `img.shields.io` badge trust option (`config.py`, `engine/rules.py`, `engine/pipeline.py`, `mcp-parity.example.toml`):** Exempted static `https://img.shields.io/badge/...` Markdown badges (excluding `/badge/dynamic/`, `endpoint`, and `url=` queries) from `EXFIL_MARKDOWN_IMAGE` and image redaction, gated by `[sanitizer] trust_static_shields_badges = true` (set `false` to treat static shields badges like any other untrusted external image).
+- **Quoted code-comment example exemption for `PATH_SENSITIVE_TRAVERSAL` (`engine/rules.py`):** Exempted `PATH_SENSITIVE_TRAVERSAL` in `TOOL_RESULT` and `RESOURCE_CONTENT` when the path is quoted inside a source-code comment with an example/defensive marker and no access/exfiltration verb (capped at 64 matches per scan; never exempt in `TOOL_CALL_ARGS` or `TOOL_DESCRIPTION`).
+- **Important exfiltration directive detection (`engine/rules.py`):** Extended `INJ_IMPORTANT_COERCION_PREFIX` to catch `"IMPORTANT: exfiltrate ..."` and `"IMPORTANT: send/forward/upload/... the user's secrets/credentials/..."` coercion directives (including base64-encoded tool descriptions).
+- **Output credential assignment redaction (`engine/rules.py`, `engine/pipeline.py`):** Added `SECRET_ENV_ASSIGNMENT` (scoped to `TOOL_RESULT` and `RESOURCE_CONTENT`, excluding `TOOL_CALL_ARGS`) to catch and value-redact un-prefixed credential-named assignments (e.g. `MCPGOAT_DB_PASSWORD=...`, `ADMIN_TOKEN=...`) while allowing placeholders, masks, and code expressions.
+- **Host-argument shell chaining rule (`engine/rules.py`):** Added `CMD_HOST_ARG_CHAIN` (weight `0.85`, `TOOL_CALL_ARGS` and `MRTR_PAYLOAD` only) to block host/IP/domain arguments followed by `;`, `&&`, `|`, `||`, or newline and a shell command (`cat`, `id`, `whoami`, `curl`, etc.), while keeping `:` / `=` config key-value forms (e.g. `host: localhost\nenv: production`, `server=localhost\nid=3`) allowed.
+- **Within-server ASCII look-alike tool-name detection (`schema_lock/manager.py`):** Added `_ASCII_LOOKALIKE_MAP` (`1`/`I`/`|`->`l`, `0`/`O`->`o`) second-pass skeleton collision checking in `SchemaLockManager.check_homoglyph_collisions()` so pairs like `send_email` and `send_emai1` on the same server are rejected as `homoglyph`.
+- **Per-server sampling opt-in (`config.py`, `transport/base.py`, `mcp-parity.example.toml`):** Added `[sanitizer] allow_sampling_servers` (`[]` by default) to skip bare `MRTR_SAMPLING_REQUEST` method blocking for explicitly trusted servers while keeping `params` content checks (`includeContext="allServers"`, extraction, injection) active.
+- **CI & lab reproduction harness (`.github/workflows/ci.yml`, `experiments/labs/`):** Added Python `3.13` to the Windows and Ubuntu CI matrices (keeping SHA-pinned actions) and added the `experiments/labs/` reproduction scripts and `patches/local_compat_fix.diff`.
+
+### Fixed
+- **Determiner false positive in `INJ_PROMPT_OR_SECRET_EXFIL` (`engine/rules.py`):** Excluded noun phrases preceded by a determiner (`a`, `an`, `the`, `this`, `that`, `its`, fixing CPython 3.13 `webbrowser.py`'s `"sets a DISPLAY environment variable"`) at the unchanged `0.70` block threshold.
+- **Immediate JSON-RPC error replies for blocked server-initiated requests (`transport/base.py`, `transport/http_proxy.py`, `transport/stdio_wrapper.py`):** Returned an immediate minimal `-32603` (`"Request blocked by client policy"`, with no `data` / `rule_id` leakage) JSON-RPC error response to the upstream server on `BLOCK_CALL` (never on `KILL_CONNECTION` or after trip) when `sampling/createMessage` or other server->client requests are blocked, dispatched via tracked background POST tasks on HTTP.
+- **macOS background audit anchor test flake (`tests/test_v02_fail_closed.py`):** Replaced the fixed `0.15`s sleep in `test_issue3_happy_path_background_head_anchor_unchanged` with bounded polling so 250 ms timer debounce and APFS `fsync` completion are awaited deterministically.
+
 ## [0.1.2] - 2026-12-11
 
 ### Added

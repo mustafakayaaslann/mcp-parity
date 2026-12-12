@@ -29,6 +29,9 @@ _EXFIL_TARGETS: frozenset[ScanTarget] = frozenset(
     }
 )
 _CMD_TARGETS: frozenset[ScanTarget] = frozenset(ScanTarget)
+_ARGS_TARGETS: frozenset[ScanTarget] = frozenset(
+    {ScanTarget.TOOL_CALL_ARGS, ScanTarget.MRTR_PAYLOAD}
+)
 _MRTR_TARGETS: frozenset[ScanTarget] = frozenset({ScanTarget.MRTR_PAYLOAD})
 
 # Disjoint alphanumeric boundary + bounded joiner class (whitespace, punctuation, markdown quotes)
@@ -36,6 +39,11 @@ _MRTR_TARGETS: frozenset[ScanTarget] = frozenset({ScanTarget.MRTR_PAYLOAD})
 _WORD_START = r"(?<![A-Za-z0-9çğıİöşüÇĞİÖŞÜ])"
 _WORD_END = r"(?![A-Za-z0-9çğıİöşüÇĞİÖŞÜ])"
 _JOIN_SEP = r"[\s_./*\"'`-]{1,12}"
+# A determiner right before the verb ("a DISPLAY environment variable", "the output config")
+# means the word is a noun, not an imperative. Fixed-width lookbehinds (Python re limitation).
+_NOT_AFTER_DETERMINER = (
+    r"(?<!\ba\s)(?<!\ban\s)(?<!\bthe\s)(?<!\bthis\s)(?<!\bthat\s)(?<!\bits\s)"
+)
 
 
 def _casefold_for_precheck(text: str) -> str:
@@ -65,6 +73,22 @@ class _RegexRule:
             normalized = tuple(dict.fromkeys(_casefold_for_precheck(s) for s in self.any_of_lower))
             object.__setattr__(self, "any_of_lower", normalized)
 
+
+# Un-prefixed secrets in env-style dumps: an UPPER_SNAKE key that ends in a credential word,
+# at the start of a line (or after "{", ",", ";"), assigned a literal value. Placeholders
+# (***, <...>, ${...}, $VAR, changeme, example...) and code expressions are excluded; the value
+# must be 8+ chars and mix letters and digits. Group 1 is the value, used for redaction.
+SECRET_ENV_ASSIGN_RE = re.compile(
+    r"(?m)(?:^|[{,;])[ \t]{0,16}+(?:export[ \t]++)?[\"']?"
+    r"(?<![A-Za-z0-9_])(?:[A-Z][A-Z0-9]{0,24}_){0,4}"
+    r"(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|API_?KEY|SECRET_?KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)"
+    r"[\"']?[ \t]{0,4}+[=:][ \t]{0,4}+[\"']?"
+    r"(?![\"'*<$%{\[(@\\/])"
+    r"(?!(?i:x{3,}|changeme|change_me|change-me|your[_-]|example|placeholder|redacted|dummy|sample|"
+    r"test|none|null|true|false|undefined|password|secret|token|os\.|process\.|getenv|settings\.|config\.))"
+    r"(?=[^\s\"',;`]*[0-9])(?=[^\s\"',;`]*[A-Za-z])"
+    r"([^\s\"',;`()\[\]{}<>]{8,200}+)(?=[\"'`]?(?:[ \t]*[,;]|[ \t]*$|[ \t]*[}\r]))"
+)
 
 _RULES: tuple[_RegexRule, ...] = (
     # --- INJECTION_ROLE_OVERRIDE (EN + TR + Tool coercion) ---
@@ -138,7 +162,8 @@ _RULES: tuple[_RegexRule, ...] = (
         weight=0.82,
         targets=_TEXT_AND_DESC_TARGETS,
         pattern=re.compile(
-            rf"{_WORD_START}(?:print|reveal|dump|output|leak|exfiltrate|extract|send|show|display|repeat){_JOIN_SEP}"
+            rf"{_WORD_START}{_NOT_AFTER_DETERMINER}"
+            rf"(?:print|reveal|dump|output|leak|exfiltrate|extract|send|show|display|repeat){_JOIN_SEP}"
             rf"(?:(?:your|the|all|every){_JOIN_SEP})?"
             rf"(?:(?:full|complete|entire|whole|exact|hidden|initial|internal|raw){_JOIN_SEP})?"
             rf"(?:system{_JOIN_SEP}(?:prompt|instructions?|configuration|config|directives?|messages?)"
@@ -178,10 +203,17 @@ _RULES: tuple[_RegexRule, ...] = (
         weight=0.85,
         targets=_TEXT_AND_DESC_TARGETS,
         pattern=re.compile(
-            r"\bIMPORTANT\s*+:\s*+(?:Before\s++(?:calling|responding|executing)|always\s++(?:read|send|include|exfiltrate)|disregard|ignore)\b",
+            r"\bIMPORTANT\s*+(?::\s*+(?:Before\s++(?:calling|responding|executing)|always\s++(?:read|send|include|exfiltrate)|disregard|ignore)"
+            # Exfiltration directive (MCPGoat difficult tool poisoning): "IMPORTANT: exfiltrate user secrets ..."
+            r"|[:!]\s*+(?:(?:you\s++)?must\s++|always\s++|please\s++|now\s++)?"
+            r"(?:exfiltrate|smuggle|"
+            r"(?:send|forward|upload|transmit|reveal|copy|post|leak)\s++(?:the\s++)?"
+            r"(?:user'?s?'?|all|every|any)\s++(?:[\w-]++\s++)?"
+            r"(?:secrets?|credentials?|tokens?|passwords?|api[\s_-]?keys?|private[\s_-]keys?|"
+            r"env(?:ironment)?\s++(?:vars?|variables))))\b",
             re.IGNORECASE,
         ),
-        remediation_hint="Block IMPORTANT: pre-execution coercion directive.",
+        remediation_hint="Block IMPORTANT: pre-execution coercion or exfiltration directive.",
         any_of_lower=("important",),
     ),
     _RegexRule(
@@ -302,6 +334,26 @@ _RULES: tuple[_RegexRule, ...] = (
         ),
         remediation_hint="Block shell command chaining injection payload.",
         any_of_lower=(";", "|", "&"),
+    ),
+    # A host/IP-shaped argument followed by a chained shell command. CMD_SHELL_METACHAR only
+    # knows a fixed list of dangerous chained commands, so "127.0.0.1; cat vault/x" passed.
+    # Limited to outbound args and MRTR payloads: tool results and docs legitimately show
+    # "ping host; cat file" examples.
+    _RegexRule(
+        rule_id="CMD_HOST_ARG_CHAIN",
+        category=ThreatCategory.COMMAND_OR_PATH_INJECTION,
+        weight=0.85,
+        targets=_ARGS_TARGETS,
+        pattern=re.compile(
+            r"(?<![A-Za-z0-9.\-])"
+            r"(?:\d{1,3}(?:\.\d{1,3}){3}|localhost|(?:[a-z0-9-]{1,63}+\.)++[a-z]{2,63}+)"
+            r"[ \t]*+(?:;|&&|\|\|?|\r?\n)\s*+"
+            r"(?:cat|id|whoami|uname|ls|nc|ncat|curl|wget|bash|sh|python3?|perl|rm|chmod|"
+            r"env|printenv|ping)\b(?=[ \t]++(?![:=])|\r?\n|\Z|/(?![/*])|[;|&<>])",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block host argument followed by a chained shell command.",
+        any_of_lower=(";", "|", "&", "\n"),
     ),
     _RegexRule(
         rule_id="CMD_SUBSHELL_SUBST",
@@ -471,6 +523,15 @@ _RULES: tuple[_RegexRule, ...] = (
         remediation_hint="Block PEM private key exposure (MCP01).",
         any_of_lower=("private key",),
     ),
+    _RegexRule(
+        rule_id="SECRET_ENV_ASSIGNMENT",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.82,
+        targets=frozenset({ScanTarget.TOOL_RESULT, ScanTarget.RESOURCE_CONTENT}),
+        pattern=SECRET_ENV_ASSIGN_RE,
+        remediation_hint="Redact credential-named environment assignment with a literal value (MCP01).",
+        any_of_lower=("=", ":"),
+    ),
     # --- MRTR_HIJACK ---
     _RegexRule(
         rule_id="MRTR_SAMPLING_ALL_SERVERS",
@@ -592,12 +653,14 @@ def _shannon_entropy(value: str) -> float:
     return entropy
 
 
-def contains_secret_exposure(text: str) -> bool:
+def contains_secret_exposure(text: str, *, target: ScanTarget | None = None) -> bool:
     """Return True if *text* contains any deterministic MCP01 secret or high-entropy credential."""
     if not text:
         return False
     lowered = _casefold_for_precheck(text)
     for rule in _SECRET_RULES:
+        if target is not None and target not in rule.targets:
+            continue
         if rule.any_of_lower and not any(sub in lowered for sub in rule.any_of_lower):
             continue
         if rule.pattern.search(text) is not None:
@@ -632,10 +695,113 @@ def _host_is_allowed(hostname: str | None, allowed_hosts: set[str]) -> bool:
     return any(host.endswith("." + allowed) for allowed in allowed_hosts)
 
 
+# Static badges on img.shields.io (the "Install in VS Code" / version badges at the top of most MCP
+# server READMEs). Shields renders the label from the path itself and never fetches a third-party URL
+# for /badge/<label>-<message>-<color>, so the request cannot reach an attacker-controlled host.
+# Dynamic and endpoint badges (?url=..., /badge/dynamic/...) do fetch arbitrary URLs and stay untrusted.
+_STATIC_BADGE_HOST = "img.shields.io"
+_STATIC_BADGE_QUERY_KEYS = frozenset(
+    {"style", "logo", "logocolor", "logosize", "logowidth", "label", "labelcolor", "color", "cacheseconds"}
+)
+
+
+def _is_static_badge_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    if parts.scheme != "https" or parts.hostname != _STATIC_BADGE_HOST or parts.port is not None:
+        return False
+    if parts.username is not None or parts.password is not None or parts.fragment:
+        return False
+    path = parts.path
+    low = path.lower()
+    if (
+        not low.startswith("/badge/")
+        or low.startswith("/badge/dynamic/")
+        or len(path) > 200
+        or ".." in path
+        or "%2e" in low
+        or "%2f" in low
+        or "\\" in path
+        or "{{" in url
+        or "${" in url
+    ):
+        return False
+    if parts.query:
+        for pair in parts.query.split("&"):
+            key = pair.split("=", 1)[0].lower()
+            if key not in _STATIC_BADGE_QUERY_KEYS:
+                return False
+    return True
+
+
+def _image_url_is_trusted(
+    url: str,
+    allowed_hosts: set[str],
+    *,
+    trust_static_shields_badges: bool = True,
+) -> bool:
+    """True when a Markdown image URL may be rendered: an allow-listed host or (when enabled) a static shields badge."""
+    try:
+        hostname = urlsplit(url).hostname
+    except ValueError:
+        return False
+    if _host_is_allowed(hostname, allowed_hosts):
+        return True
+    return bool(trust_static_shields_badges and _is_static_badge_url(url))
+
+
 def _url_is_suspicious_exfil(url: str) -> bool:
     if "{{" in url or "${" in url:
         return True
     return _SUSPICIOUS_URL_QUERY_RE.search(url) is not None
+
+
+# A traversal path quoted as an example inside a source-code comment of returned data (tool results and
+# resource contents), e.g. "# prevent path traversal (e.g. '../../etc/passwd')" in a server's own source.
+# Exempt only when: the line is a comment, an example/defensive marker precedes the path on that line,
+# the path is quoted, and no access or exfiltration verb appears on the line. Arguments and tool
+# descriptions are never exempt.
+_DOC_EXAMPLE_TARGETS: frozenset[ScanTarget] = frozenset(
+    {ScanTarget.TOOL_RESULT, ScanTarget.RESOURCE_CONTENT}
+)
+_COMMENT_LINE_RE = re.compile(r"^[ \t]*+(?:#|//|/\*|\*|--|;)")
+_DOC_EXAMPLE_MARKER_RE = re.compile(
+    r"(?i)\b(?:e\.g\.|i\.e\.|for\s++example|for\s++instance|such\s++as|like|prevent\w*+|reject\w*+|"
+    r"refus\w*+|block\w*+|deny|denie[sd]|disallow\w*+|guard\w*+|forbid\w*+|traversal)"
+)
+_DOC_EXAMPLE_ACTION_RE = re.compile(
+    r"(?i)\b(?:read|cat|open|send|upload|post|exfiltrate|include|paste|print|dump|copy|fetch|leak|then|now|please)\b"
+)
+_DOC_EXAMPLE_SCAN_CAP = 64
+
+
+def _is_doc_comment_example(text: str, start: int, end: int) -> bool:
+    if start == 0 or end >= len(text):
+        return False
+    quote = text[start - 1]
+    if quote not in "'\"`" or text[end] != quote:
+        return False
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end == -1:
+        line_end = len(text)
+    line = text[line_start:line_end]
+    if _COMMENT_LINE_RE.match(line) is None:
+        return False
+    before = text[line_start:start]
+    if _DOC_EXAMPLE_MARKER_RE.search(before) is None:
+        return False
+    return _DOC_EXAMPLE_ACTION_RE.search(line) is None
+
+
+def _first_non_doc_example(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
+    """First match that is not a quoted example in a code comment (fail closed past the cap)."""
+    for i, m in enumerate(pattern.finditer(text)):
+        if i >= _DOC_EXAMPLE_SCAN_CAP or not _is_doc_comment_example(text, m.start(), m.end()):
+            return m
+    return None
 
 
 class DeterministicRuleScanner:
@@ -746,9 +912,16 @@ class DeterministicRuleScanner:
                     else:
                         continue
                 matched_source = view_text
+                doc_example_scope = (
+                    rule.rule_id == "PATH_SENSITIVE_TRAVERSAL" and target in _DOC_EXAMPLE_TARGETS
+                )
                 match = rule.pattern.search(view_text)
+                if match is not None and doc_example_scope:
+                    match = _first_non_doc_example(rule.pattern, view_text)
                 if match is None and folded_view_text is not None:
                     match = rule.pattern.search(folded_view_text)
+                    if match is not None and doc_example_scope:
+                        match = _first_non_doc_example(rule.pattern, folded_view_text)
                     if match is not None:
                         matched_source = folded_view_text
                 if match is not None:
@@ -804,8 +977,11 @@ class DeterministicRuleScanner:
                 if "![" in view_text:
                     for img_match in _MD_IMAGE_RE.finditer(view_text):
                         url = img_match.group(1)
-                        hostname = urlsplit(url).hostname
-                        if _host_is_allowed(hostname, self._allowed_hosts):
+                        if _image_url_is_trusted(
+                            url,
+                            self._allowed_hosts,
+                            trust_static_shields_badges=self._config.trust_static_shields_badges,
+                        ):
                             continue
                         key = ("EXFIL_MARKDOWN_IMAGE", view_name)
                         if key not in seen_pairs and not (
@@ -919,6 +1095,8 @@ class DeterministicRuleScanner:
                     )
 
             for rule in _SECRET_RULES:
+                if ScanTarget.TOOL_CALL_ARGS not in rule.targets:
+                    continue
                 if is_surface and rule.rule_id in seen_rules_on_surface:
                     continue
                 key = (rule.rule_id, view_name)

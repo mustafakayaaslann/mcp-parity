@@ -331,6 +331,24 @@ def _confusable_skeleton(name: str) -> str:
     return collapsed or mapped
 
 
+# ASCII look-alikes that _CONFUSABLE_MAP (non-ASCII only) does not cover. Applied before
+# casefold so that "I" (capital i) maps to "l" rather than "i". Used only for tool-name
+# collision checks, never for text normalisation, to avoid false positives in prose.
+_ASCII_LOOKALIKE_MAP: dict[str, str] = {"1": "l", "I": "l", "|": "l", "0": "o", "O": "o"}
+
+
+def _ascii_lookalike_skeleton(name: str) -> str:
+    stripped = _strip_invisible_chars(name)
+    nfkc = unicodedata.normalize("NFKC", stripped)
+    nfd = unicodedata.normalize("NFD", nfkc)
+    without_marks = "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
+    mapped = "".join(
+        _ASCII_LOOKALIKE_MAP.get(ch, _CONFUSABLE_MAP.get(ch, ch)) for ch in without_marks
+    ).casefold()
+    collapsed = _SKELETON_SEP_RE.sub("_", mapped).strip("_")
+    return collapsed or mapped
+
+
 def _utc_now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -1225,6 +1243,7 @@ class SchemaLockManager:
         """Detect invisible characters, confusable skeleton collisions, and exact duplicate tool names."""
         items: list[DriftItem] = []
         seen_skeletons: dict[str, str] = {}
+        seen_ascii_skeletons: dict[str, str] = {}
         flagged_pairs: set[tuple[str, str, str]] = set()
 
         for raw_name in tool_names:
@@ -1289,6 +1308,26 @@ class SchemaLockManager:
                             expected_sha256=sha256_jcs(existing),
                             actual_sha256=sha256_jcs(raw_name),
                             expected_preview=existing,
+                            actual_preview=raw_name,
+                        )
+                    )
+            # Second pass for ASCII look-alikes (send_email vs send_emai1 / send_emaiI).
+            ascii_skeleton = _ascii_lookalike_skeleton(raw_name)
+            ascii_existing = seen_ascii_skeletons.get(ascii_skeleton)
+            if ascii_existing is None:
+                seen_ascii_skeletons[ascii_skeleton] = raw_name
+            elif ascii_existing != raw_name and (existing is None or existing == raw_name):
+                pair = ("homoglyph", ascii_existing, raw_name)
+                if pair not in flagged_pairs:
+                    flagged_pairs.add(pair)
+                    items.append(
+                        DriftItem(
+                            kind="homoglyph",
+                            name=raw_name,
+                            field="name",
+                            expected_sha256=sha256_jcs(ascii_existing),
+                            actual_sha256=sha256_jcs(raw_name),
+                            expected_preview=ascii_existing,
                             actual_preview=raw_name,
                         )
                     )

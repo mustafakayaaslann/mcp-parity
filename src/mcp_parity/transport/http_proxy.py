@@ -14,7 +14,7 @@ import re
 import socket
 import sys
 import urllib.parse
-from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -68,6 +68,7 @@ from mcp_parity.transport.base import (
     _CURRENT_SCAN_CLIENT_KEY,
     TransportDirection,
     _is_entry_pinned,
+    build_minimal_server_policy_error,
     build_verdict_shield_error,
     contains_canary_token,
     derive_scan_client_key,
@@ -782,6 +783,7 @@ class StreamableHttpProxy:
         self._session_streams: dict[str, set[httpx.Response]] = {}
         self._active_writers: set[asyncio.StreamWriter] = set()
         self._active_tasks: set[asyncio.Task[Any]] = set()
+        self._bg_error_post_tasks: set[asyncio.Task[Any]] = set()
         self._scoped_cache_metadata: dict[tuple[str, str], dict[str, Any]] = {}
         self._catalog_cache_metadata: dict[tuple[str, str, str, str | None], dict[str, Any]] = {}
         self._session_versions: collections.OrderedDict[str, _ProxySessionRecord] = (
@@ -900,6 +902,7 @@ class StreamableHttpProxy:
                 await stream_resp.aclose()
         self._active_streams.clear()
         self._session_streams.clear()
+        await self._cancel_and_wait_bg_error_posts()
         self._close_all_upstream_sockets()
 
         if self._owns_client and self._http_client is not None:
@@ -1019,10 +1022,21 @@ class StreamableHttpProxy:
                 with contextlib.suppress(BaseException):
                     await abort_task
 
+    async def _cancel_and_wait_bg_error_posts(self) -> None:
+        tasks = [t for t in list(self._bg_error_post_tasks) if not t.done()]
+        self._bg_error_post_tasks.clear()
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def trigger_kill_switch(self, reason: str) -> None:
         """Trip the Kill-Switch permanently, aborting active streams and closing upstream pool."""
         self._tripped = True
         self._kill_event.set()
+        for task in list(self._bg_error_post_tasks):
+            if not task.done():
+                task.cancel()
         async with self._kill_lock:
             self._tripped = True
             self._kill_event.set()
@@ -1031,11 +1045,98 @@ class StreamableHttpProxy:
                     await stream_resp.aclose()
             self._active_streams.clear()
             self._session_streams.clear()
+            await self._cancel_and_wait_bg_error_posts()
             self._close_all_upstream_sockets()
             if self._owns_client and self._http_client is not None:
                 with contextlib.suppress(Exception):
                     await self._http_client.aclose()
                 self._http_client = None
+
+    def _schedule_server_request_errors_upstream(
+        self,
+        error_payloads: Sequence[dict[str, Any]],
+        *,
+        base_headers: Mapping[str, str] | Sequence[tuple[str, str]] | None = None,
+        upstream_session_id: str | None = None,
+        protocol_version: str | None = None,
+    ) -> None:
+        """Spawn a tracked background task to POST minimal JSON-RPC policy errors upstream."""
+        if not error_payloads or self._tripped:
+            return
+        task = asyncio.create_task(
+            self._post_server_request_errors_upstream(
+                list(error_payloads),
+                base_headers=base_headers,
+                upstream_session_id=upstream_session_id,
+                protocol_version=protocol_version,
+            )
+        )
+        self._bg_error_post_tasks.add(task)
+        task.add_done_callback(self._bg_error_post_tasks.discard)
+
+    async def _post_server_request_errors_upstream(
+        self,
+        error_payloads: Sequence[dict[str, Any]],
+        *,
+        base_headers: Mapping[str, str] | Sequence[tuple[str, str]] | None = None,
+        upstream_session_id: str | None = None,
+        protocol_version: str | None = None,
+    ) -> None:
+        """Send minimal JSON-RPC policy error responses upstream for blocked server->client requests."""
+        if not error_payloads or self._tripped:
+            return
+        headers: dict[str, str] = {}
+        strip_names = {
+            "content-length",
+            "transfer-encoding",
+            "connection",
+            "host",
+            "accept",
+            "content-type",
+            "last-event-id",
+            "mcp-method",
+            "mcp-name",
+            "mcp-protocol-version",
+        }
+        if base_headers is not None:
+            items = base_headers.items() if isinstance(base_headers, Mapping) else base_headers
+            for hk, hv in items:
+                hl = hk.lower()
+                if hl in strip_names or hl.startswith("mcp-param-"):
+                    continue
+                if upstream_session_id is not None and hl == "mcp-session-id":
+                    continue
+                headers[hk] = hv
+        if upstream_session_id is not None:
+            headers["Mcp-Session-Id"] = upstream_session_id
+        if protocol_version is not None:
+            headers["MCP-Protocol-Version"] = protocol_version
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json, text/event-stream"
+
+        post_timeout = min(self.config.upstream_timeout_seconds, 5.0)
+        with contextlib.suppress(Exception):
+            if self._tripped:
+                return
+            client = self._get_client()
+            for err_obj in error_payloads:
+                if self._tripped:
+                    return
+                raw_id = err_obj.get("id") if isinstance(err_obj, dict) else None
+                safe_id: JsonRpcId | None = (
+                    raw_id
+                    if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool)
+                    else None
+                )
+                req = client.build_request(
+                    "POST",
+                    self.upstream_url,
+                    content=dumps_utf8_safe(build_minimal_server_policy_error(safe_id)),
+                    headers=headers,
+                    timeout=post_timeout,
+                )
+                resp = await client.send(req, stream=True)
+                await resp.aclose()
 
     def as_asgi_app(self) -> "ShieldASGIAdapter":
         """Return an ASGI 3.0 callable wrapping this proxy."""
@@ -1283,6 +1384,7 @@ class StreamableHttpProxy:
         session_abort_event: asyncio.Event | None = None,
         is_paginated_page: bool = False,
         defer_catalog_verify: bool = False,
+        upstream_base_headers: Mapping[str, str] | None = None,
     ) -> _StreamingSseResponse:
         client_key = _CURRENT_SCAN_CLIENT_KEY.get("default")
         proto_ver = _CURRENT_PROTOCOL_VERSION.get(None)
@@ -1846,15 +1948,43 @@ class StreamableHttpProxy:
                     mrtr_principal_key=mrtr_principal_key,
                     **insp_sse_kwargs,
                 )
+                if (
+                    inspect_res.server_errors
+                    and not disallow_server_requests
+                    and not inspect_res.killed
+                    and not self._tripped
+                ):
+                    self._schedule_server_request_errors_upstream(
+                        inspect_res.server_errors,
+                        base_headers=upstream_base_headers,
+                        upstream_session_id=upstream_session_id,
+                        protocol_version=proto_ver,
+                    )
+                    if inspect_res.payload is None and inspect_res.error is None:
+                        return (None, False)
                 if inspect_res.error is not None:
-                    e_id: JsonRpcId | None = (
+                    srv_id: JsonRpcId | None = (
                         obj["id"]
                         if isinstance(obj, dict)
                         and "id" in obj
                         and isinstance(obj["id"], (str, int))
                         and not isinstance(obj["id"], bool)
-                        else req_id
+                        else None
                     )
+                    if (
+                        inspect_res.is_server_request
+                        and not disallow_server_requests
+                        and not inspect_res.killed
+                        and not self._tripped
+                    ):
+                        self._schedule_server_request_errors_upstream(
+                            [build_minimal_server_policy_error(srv_id)],
+                            base_headers=upstream_base_headers,
+                            upstream_session_id=upstream_session_id,
+                            protocol_version=proto_ver,
+                        )
+                        return (None, False)
+                    e_id: JsonRpcId | None = srv_id if srv_id is not None else req_id
                     return _err_frame(_format_sse_error(inspect_res.error, e_id))
 
                 out_payload = inspect_res.payload
@@ -2353,6 +2483,7 @@ class StreamableHttpProxy:
         session_abort_event: asyncio.Event | None = None,
         is_paginated_page: bool = False,
         defer_catalog_verify: bool = False,
+        upstream_base_headers: Mapping[str, str] | None = None,
     ) -> _StreamingSseResponse:
         self._active_streams.add(upstream_resp)
         if proxy_session_id:
@@ -2400,6 +2531,7 @@ class StreamableHttpProxy:
             session_abort_event=session_abort_event,
             is_paginated_page=is_paginated_page,
             defer_catalog_verify=defer_catalog_verify,
+            upstream_base_headers=upstream_base_headers,
         )
 
     async def _acquire_upstream_conn(
@@ -2888,6 +3020,7 @@ class StreamableHttpProxy:
                         session_abort_event=session_abort_event,
                         is_paginated_page=is_paginated_page,
                         defer_catalog_verify=defer_catalog_verify,
+                        upstream_base_headers=outbound_headers,
                     )
 
                 try:
@@ -3088,6 +3221,7 @@ class StreamableHttpProxy:
                 session_abort_event=session_abort_event,
                 is_paginated_page=is_paginated_page,
                 defer_catalog_verify=defer_catalog_verify,
+                upstream_base_headers=outbound_headers,
             )
 
         try:
@@ -4771,7 +4905,7 @@ class StreamableHttpProxy:
                 return await self._handle_401_response(resp_hdrs_list, body_401, None)
 
             try:
-                _extract_validated_upstream_session_id(
+                up_get_sid = _extract_validated_upstream_session_id(
                     resp_hdrs_list,
                     allow_session_id=(not strict_2026 and effective_proto < MODERN_PROTOCOL_VERSION),
                 )
@@ -4788,6 +4922,11 @@ class StreamableHttpProxy:
                 await upstream_resp.aclose()
                 return _json_error_response(self._halted_error(), None)
 
+            eff_up_get_sid = (
+                bound_sess_rec.upstream_sid
+                if (bound_sess_rec is not None and bound_sess_rec.upstream_sid)
+                else up_get_sid
+            )
             if "text/event-stream" in upstream_resp.headers.get("content-type", "").lower():
                 return self._stream_sse_response(
                     upstream_resp,
@@ -4797,10 +4936,12 @@ class StreamableHttpProxy:
                     allow_responses=False,
                     disallow_server_requests=bool(strict_2026 or effective_proto >= MODERN_PROTOCOL_VERSION),
                     extra_response_headers=_extract_relay_session_headers(resp_hdrs_list),
+                    upstream_session_id=eff_up_get_sid,
                     mrtr_session_id=f"{effective_proto}:{parsed_headers.mcp_session_id or '__stateless__'}",
                     mrtr_principal_key=req_principal_key,
                     proxy_session_id=parsed_headers.mcp_session_id,
                     session_abort_event=(bound_sess_rec.closed_event if bound_sess_rec is not None else None),
+                    upstream_base_headers=outbound_headers,
                 )
 
             try:
@@ -4859,6 +5000,9 @@ class StreamableHttpProxy:
                 disallow_server_requests=bool(strict_2026 or effective_proto >= MODERN_PROTOCOL_VERSION),
                 principal_key=req_principal_key,
                 session_id=parsed_headers.mcp_session_id,
+                protocol_version=effective_proto,
+                upstream_session_id=eff_up_get_sid,
+                upstream_base_headers=outbound_headers,
             )
 
         # POST pre-flight JSON-RPC + protocol negotiation + SEP-2243 validation BEFORE touching upstream
@@ -5889,6 +6033,7 @@ class StreamableHttpProxy:
                 "is_paginated_page": is_paginated_page,
             },
         )
+        disallow_post_srv_req = bool(strict_2026 or spoken_version >= MODERN_PROTOCOL_VERSION)
         inspect_res = await inspect_inbound_rpc_bytes(
             resp_bytes,
             server_id=self.server_id,
@@ -5906,11 +6051,30 @@ class StreamableHttpProxy:
             expected_id=req_id,
             enforce_expected_id=is_client_request,
             allow_responses=is_client_request,
-            disallow_server_requests=bool(strict_2026 or spoken_version >= MODERN_PROTOCOL_VERSION),
+            disallow_server_requests=disallow_post_srv_req,
             mrtr_session_id=f"{spoken_version}:{parsed_headers.mcp_session_id or '__stateless__'}",
             mrtr_principal_key=req_principal_key,
             **insp_kwargs,
         )
+        eff_post_up_sid = upstream_sid or (
+            bound_sess_rec.upstream_sid if bound_sess_rec is not None else None
+        )
+        if not disallow_post_srv_req and not inspect_res.killed and not self._tripped:
+            if inspect_res.server_errors:
+                self._schedule_server_request_errors_upstream(
+                    inspect_res.server_errors,
+                    base_headers=outbound_headers,
+                    upstream_session_id=eff_post_up_sid,
+                    protocol_version=spoken_version,
+                )
+            elif inspect_res.is_server_request and inspect_res.error is not None:
+                srv_req_id = extract_id_best_effort(resp_bytes)
+                self._schedule_server_request_errors_upstream(
+                    [build_minimal_server_policy_error(srv_req_id)],
+                    base_headers=outbound_headers,
+                    upstream_session_id=eff_post_up_sid,
+                    protocol_version=spoken_version,
+                )
         if inspect_res.error is not None:
             return _json_error_response(inspect_res.error, req_id)
         if self._tripped:
@@ -6012,6 +6176,9 @@ class StreamableHttpProxy:
         disallow_server_requests: bool = False,
         principal_key: str | None = None,
         session_id: str | None = None,
+        protocol_version: str | None = None,
+        upstream_session_id: str | None = None,
+        upstream_base_headers: Mapping[str, str] | None = None,
     ) -> _BufferedHttpResponse:
         if len(raw_resp) > self.config.max_response_bytes:
             return _json_error_response(
@@ -6114,6 +6281,29 @@ class StreamableHttpProxy:
                 disallow_server_requests=disallow_server_requests,
                 **insp_get_kwargs,
             )
+            if not disallow_server_requests and not inspect_res.killed and not self._tripped:
+                if inspect_res.server_errors:
+                    self._schedule_server_request_errors_upstream(
+                        inspect_res.server_errors,
+                        base_headers=upstream_base_headers,
+                        upstream_session_id=upstream_session_id,
+                        protocol_version=protocol_version,
+                    )
+                    if inspect_res.payload is None and inspect_res.error is None:
+                        return _BufferedHttpResponse(204, [], b"")
+                elif inspect_res.is_server_request and inspect_res.error is not None:
+                    raw_gid = parsed.get("id") if isinstance(parsed, dict) else None
+                    srv_gid: JsonRpcId | None = (
+                        raw_gid
+                        if isinstance(raw_gid, (str, int)) and not isinstance(raw_gid, bool)
+                        else None
+                    )
+                    self._schedule_server_request_errors_upstream(
+                        [build_minimal_server_policy_error(srv_gid)],
+                        base_headers=upstream_base_headers,
+                        upstream_session_id=upstream_session_id,
+                        protocol_version=protocol_version,
+                    )
             if inspect_res.error is not None:
                 return _json_error_response(inspect_res.error, None)
             if self._tripped:

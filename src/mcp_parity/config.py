@@ -99,6 +99,7 @@ class SanitizerConfig(BaseModel):
     onnx_model_path: Path | None = None
     onnx_budget_ms: float = Field(default=15.0, gt=1.0)
     allowed_image_hosts: list[str] = Field(default_factory=list)
+    trust_static_shields_badges: bool = True
     enable_spotlighting: bool = True
     block_on_output_secret: bool = False
     scan_extended_outbound: bool = True
@@ -106,6 +107,11 @@ class SanitizerConfig(BaseModel):
     max_scan_bytes: int = Field(default=2_097_152, ge=1024)
     max_output_scan_bytes: int = Field(default=2_097_152, ge=1024)
     max_total_media_bytes: int = Field(default=2_097_152, ge=4096)
+    # Trusted server IDs permitted to send sampling/createMessage requests. Listed servers lose
+    # method-level sampling blocking (MRTR_SAMPLING_REQUEST) and rely only on best-effort params
+    # content rules (e.g. includeContext="allServers", explicit extraction/injection), which do
+    # not catch subtle/paraphrased sampling abuse — list trusted servers ONLY. Empty by default.
+    allow_sampling_servers: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _sync_scan_limits(self) -> "SanitizerConfig":

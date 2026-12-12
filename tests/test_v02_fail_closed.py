@@ -1085,7 +1085,17 @@ async def test_issue3_happy_path_background_head_anchor_unchanged(
             AuditEvent(server_id="srv-ok", transport="http", event_type="SANITIZER_VERDICT", action="BLOCK_CALL")
         )
         assert res1.ok and res2.ok
-        await asyncio.sleep(0.15)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if logger.audit_degraded:
+                break
+            if (
+                (state_dir / "audit_anchors.json").exists()
+                and not logger._pending_anchor_sync
+                and not logger._pending_fsync
+            ):
+                break
+            await asyncio.sleep(0.02)
         assert logger.audit_degraded is False
         assert Path(f"{log_path}.head").exists()
         assert (state_dir / "audit_anchors.json").exists()

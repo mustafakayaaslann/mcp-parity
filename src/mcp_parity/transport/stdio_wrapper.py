@@ -83,6 +83,7 @@ from mcp_parity.transport.base import (
     BatchItemContext,
     TransportDirection,
     _is_entry_pinned,
+    build_minimal_server_policy_error,
     build_verdict_shield_error,
     contains_canary_token,
     dumps_utf8_safe,
@@ -3625,13 +3626,22 @@ class StdioShieldWrapper:
                     deferred_in_tel.flush()
                     break
 
+                if res.server_errors and not is_killed:
+                    for srv_err in res.server_errors:
+                        await self._write_to_proc(srv_err)
+
                 # 7a) Server-initiated push request (Madde 10 isolation)
                 if res.is_server_request:
-                    push_id = parsed.get("id") if isinstance(parsed, dict) else None
+                    raw_pid = parsed.get("id") if isinstance(parsed, dict) else None
+                    push_id: JsonRpcId | None = (
+                        raw_pid
+                        if isinstance(raw_pid, (str, int)) and not isinstance(raw_pid, bool)
+                        else None
+                    )
                     if res.error is not None:
                         if not is_killed:
-                            # BLOCK_CALL: reply error ONLY upstream to proc.stdin; NEVER touch _pending!
-                            await self._write_to_proc(res.error.to_jsonrpc_error_dict(push_id))
+                            # BLOCK_CALL: reply minimal -32603 error ONLY upstream to proc.stdin; NEVER touch _pending!
+                            await self._write_to_proc(build_minimal_server_policy_error(push_id))
                             deferred_in_tel.flush()
                             if getattr(self.audit, "audit_degraded", False):
                                 await self._fail_closed_audit_degraded(drain_pending=True)
@@ -3663,9 +3673,7 @@ class StdioShieldWrapper:
                         break
 
                     if getattr(self.audit, "audit_degraded", False):
-                        await self._write_to_proc(
-                            make_audit_degraded_error().to_jsonrpc_error_dict(push_id)
-                        )
+                        await self._write_to_proc(build_minimal_server_policy_error(push_id))
                         deferred_in_tel.flush()
                         await self._fail_closed_audit_degraded(drain_pending=True)
                         break
@@ -3796,6 +3804,9 @@ class StdioShieldWrapper:
                         client_error=deg_payload, drain_pending=True
                     )
                     break
+                if res.payload is None and res.server_errors:
+                    deferred_in_tel.flush()
+                    continue
                 assert res.payload is not None
                 # --- [H] başlangıç ---
                 if req_method == "initialize" and isinstance(res.payload, dict):

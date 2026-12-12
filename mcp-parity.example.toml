@@ -57,10 +57,15 @@ enable_onnx_deep_path = false
 # onnx_model_path = "models/prompt_guard_int8.onnx"
 onnx_budget_ms = 15.0
 allowed_image_hosts = ["docs.python.org"]
+trust_static_shields_badges = true # Allow static https://img.shields.io/badge/... badges (no third-party fetch); set false to treat them like any other untrusted image
 enable_spotlighting = true
 block_on_output_secret = false    # false -> redact & Spotlight MCP01 output secrets; true -> block (-32093)
 scan_extended_outbound = true     # Scan non-tools/call outbound params, MRTR inputResponses, notifications, cursors/requestState (DLP), and legacy responses
 active_canary_tokens = []
+# Trusted server IDs permitted to send sampling/createMessage requests. Listed servers lose
+# method-level sampling blocking (leaving only best-effort params content checks) and should
+# only be trusted servers. Empty by default.
+allow_sampling_servers = []
 max_scan_bytes = 2097152          # 2 MiB unified full-scan cap across requests, outputs, and verified media
 # Legacy aliases below mirror max_scan_bytes automatically when unset:
 # max_output_scan_bytes = 2097152
