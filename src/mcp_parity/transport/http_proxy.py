@@ -5200,7 +5200,26 @@ class StreamableHttpProxy:
 
         if isinstance(envelope, JsonRpcRequest) and req_method == "tools/call":
             tool_name = str(params.get("name", ""))
-            arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            raw_arguments = params.get("arguments")
+            if raw_arguments is not None and not isinstance(raw_arguments, dict):
+                # A list or string would skip inputSchema validation and the TOOL_CALL_ARGS
+                # scan (both ran on {}) while the original value was forwarded upstream.
+                args_err = PolicyViolationError(
+                    f"Tool arguments for '{tool_name}' must be a JSON object",
+                    data={
+                        "action": ShieldErrorAction.BLOCK_CALL.value,
+                        "reason": "invalid_tool_arguments",
+                        "tool": tool_name,
+                    },
+                )
+                await self._audit(
+                    event_type="POLICY_VIOLATION",
+                    action="BLOCK_CALL",
+                    error_code=int(args_err.code),
+                    details=args_err.data,
+                )
+                return _json_error_response(args_err, req_id)
+            arguments = raw_arguments if isinstance(raw_arguments, dict) else {}
 
             try:
                 if (
