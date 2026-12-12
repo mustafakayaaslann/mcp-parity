@@ -1,7 +1,26 @@
-# mcp-parity
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/mcp-parity-lockup-dark.svg">
+    <img alt="mcp-parity" src="docs/brand/mcp-parity-lockup-light.svg" width="340">
+  </picture>
+</p>
 
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/mustafakayaaslann/mcp-parity/badge)](https://scorecard.dev/viewer/?uri=github.com/mustafakayaaslann/mcp-parity)
+<p align="center"><b>A lockfile for MCP, enforced at runtime.</b><br>
+A local security proxy that pins every MCP server's tools, watches the live traffic,<br>
+and keeps a tamper-evident record of what happened.</p>
 
+<p align="center">
+  <a href="https://github.com/mustafakayaaslann/mcp-parity/releases"><img alt="Release" src="https://img.shields.io/github/v/release/mustafakayaaslann/mcp-parity?style=flat-square&color=2E2BD6&label=release"></a>
+  <a href="https://github.com/mustafakayaaslann/mcp-parity/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/mustafakayaaslann/mcp-parity/ci.yml?style=flat-square&label=CI"></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-0E1116?style=flat-square"></a>
+  <img alt="Python 3.12 | 3.13" src="https://img.shields.io/badge/python-3.12%20%7C%203.13-0E1116?style=flat-square">
+  <img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-2E2BD6?style=flat-square">
+  <a href="https://scorecard.dev/viewer/?uri=github.com/mustafakayaaslann/mcp-parity"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/mustafakayaaslann/mcp-parity/badge?style=flat-square"></a>
+</p>
+
+<!-- After v0.2 is on PyPI, add:
+  <a href="https://pypi.org/project/mcp-parity/"><img alt="PyPI" src="https://img.shields.io/pypi/v/mcp-parity?style=flat-square&color=2E2BD6"></a>
+-->
 A local runtime security proxy for the Model Context Protocol (MCP). It sits between your AI client and your MCP servers, pins every server's tool definitions with a cryptographic lockfile, checks the traffic in both directions, and closes the session when something changes that shouldn't.
 
 [Türkçe README](README.tr.md)

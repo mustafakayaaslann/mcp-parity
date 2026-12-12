@@ -87,7 +87,6 @@ jobs:
   test-macos:
     name: macOS (Python 3.12)
     runs-on: macos-latest
-    continue-on-error: true # remove after first green run
     env:
       PYTHONUTF8: "1"
       _TYPER_FORCE_DISABLE_TERMINAL: "1"
