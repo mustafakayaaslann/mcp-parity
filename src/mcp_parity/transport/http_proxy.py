@@ -1312,7 +1312,8 @@ class StreamableHttpProxy:
             for tok in val.split(",")
             if tok.strip()
         }
-        blocked = _HOP_BY_HOP_HEADERS | conn_tokens
+        # Ask upstream for an uncompressed body: every byte we forward must be the byte we scan.
+        blocked = _HOP_BY_HOP_HEADERS | conn_tokens | {"accept-encoding"}
         if strip_session_id or override_session_id is not None:
             blocked = blocked | {"mcp-session-id"}
         filtered: dict[str, str] = {}
@@ -1331,6 +1332,7 @@ class StreamableHttpProxy:
             sanitized["Mcp-Session-Id"] = override_session_id
         if not any(k.lower() == "accept" for k in sanitized):
             sanitized["Accept"] = default_accept
+        sanitized["Accept-Encoding"] = "identity"
         if inject_protocol_header and not any(
             k.lower() == "mcp-protocol-version" for k in sanitized
         ):
@@ -3885,6 +3887,24 @@ class StreamableHttpProxy:
         if hdr_err is not None:
             return _json_error_response(hdr_err, req_id)
 
+        encoded_body = any(
+            k.strip().lower() == "content-encoding"
+            and any(tok.strip().lower() not in ("", "identity") for tok in v.split(","))
+            for k, v in resp_hdrs_list
+        )
+        if resp_bytes and encoded_body:
+            # The body is compressed, so scanning its raw bytes would inspect something the
+            # client never sees. Fail closed: keep the 401 and its WWW-Authenticate challenge
+            # for the OAuth flow, but drop the body we cannot inspect.
+            await self._audit(
+                event_type="SANITIZER_VERDICT",
+                action="BLOCK_CALL",
+                rule_id="HTTP_401_ENCODED_BODY",
+                error_code=int(JsonRpcErrorCode.POLICY_VIOLATION),
+                details={"target": "HTTP_401_BODY", "reason": "content_encoding_not_inspectable"},
+            )
+            resp_bytes = b""
+
         if resp_bytes:
             body_text = resp_bytes.decode("utf-8", errors="replace")
             if has_configured_canaries(self.config, self.pipeline) and contains_canary_token(
@@ -3940,7 +3960,9 @@ class StreamableHttpProxy:
             for tok in val.split(",")
             if tok.strip()
         }
-        blocked_relay = _HOP_BY_HOP_HEADERS | resp_conn_tokens | {"set-cookie"}
+        blocked_relay = _HOP_BY_HOP_HEADERS | resp_conn_tokens | {"set-cookie", "content-encoding"}
+        if not resp_bytes:
+            blocked_relay = blocked_relay | {"content-type"}
         relay_hdrs = [(k, v) for k, v in resp_hdrs_list if k.strip().lower() not in blocked_relay]
         return _BufferedHttpResponse(401, relay_hdrs, resp_bytes)
 
