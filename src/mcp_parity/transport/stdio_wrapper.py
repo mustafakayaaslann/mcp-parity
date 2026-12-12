@@ -89,6 +89,7 @@ from mcp_parity.transport.base import (
     is_audit_degraded_result,
     is_entry_pinned_async,
     make_audit_degraded_error,
+    bind_prompt_get_arguments,
     reset_audit_protocol_version,
     safe_console_print,
     safe_render_schema_drift_diff,
@@ -253,6 +254,7 @@ class _PendingRequest:
     declared_protocol_version: str | None = None
     # --- [H] bitiş ---
     is_paginated_page: bool = False
+    prompt_arguments: dict[str, Any] | None = None
 
 
 def _set_windows_binary_mode(stream: Any) -> None:
@@ -2806,6 +2808,11 @@ class StdioShieldWrapper:
                         target_name=target_name,
                         declared_protocol_version=spoken_proto,
                         is_paginated_page=req_is_paginated,
+                        prompt_arguments=(
+                            dict(params["arguments"])
+                            if method == "prompts/get" and isinstance(params.get("arguments"), dict)
+                            else None
+                        ),
                     )
                     # --- [H] bitiş ---
                     if method in {"tools/list", "server/discover"}:
@@ -3422,6 +3429,7 @@ class StdioShieldWrapper:
                         continue
 
                 # 5) Determine strict pending correlation context
+                bind_prompt_get_arguments(None)
                 req_method: str | None = None
                 target_name: str | None = None
                 expected_id: JsonRpcId | None = None
@@ -3459,6 +3467,7 @@ class StdioShieldWrapper:
                             matched_pin_key = strict_key
                             req_method = pending.method
                             target_name = pending.target_name
+                            bind_prompt_get_arguments(pending.prompt_arguments)
                             expected_id = pending.req_id
                             error_reply_id = pending.req_id
                             enforce_expected_id = True

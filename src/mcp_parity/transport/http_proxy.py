@@ -69,6 +69,7 @@ from mcp_parity.transport.base import (
     _CURRENT_SCAN_CLIENT_KEY,
     STRICT_PIN_GATED_METHODS,
     TransportDirection,
+    bind_prompt_get_arguments,
     build_minimal_server_policy_error,
     build_verdict_shield_error,
     check_strict_server_pin_gate,
@@ -5323,6 +5324,7 @@ class StreamableHttpProxy:
             if req_method in {"tools/call", "prompts/get"}
             else (str(params.get("uri", "")) if req_method == "resources/read" else None)
         )
+        bind_prompt_get_arguments(params.get("arguments") if req_method == "prompts/get" else None)
 
         if isinstance(envelope, JsonRpcRequest) and req_method in STRICT_PIN_GATED_METHODS:
             gate_err = await check_strict_server_pin_gate(

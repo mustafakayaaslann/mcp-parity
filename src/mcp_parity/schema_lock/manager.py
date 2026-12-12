@@ -932,6 +932,46 @@ class VerificationReport:
     ttl_expired: bool = False
 
 
+_PROMPT_ARG_MASK_MIN_LEN = 3
+_PROMPT_ARG_MASK_MAX_ARGS = 64
+
+
+def _mask_prompt_arguments(payload: Any, arguments: dict[str, Any] | None) -> Any:
+    """Replace the request's argument values inside a prompts/get result with fixed placeholders.
+
+    Values shorter than 3 characters are left alone so a one-letter argument cannot blank out the
+    template; longer values are replaced longest first. With no usable argument the payload is
+    returned unchanged, so its digest equals the 0.2.2 digest.
+    """
+    if not isinstance(arguments, dict) or not arguments:
+        return payload
+    pairs: list[tuple[str, str]] = []
+    for name, value in list(arguments.items())[:_PROMPT_ARG_MASK_MAX_ARGS]:
+        if isinstance(value, bool) or value is None:
+            continue
+        if isinstance(value, (str, int, float)):
+            text = str(value)
+            if len(text) >= _PROMPT_ARG_MASK_MIN_LEN:
+                pairs.append((text, f"{{{{mcp-parity:arg:{name}}}}}"))
+    if not pairs:
+        return payload
+    pairs.sort(key=lambda p: len(p[0]), reverse=True)
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, str):
+            for text, placeholder in pairs:
+                if text in node:
+                    node = node.replace(text, placeholder)
+            return node
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        if isinstance(node, dict):
+            return {key: _walk(val) for key, val in node.items()}
+        return node
+
+    return _walk(payload)
+
+
 class SchemaLockManager:
     """TOFU/Strict cryptographic schema pinning, ttlMs freshness, and runtime argument validation."""
 
@@ -2679,10 +2719,17 @@ class SchemaLockManager:
         prompt_get_result: dict[str, Any],
         *,
         protocol_version: str | None = None,
+        arguments: dict[str, Any] | None = None,
     ) -> VerificationReport:
-        """Verify or TOFU-pin a prompts/get template response under 'get:<prompt_name>'."""
+        """Verify or TOFU-pin a prompts/get template response under 'get:<prompt_name>'.
+
+        The digest is taken after the request's argument values are masked in the result, so the
+        same template called with other arguments still matches (finding C2, 0.2.3). Pins taken by
+        0.2.2 (raw digest of one call) still match that exact call.
+        """
         clean_payload = self._strip_cache_fields(prompt_get_result)
-        actual_sha = sha256_jcs(clean_payload)
+        raw_sha = sha256_jcs(clean_payload)
+        actual_sha = sha256_jcs(_mask_prompt_arguments(clean_payload, arguments))
         storage_key = f"get:{prompt_name}"
 
         with self._store.transaction():
@@ -2741,8 +2788,10 @@ class SchemaLockManager:
                         entry, target_era_key
                     ):
                         other_sha = other_c.prompts.get(storage_key)
-                        if other_sha is not None and not safe_compare_digest(
-                            other_sha, actual_sha
+                        if (
+                            other_sha is not None
+                            and not safe_compare_digest(other_sha, actual_sha)
+                            and not safe_compare_digest(other_sha, raw_sha)
                         ):
                             return VerificationReport(
                                 server_id=server_id,
@@ -2774,7 +2823,9 @@ class SchemaLockManager:
                 self._finalize_pin_container(doc, entry, target_container)
                 return VerificationReport(server_id=server_id, verified=True, newly_pinned=True)
 
-            if not safe_compare_digest(expected_sha, actual_sha):
+            if not safe_compare_digest(expected_sha, actual_sha) and not safe_compare_digest(
+                expected_sha, raw_sha
+            ):
                 return VerificationReport(
                     server_id=server_id,
                     verified=False,
@@ -2791,6 +2842,18 @@ class SchemaLockManager:
                         ),
                     ),
                 )
+            if (
+                target_pin is not None
+                and entry is not None
+                and self._config.pin_mode != PinMode.STRICT
+                and not safe_compare_digest(raw_sha, actual_sha)
+                and not safe_compare_digest(expected_sha, actual_sha)
+            ):
+                # A 0.2.2 pin (raw digest) matched this exact body. Store the masked digest of the
+                # same body, so later calls with other arguments match too. No new content is
+                # trusted: the body is the one that was pinned.
+                target_pin.prompts[storage_key] = actual_sha
+                self._finalize_pin_container(doc, entry, target_pin)
             return VerificationReport(server_id=server_id, verified=True, newly_pinned=False)
 
     def validate_tool_arguments(

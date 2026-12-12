@@ -218,6 +218,19 @@ _CURRENT_PROTOCOL_VERSION: contextvars.ContextVar[str | None] = contextvars.Cont
 )
 
 
+# Arguments of the prompts/get request whose response is being checked, so the prompt pin can mask
+# them (finding C2, 0.2.3). Bound by the transports while a response is processed.
+_CURRENT_PROMPT_GET_ARGUMENTS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "mcp_parity_prompt_get_arguments",
+    default=None,
+)
+
+
+def bind_prompt_get_arguments(arguments: Any) -> None:
+    """Bind (or clear, with a non-dict) the prompts/get arguments for the response being checked."""
+    _CURRENT_PROMPT_GET_ARGUMENTS.set(dict(arguments) if isinstance(arguments, dict) else None)
+
+
 def set_audit_protocol_version(protocol_version: str | None) -> contextvars.Token[str | None]:
     """Bind active MCP protocol version to the current async context for audit events."""
     return _CURRENT_PROTOCOL_VERSION.set(protocol_version)
@@ -3367,7 +3380,10 @@ async def _verify_or_pin_catalog_lock(
                 **extra_kw,
             )
         elif method == "prompts/get":
-            extra_kw = _filter_callable_kw(schema_lock.verify_or_pin_prompt_get, raw_extra)
+            extra_kw = _filter_callable_kw(
+                schema_lock.verify_or_pin_prompt_get,
+                {**raw_extra, "arguments": _CURRENT_PROMPT_GET_ARGUMENTS.get(None)},
+            )
             report = await asyncio.to_thread(
                 schema_lock.verify_or_pin_prompt_get,
                 server_id,
@@ -5897,6 +5913,7 @@ __all__ = [
     "has_scannable_strings",
     "inspect_inbound_rpc_bytes",
     "inspect_inbound_rpc_payload",
+    "bind_prompt_get_arguments",
     "reset_audit_protocol_version",
     "safe_console_print",
     "safe_render_schema_drift_diff",
