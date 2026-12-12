@@ -976,6 +976,9 @@ class SchemaLockManager:
         self._empty_resources_pinned: set[str] = set()
         self._empty_prompts_pinned: set[str] = set()
         self._strict_pin_rejected: dict[str, set[str]] = {}
+        # Legacy InitializeResult digests seen before this server's 2025-era catalogs were pinned;
+        # the first catalog pin for that era stores the digest alongside (same trust-on-first-use moment).
+        self._observed_initialize: dict[str, str] = {}
 
         if getattr(self._store, "path", None) is not None and self._store.path.exists():
             with contextlib.suppress(SchemaDriftError, OSError):
@@ -1233,6 +1236,7 @@ class SchemaLockManager:
             prompts_pinned=entry.prompts_pinned,
             optional_tools=dict(getattr(entry, "optional_tools", {}) or {}) or None,
             protocol_variants=entry.protocol_variants,
+            initialize_sha256=entry.initialize_sha256,
         )
 
     @staticmethod
@@ -1504,6 +1508,7 @@ class SchemaLockManager:
         entry: PinnedServerEntry,
         container: PinnedServerEntry | ProtocolEraPin,
     ) -> None:
+        self._attach_observed_initialize(doc, entry, container)
         if isinstance(container, ProtocolEraPin):
             container.aggregate_sha256 = compute_server_aggregate_sha256(
                 discover_sha256=container.discover_sha256,
@@ -1514,9 +1519,124 @@ class SchemaLockManager:
                 resources_pinned=container.resources_pinned,
                 prompts_pinned=container.prompts_pinned,
                 optional_tools=getattr(container, "optional_tools", None) or None,
+                initialize_sha256=container.initialize_sha256,
             )
         self._refresh_aggregate(entry)
         self._store.save_atomic(doc)
+
+    @staticmethod
+    def _is_legacy_initialize_container(
+        entry: PinnedServerEntry,
+        container: PinnedServerEntry | ProtocolEraPin,
+    ) -> bool:
+        if container is entry:
+            # The root slot holds 2025-era pins only when it has no server/discover pin.
+            return entry.discover_sha256 is None
+        return any(
+            vp is container and ver in LEGACY_HANDSHAKE_VERSIONS
+            for ver, vp in entry.protocol_variants.items()
+        )
+
+    def _attach_observed_initialize(
+        self,
+        doc: LockfileDocument,
+        entry: PinnedServerEntry,
+        container: PinnedServerEntry | ProtocolEraPin,
+    ) -> None:
+        if container.initialize_sha256 is not None:
+            return
+        server_id = next((sid for sid, e in doc.servers.items() if e is entry), None)
+        if server_id is None or not self._is_legacy_initialize_container(entry, container):
+            return
+        with self._state_lock:
+            observed = self._observed_initialize.pop(server_id, None)
+        if observed is not None:
+            container.initialize_sha256 = observed
+
+    @staticmethod
+    def initialize_pin_digest(initialize_result: Mapping[str, Any]) -> str:
+        """Digest the parts of a 2025-era InitializeResult that reach the client and its model.
+
+        ``instructions`` is commonly placed in the model's system prompt and ``capabilities``
+        decides which primitives the client will use, so both are pinned. ``serverInfo`` is pinned
+        except for ``version``, which servers bump on every release without changing behaviour.
+        ``protocolVersion`` selects the era slot and ``_meta``/cache fields are transport noise.
+        """
+        server_info = initialize_result.get("serverInfo")
+        if isinstance(server_info, Mapping):
+            server_info = {k: v for k, v in server_info.items() if k != "version"}
+        return sha256_jcs(
+            {
+                "instructions": initialize_result.get("instructions"),
+                "capabilities": initialize_result.get("capabilities"),
+                "serverInfo": server_info,
+            }
+        )
+
+    def verify_or_pin_initialize(
+        self,
+        server_id: str,
+        endpoint_or_cmd: str,
+        initialize_result: dict[str, Any],
+        *,
+        protocol_version: str | None = None,
+        trusted_scope_key: str | None = None,  # noqa: ARG002
+    ) -> VerificationReport:
+        """Verify a 2025-era InitializeResult against its pin, filling an empty pin on first sight.
+
+        Lockfiles written before 0.2.2 have no initialize digest. The first session that sees the
+        server after the upgrade records it (``newly_pinned=True``); any later change is drift and
+        handled like any other catalog drift (KILL in tofu/strict, AUDIT in audit mode). Sessions on
+        a server whose 2025-era catalogs are not pinned yet only remember the digest, and the first
+        catalog pin for that era stores it alongside.
+        """
+        raw_proto = initialize_result.get("protocolVersion")
+        proto = raw_proto if isinstance(raw_proto, str) else protocol_version
+        if not self._is_legacy_protocol(proto):
+            # 2026-07-28 sessions pin the same fields through server/discover.
+            return VerificationReport(server_id=server_id, verified=True, newly_pinned=False)
+        actual_sha = self.initialize_pin_digest(initialize_result)
+
+        with self._store.transaction():
+            doc = self._store.load()
+            self._sync_pinned_flags_from_doc(doc)
+            entry = doc.servers.get(server_id) if doc is not None else None
+            container = self._resolve_era_container(entry, proto) if entry is not None else None
+            if (
+                doc is None
+                or entry is None
+                or container is None
+                or not self._is_legacy_initialize_container(entry, container)
+                or not self._container_has_any_pin(container, server_id, is_root=container is entry)
+            ):
+                with self._state_lock:
+                    self._observed_initialize[server_id] = actual_sha
+                return VerificationReport(server_id=server_id, verified=True, newly_pinned=False)
+
+            expected = container.initialize_sha256
+            if expected is None:
+                container.initialize_sha256 = actual_sha
+                self._finalize_pin_container(doc, entry, container)
+                return VerificationReport(server_id=server_id, verified=True, newly_pinned=True)
+
+            if not safe_compare_digest(expected, actual_sha):
+                return VerificationReport(
+                    server_id=server_id,
+                    verified=False,
+                    newly_pinned=False,
+                    drift_items=(
+                        DriftItem(
+                            kind="initialize",
+                            name=server_id,
+                            field="initialize",
+                            expected_sha256=expected,
+                            actual_sha256=actual_sha,
+                            expected_preview=expected[:16],
+                            actual_preview=actual_sha[:16],
+                        ),
+                    ),
+                )
+            return VerificationReport(server_id=server_id, verified=True, newly_pinned=False)
 
     def check_homoglyph_collisions(self, tool_names: list[str]) -> list[DriftItem]:
         """Detect invisible characters, confusable skeleton collisions, and exact duplicate tool names."""

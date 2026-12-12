@@ -662,6 +662,16 @@ _LAST_FETCHED_OPTIONAL_TOOLS: ContextVar[dict[str, dict[str, Any]] | None] = Con
     "_last_fetched_optional_tools",
     default=None,
 )
+_LAST_FETCHED_LEGACY_INITIALIZE: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar(
+    "_last_fetched_legacy_initialize",
+    default=None,
+)
+
+
+def _remember_legacy_initialize(init_result: Mapping[str, Any]) -> None:
+    holder = _LAST_FETCHED_LEGACY_INITIALIZE.get(None)
+    if holder is not None and isinstance(init_result, Mapping):
+        holder.setdefault(LEGACY_PROTOCOL_VERSION, dict(init_result))
 _FULL_LEGACY_PROBE_CAPABILITIES: dict[str, Any] = {
     "roots": {"listChanged": True},
     "sampling": {},
@@ -1022,6 +1032,7 @@ async def _fetch_schemas_http(
                 if not isinstance(init_body, dict) or not isinstance(init_body.get("result"), dict):
                     raise RuntimeError(f"Upstream rejected 2025-11-25 initialize: {init_body!r}")
                 _check_upstream_init_protocol(init_body["result"])
+                _remember_legacy_initialize(init_body["result"])
                 session_id_25 = init_resp.headers.get("mcp-session-id")
 
                 notif_headers = _base_safe_fetch_headers(extra_headers)
@@ -1329,6 +1340,7 @@ async def _fetch_schemas_stdio(
                     if init_err or init_res is None:
                         return None
                     _check_upstream_init_protocol(init_res)
+                    _remember_legacy_initialize(init_res)
                     await _send_and_read(
                         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
                         None,
@@ -3812,6 +3824,36 @@ def _pin_variants_or_exit(
         raise typer.Exit(code=2) from exc
 
 
+def _pin_legacy_initialize_or_exit(
+    manager: SchemaLockManager,
+    *,
+    server_id: str,
+    target: str,
+    init_result: dict[str, Any],
+    telemetry: RichTelemetrySink,
+) -> None:
+    try:
+        rep = manager.verify_or_pin_initialize(
+            server_id, target, init_result, protocol_version=LEGACY_PROTOCOL_VERSION
+        )
+    except SchemaDriftError as exc:
+        telemetry.console.print(f"[red]Schema lock error: {_redact_url_for_display(exc.message)}[/red]")
+        code = 1 if exc.data.get("reason") in _KEY_POLICY_DRIFT_REASONS else 2
+        raise typer.Exit(code=code) from exc
+    except (ValueError, TypeError) as exc:
+        telemetry.console.print(
+            f"[red]Schema canonicalization error: {escape_rich_markup(_redact_url_for_display(str(exc)))}[/red]"
+        )
+        raise typer.Exit(code=2) from exc
+    if not rep.verified:
+        telemetry.render_schema_drift_diff(server_id, list(rep.drift_items))
+        telemetry.console.print(
+            "[red]Server instructions/capabilities changed since the existing pin; "
+            "review them and re-run with --force to accept.[/red]"
+        )
+        raise typer.Exit(code=2)
+
+
 # --- [E] başlangıç ---
 def _resolve_cli_target_and_argv(
     command: list[str] | None,
@@ -3941,20 +3983,37 @@ def cmd_pin(
         code = 1 if exc.data.get("reason") in _KEY_POLICY_DRIFT_REASONS else 2
         raise typer.Exit(code=code) from exc
 
-    (discover_res, tools_res, resources_res, prompts_res), fetched_variants, fetched_opt_tools = (
-        _fetch_schemas_with_variants_or_exit(
-            target,
-            stdio=stdio,
-            cfg=cfg,
-            telemetry=telemetry,
-            # --- [E] başlangıç ---
-            cmd_argv=cmd_argv,
-            # --- [E] bitiş ---
+    legacy_init_holder: dict[str, dict[str, Any]] = {}
+    tok_init = _LAST_FETCHED_LEGACY_INITIALIZE.set(legacy_init_holder)
+    try:
+        (discover_res, tools_res, resources_res, prompts_res), fetched_variants, fetched_opt_tools = (
+            _fetch_schemas_with_variants_or_exit(
+                target,
+                stdio=stdio,
+                cfg=cfg,
+                telemetry=telemetry,
+                # --- [E] başlangıç ---
+                cmd_argv=cmd_argv,
+                # --- [E] bitiş ---
+            )
         )
-    )
+    finally:
+        _LAST_FETCHED_LEGACY_INITIALIZE.reset(tok_init)
     distinct_variants = _distinct_variants_for_pin(fetched_variants, fetched_opt_tools)
+    legacy_init_res = legacy_init_holder.get(LEGACY_PROTOCOL_VERSION)
 
     pipeline = _build_pipeline(cfg)
+    if legacy_init_res is not None:
+        # The legacy handshake result carries `instructions`; scan it before it can be pinned.
+        _scan_fetched_catalogs_or_exit(
+            pipeline,
+            server_id=server_id,
+            discover_res=legacy_init_res,
+            tools_res={"tools": []},
+            resources_res=None,
+            prompts_res=None,
+            telemetry=telemetry,
+        )
     _scan_fetched_catalogs_or_exit(
         pipeline,
         server_id=server_id,
@@ -4013,6 +4072,15 @@ def cmd_pin(
             tools_res=tools_res,
             resources_res=resources_res,
             prompts_res=prompts_res,
+            telemetry=telemetry,
+        )
+
+    if legacy_init_res is not None:
+        _pin_legacy_initialize_or_exit(
+            manager,
+            server_id=server_id,
+            target=target,
+            init_result=legacy_init_res,
             telemetry=telemetry,
         )
 
