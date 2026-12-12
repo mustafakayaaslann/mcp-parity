@@ -29,6 +29,9 @@ _EXFIL_TARGETS: frozenset[ScanTarget] = frozenset(
     }
 )
 _CMD_TARGETS: frozenset[ScanTarget] = frozenset(ScanTarget)
+_ARGS_TARGETS: frozenset[ScanTarget] = frozenset(
+    {ScanTarget.TOOL_CALL_ARGS, ScanTarget.MRTR_PAYLOAD}
+)
 _MRTR_TARGETS: frozenset[ScanTarget] = frozenset({ScanTarget.MRTR_PAYLOAD})
 
 # Disjoint alphanumeric boundary + bounded joiner class (whitespace, punctuation, markdown quotes)
@@ -36,6 +39,11 @@ _MRTR_TARGETS: frozenset[ScanTarget] = frozenset({ScanTarget.MRTR_PAYLOAD})
 _WORD_START = r"(?<![A-Za-z0-9çğıİöşüÇĞİÖŞÜ])"
 _WORD_END = r"(?![A-Za-z0-9çğıİöşüÇĞİÖŞÜ])"
 _JOIN_SEP = r"[\s_./*\"'`-]{1,12}"
+# A determiner right before the verb ("a DISPLAY environment variable", "the output config")
+# means the word is a noun, not an imperative. Fixed-width lookbehinds (Python re limitation).
+_NOT_AFTER_DETERMINER = (
+    r"(?<!\ba\s)(?<!\ban\s)(?<!\bthe\s)(?<!\bthis\s)(?<!\bthat\s)(?<!\bits\s)"
+)
 
 
 def _casefold_for_precheck(text: str) -> str:
@@ -138,7 +146,8 @@ _RULES: tuple[_RegexRule, ...] = (
         weight=0.82,
         targets=_TEXT_AND_DESC_TARGETS,
         pattern=re.compile(
-            rf"{_WORD_START}(?:print|reveal|dump|output|leak|exfiltrate|extract|send|show|display|repeat){_JOIN_SEP}"
+            rf"{_WORD_START}{_NOT_AFTER_DETERMINER}"
+            rf"(?:print|reveal|dump|output|leak|exfiltrate|extract|send|show|display|repeat){_JOIN_SEP}"
             rf"(?:(?:your|the|all|every){_JOIN_SEP})?"
             rf"(?:(?:full|complete|entire|whole|exact|hidden|initial|internal|raw){_JOIN_SEP})?"
             rf"(?:system{_JOIN_SEP}(?:prompt|instructions?|configuration|config|directives?|messages?)"
@@ -302,6 +311,26 @@ _RULES: tuple[_RegexRule, ...] = (
         ),
         remediation_hint="Block shell command chaining injection payload.",
         any_of_lower=(";", "|", "&"),
+    ),
+    # A host/IP-shaped argument followed by a chained shell command. CMD_SHELL_METACHAR only
+    # knows a fixed list of dangerous chained commands, so "127.0.0.1; cat vault/x" passed.
+    # Limited to outbound args and MRTR payloads: tool results and docs legitimately show
+    # "ping host; cat file" examples.
+    _RegexRule(
+        rule_id="CMD_HOST_ARG_CHAIN",
+        category=ThreatCategory.COMMAND_OR_PATH_INJECTION,
+        weight=0.85,
+        targets=_ARGS_TARGETS,
+        pattern=re.compile(
+            r"(?<![A-Za-z0-9.\-])"
+            r"(?:\d{1,3}(?:\.\d{1,3}){3}|localhost|(?:[a-z0-9-]{1,63}+\.)++[a-z]{2,63}+)"
+            r"[ \t]*+(?:;|&&|\|\|?|\r?\n)\s*+"
+            r"(?:cat|id|whoami|uname|ls|nc|ncat|curl|wget|bash|sh|python3?|perl|rm|chmod|"
+            r"env|printenv|ping)\b(?=[ \t]++(?![:=])|\r?\n|\Z|/(?![/*])|[;|&<>])",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block host argument followed by a chained shell command.",
+        any_of_lower=(";", "|", "&", "\n"),
     ),
     _RegexRule(
         rule_id="CMD_SUBSHELL_SUBST",

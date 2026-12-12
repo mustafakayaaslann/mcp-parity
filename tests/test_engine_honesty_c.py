@@ -1147,6 +1147,8 @@ def test_er2_rule_any_of_lower_prefilter_soundness_fuzz() -> None:
         '"private_key": "value"',
         "paste your api_key here",
         '"url": "https://phish.example/login"',
+        "127.0.0.1; cat vault/flag.txt",
+        "localhost && id",
     ]
 
     rng = random.Random(20261125)

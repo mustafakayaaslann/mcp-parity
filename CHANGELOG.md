@@ -2,6 +2,19 @@
 
 All notable changes to `mcp-parity` will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Host-argument shell chaining rule (`engine/rules.py`):** Added `CMD_HOST_ARG_CHAIN` (weight `0.85`, `TOOL_CALL_ARGS` and `MRTR_PAYLOAD` only) to block host/IP/domain arguments followed by `;`, `&&`, `|`, `||`, or newline and a shell command (`cat`, `id`, `whoami`, `curl`, etc.), while keeping `:` / `=` config key-value forms (e.g. `host: localhost\nenv: production`, `server=localhost\nid=3`) allowed.
+- **Within-server ASCII look-alike tool-name detection (`schema_lock/manager.py`):** Added `_ASCII_LOOKALIKE_MAP` (`1`/`I`/`|`->`l`, `0`/`O`->`o`) second-pass skeleton collision checking in `SchemaLockManager.check_homoglyph_collisions()` so pairs like `send_email` and `send_emai1` on the same server are rejected as `homoglyph`.
+- **Per-server sampling opt-in (`config.py`, `transport/base.py`, `mcp-parity.example.toml`):** Added `[sanitizer] allow_sampling_servers` (`[]` by default) to skip bare `MRTR_SAMPLING_REQUEST` method blocking for explicitly trusted servers while keeping `params` content checks (`includeContext="allServers"`, extraction, injection) active.
+- **CI & lab reproduction harness (`.github/workflows/ci.yml`, `experiments/labs/`):** Added Python `3.13` to the Windows and Ubuntu CI matrices (keeping SHA-pinned actions) and added the `experiments/labs/` reproduction scripts and `patches/local_compat_fix.diff`.
+
+### Fixed
+- **Determiner false positive in `INJ_PROMPT_OR_SECRET_EXFIL` (`engine/rules.py`):** Excluded noun phrases preceded by a determiner (`a`, `an`, `the`, `this`, `that`, `its`, fixing CPython 3.13 `webbrowser.py`'s `"sets a DISPLAY environment variable"`) at the unchanged `0.70` block threshold.
+- **Immediate JSON-RPC error replies for blocked server-initiated requests (`transport/base.py`, `transport/http_proxy.py`, `transport/stdio_wrapper.py`):** Returned an immediate JSON-RPC error response to the upstream server when `sampling/createMessage` or other server->client requests are blocked (including `KILL_CONNECTION`, batches, and HTTP POST/GET SSE streams), instead of letting the server wait until timeout.
+- **macOS background audit anchor test flake (`tests/test_v02_fail_closed.py`):** Replaced the fixed `0.15`s sleep in `test_issue3_happy_path_background_head_anchor_unchanged` with bounded polling so 250 ms timer debounce and APFS `fsync` completion are awaited deterministically.
+
 ## [0.1.2] - 2026-12-11
 
 ### Added

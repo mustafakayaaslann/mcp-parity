@@ -1,0 +1,11 @@
+# Upstream lab clones
+.cache/
+# Raw traffic captures contain lab flags and fixture secrets
+*.jsonl
+results/raw/
+# Approval databases written by mcp-context-protector
+rival_servers.json
+rival_goat_servers.json
+servers.json
+goat_servers.json
+__pycache__/

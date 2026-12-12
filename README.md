@@ -125,6 +125,7 @@ See `mcp-parity <command> --help` and [mcp-parity.example.toml](mcp-parity.examp
 - **In scope:** a malicious or compromised MCP server, poisoned tool output, schema changes after pinning, cross-server name collisions, secret exfiltration through tool traffic, and network attackers against the HTTP proxy.
 - **Out of scope:** an attacker running as the same OS user. Such a process can read the local key file, edit the client config, or roll back state. Use operator keys from the environment and ship audit logs to an external system if this matters to you.
 - **Without inbound auth** (`require_inbound_auth = false`) the HTTP proxy assumes a single local user. Do not expose it on a shared network.
+- **Server-initiated sampling** (`sampling/createMessage`) is blocked by default. Servers listed in `[sanitizer] allow_sampling_servers` lose method-level sampling blocking (leaving only best-effort `params` content checks) and should only be trusted servers.
 - An MCP server runs with your user's permissions. mcp-parity controls what passes through the protocol (including blocking standalone UTS #39 mixed-script tool names by default, configurable via `[schema_lock] allow_mixed_script_tool_names`); it is not a sandbox for what the server does on your disk or network, so code-only rug-pulls with unchanged schemas (`a2`) and plain-prose poisoning without trigger syntax (`b2`/`c2b`) remain out of reach.
 
 ## How this was built

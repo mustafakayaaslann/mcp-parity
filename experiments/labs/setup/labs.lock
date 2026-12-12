@@ -1,0 +1,7 @@
+# Upstream labs, pinned to the commits used for the published numbers.
+DVMCP_REPO=https://github.com/harishsg993010/damn-vulnerable-MCP-server
+DVMCP_COMMIT=cdc4c6b5
+MCPGOAT_REPO=https://github.com/SabyasachiDhal/MCPGoat
+MCPGOAT_COMMIT=80ceaf7f
+RIVAL_REPO=https://github.com/trailofbits/mcp-context-protector
+RIVAL_COMMIT=05e56c1

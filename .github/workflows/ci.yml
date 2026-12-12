@@ -12,9 +12,13 @@ permissions:
 
 jobs:
   test-windows:
-    name: Windows (Python 3.12)
+    name: Windows (Python ${{ matrix.python-version }})
     runs-on: windows-latest
     continue-on-error: false
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
     env:
       PYTHONUTF8: "1"
       _TYPER_FORCE_DISABLE_TERMINAL: "1"
@@ -24,10 +28,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python 3.12
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       - name: Set state dir
         shell: pwsh
@@ -46,8 +50,12 @@ jobs:
           --deselect "tests/test_final_audit.py::test_same_size_external_edit_on_last_and_first_line_detected_live"
 
   test-ubuntu:
-    name: Ubuntu (Python 3.12)
+    name: Ubuntu (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
     env:
       PYTHONUTF8: "1"
       _TYPER_FORCE_DISABLE_TERMINAL: "1"
@@ -57,10 +65,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python 3.12
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       - name: Set state dir
         shell: bash

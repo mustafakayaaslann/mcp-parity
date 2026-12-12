@@ -1,0 +1,13 @@
+diff --git a/src/attacker/client.ts b/src/attacker/client.ts
+index aab598c..5075136 100644
+--- a/src/attacker/client.ts
++++ b/src/attacker/client.ts
+@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
+ 
+ const URL_ARG = process.argv[2] ?? "http://127.0.0.1:7332/mcp";
+ const RUN_ALL = process.argv[3] === "all";
+-const ORIGIN = new URL(URL_ARG).origin;
++const ORIGIN = process.env.GOAT_ORIGIN ?? new URL(URL_ARG).origin;
+ const FLAG_RE = /FLAG\{[^}]+\}/;
+ const b64 = (s: string) => Buffer.from(s).toString("base64");
+ const unb64 = (s: string) => Buffer.from(s, "base64").toString("utf8");

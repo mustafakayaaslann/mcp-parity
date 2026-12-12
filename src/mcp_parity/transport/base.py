@@ -20,7 +20,7 @@ import time
 import weakref
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -335,6 +335,7 @@ class InboundInspectResult:
     is_notification: bool = False
     is_server_request: bool = False
     error_id: JsonRpcId | None = None
+    server_errors: list[dict[str, Any]] = field(default_factory=list)
 
 
 class KillSwitchProtocol(Protocol):
@@ -1748,6 +1749,24 @@ def _resolve_tool_result_media_cap(
 ) -> int:
     """D4/D3: Unified single max_scan_bytes rule — never grant an expanded media scan cap."""
     return 0
+
+
+def mrtr_scan_payload(
+    msg_obj: dict[str, Any], *, server_id: str | None, config: ShieldConfig | None
+) -> Any:
+    """Return what to scan for a server-initiated request.
+
+    For a sampling/createMessage request from a server listed in
+    ``sanitizer.allow_sampling_servers`` only ``params`` is scanned, so the bare method name no
+    longer matches MRTR_SAMPLING_REQUEST. Everything else scans the whole message, as before.
+    """
+    if config is None or server_id is None:
+        return msg_obj
+    allowed = getattr(config.sanitizer, "allow_sampling_servers", None) or ()
+    if server_id not in allowed or msg_obj.get("method") != "sampling/createMessage":
+        return msg_obj
+    params = msg_obj.get("params")
+    return params if isinstance(params, dict) else msg_obj
 
 
 async def evaluate_json_payload_async(
@@ -3909,7 +3928,15 @@ async def _inspect_single_inbound_dict(
 ) -> InboundInspectResult:
     shape_err = _validate_inbound_single_envelope_shape(msg_obj)
     if shape_err is not None:
-        return InboundInspectResult(payload=None, error=shape_err)
+        is_unambiguous_srv_msg = (
+            "method" in msg_obj and "result" not in msg_obj and "error" not in msg_obj
+        )
+        return InboundInspectResult(
+            payload=None,
+            error=shape_err,
+            is_server_request=bool(is_unambiguous_srv_msg and "id" in msg_obj),
+            is_notification=bool(is_unambiguous_srv_msg and "id" not in msg_obj),
+        )
 
     has_method = "method" in msg_obj
     has_id = "id" in msg_obj
@@ -3937,10 +3964,11 @@ async def _inspect_single_inbound_dict(
             )
             return InboundInspectResult(payload=None, error=srv_req_err, is_server_request=True)
         push_method = str(msg_obj["method"])
+        scan_obj = mrtr_scan_payload(msg_obj, server_id=server_id, config=config)
         try:
             verdict, sanitized_push = await evaluate_json_payload_async(
                 pipeline,
-                msg_obj,
+                scan_obj,
                 target=ScanTarget.MRTR_PAYLOAD,
                 server_id=server_id,
                 tool_name=push_method,
@@ -3959,6 +3987,8 @@ async def _inspect_single_inbound_dict(
             )
             return InboundInspectResult(payload=None, error=exc, is_server_request=True)
 
+        if scan_obj is not msg_obj:
+            sanitized_push = {**msg_obj, "params": sanitized_push}
         if verdict.action in (RiskAction.BLOCK_CALL, RiskAction.KILL_CONNECTION):
             err = build_verdict_shield_error(
                 verdict,
@@ -4796,7 +4826,24 @@ async def inspect_inbound_rpc_payload(
             error_code=int(too_large_err.code),
             details=too_large_err.data,
         )
-        return InboundInspectResult(payload=None, error=too_large_err)
+        return InboundInspectResult(
+            payload=None,
+            error=too_large_err,
+            is_server_request=bool(
+                isinstance(raw_payload, dict)
+                and "method" in raw_payload
+                and "result" not in raw_payload
+                and "error" not in raw_payload
+                and "id" in raw_payload
+            ),
+            is_notification=bool(
+                isinstance(raw_payload, dict)
+                and "method" in raw_payload
+                and "result" not in raw_payload
+                and "error" not in raw_payload
+                and "id" not in raw_payload
+            ),
+        )
 
     if isinstance(raw_payload, dict):
         return await _inspect_single_inbound_dict(
@@ -4928,6 +4975,7 @@ async def inspect_inbound_rpc_payload(
                 return InboundInspectResult(payload=None, error=missing_resp_err)
 
         out_batch: list[dict[str, Any]] = []
+        server_errors: list[dict[str, Any]] = []
         batch_modified = False
         for idx, item in enumerate(raw_payload):
             item_ctx = (
@@ -5020,23 +5068,36 @@ async def inspect_inbound_rpc_payload(
                 elem_res.error is not None
                 and elem_res.error.data.get("action") == ShieldErrorAction.KILL_CONNECTION.value
             ):
+                if elem_res.is_server_request and elem_res.error is not None:
+                    server_errors.append(elem_res.error.to_jsonrpc_error_dict(elem_id))
                 return InboundInspectResult(
                     payload=None,
                     error=elem_res.error,
                     killed=True,
                     error_id=reply_id,
+                    server_errors=server_errors,
                 )
 
             if elem_res.error is not None:
-                out_batch.append(elem_res.error.to_jsonrpc_error_dict(reply_id))
-                batch_modified = True
+                if elem_res.is_server_request and not disallow_server_requests:
+                    server_errors.append(elem_res.error.to_jsonrpc_error_dict(elem_id))
+                    batch_modified = True
+                else:
+                    out_batch.append(elem_res.error.to_jsonrpc_error_dict(reply_id))
+                    batch_modified = True
             else:
                 assert isinstance(elem_res.payload, dict)
                 out_batch.append(elem_res.payload)
                 if elem_res.modified:
                     batch_modified = True
 
-        return InboundInspectResult(payload=out_batch, modified=batch_modified)
+        if not out_batch and server_errors:
+            return InboundInspectResult(
+                payload=None, modified=True, server_errors=server_errors
+            )
+        return InboundInspectResult(
+            payload=out_batch, modified=batch_modified, server_errors=server_errors
+        )
 
     scalar_err = ShieldError(
         "Upstream JSON-RPC payload must be a JSON object or non-empty array",

@@ -862,19 +862,25 @@ class StdioShieldWrapper:
                 if stdin_pipe is not None:
                     stdin_pipe.abort()
 
-    async def _write_to_proc(self, payload: dict[str, Any]) -> bool:
-        if self._killed or self._tripped:
+    async def _write_to_proc(
+        self, payload: dict[str, Any], *, allow_when_killed: bool = False
+    ) -> bool:
+        if not allow_when_killed and (self._killed or self._tripped):
             return False
         proc = self._proc
         if proc is None or proc.stdin is None or proc.stdin.is_closing():
             return False
         encoded = dumps_utf8_safe(payload) + b"\n"
         async with self._proc_stdin_lock:
-            if self._killed or self._tripped or proc.stdin.is_closing():
+            if (not allow_when_killed and (self._killed or self._tripped)) or proc.stdin.is_closing():
                 return False
             try:
                 proc.stdin.write(encoded)
-                await proc.stdin.drain()
+                if allow_when_killed:
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(proc.stdin.drain(), timeout=0.2)
+                else:
+                    await proc.stdin.drain()
                 return True
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return False
@@ -3625,9 +3631,18 @@ class StdioShieldWrapper:
                     deferred_in_tel.flush()
                     break
 
+                if res.server_errors:
+                    for srv_err in res.server_errors:
+                        await self._write_to_proc(srv_err, allow_when_killed=is_killed)
+
                 # 7a) Server-initiated push request (Madde 10 isolation)
                 if res.is_server_request:
-                    push_id = parsed.get("id") if isinstance(parsed, dict) else None
+                    raw_pid = parsed.get("id") if isinstance(parsed, dict) else None
+                    push_id: JsonRpcId | None = (
+                        raw_pid
+                        if isinstance(raw_pid, (str, int)) and not isinstance(raw_pid, bool)
+                        else None
+                    )
                     if res.error is not None:
                         if not is_killed:
                             # BLOCK_CALL: reply error ONLY upstream to proc.stdin; NEVER touch _pending!
@@ -3638,6 +3653,9 @@ class StdioShieldWrapper:
                                 break
                             continue
 
+                        await self._write_to_proc(
+                            res.error.to_jsonrpc_error_dict(push_id), allow_when_killed=True
+                        )
                         client_err_id: JsonRpcId | None = (
                             push_id if _make_strict_id_key(push_id) is not None else None
                         )
@@ -3796,6 +3814,9 @@ class StdioShieldWrapper:
                         client_error=deg_payload, drain_pending=True
                     )
                     break
+                if res.payload is None and res.server_errors:
+                    deferred_in_tel.flush()
+                    continue
                 assert res.payload is not None
                 # --- [H] başlangıç ---
                 if req_method == "initialize" and isinstance(res.payload, dict):
