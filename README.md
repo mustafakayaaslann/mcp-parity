@@ -162,6 +162,15 @@ Setup scripts and scoring tools are in [experiments/labs/](https://github.com/mu
 
 ## Quickstart (Windows 11, Python 3.12, PowerShell)
 
+Install the released package from PyPI:
+
+```powershell
+pip install mcp-parity
+mcp-parity --help
+```
+
+Or work from a clone:
+
 ```powershell
 git clone https://github.com/mustafakayaaslann/mcp-parity
 cd mcp-parity
@@ -222,6 +231,12 @@ The full threat model, the enforcement details and the external dataset measurem
 ## How this was built
 
 I designed and directed this project with AI coding agents (Gemini and Claude models) doing most of the code writing. Most of the work went into checking it: several rounds of independent security review where one model attacked code written by another, property-based fuzzing, a coverage-guided fuzzer, a Node.js MCP SDK client to look for parser differences, and mutation testing of the security-critical modules. The test suite has 900+ tests. Every claim in this README should be backed by a test or a script in the repository. If one isn't, that is a bug, and I would like to hear about it.
+
+## Feedback and contributing
+
+- **Bugs and feature requests:** open an issue at https://github.com/mustafakayaaslann/mcp-parity/issues (templates for bug reports and for false positives or bypasses).
+- **Security vulnerabilities:** do not open a public issue; follow [SECURITY.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/SECURITY.md).
+- **Contributing code or docs:** see [CONTRIBUTING.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/CONTRIBUTING.md) for the process, the test-first rule and how to run the tests.
 
 ## License
 

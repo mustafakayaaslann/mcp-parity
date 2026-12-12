@@ -42,6 +42,7 @@ Target response times for reports:
 - **Initial assessment and severity classification (triage):** within **7 days**.
 - **Status update and fix timeline:** within **14 days**.
 - **Coordinated disclosure (embargo):** we ask that the finding be kept private until a fix is released or until at most **90 days** have passed since the report, whichever comes first.
+- **Release notes:** every release that fixes a publicly known vulnerability lists it, with its CVE or GitHub Security Advisory (GHSA) ID, in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
