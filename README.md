@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/mcp-parity-lockup-dark.svg">
-    <img alt="mcp-parity" src="docs/brand/mcp-parity-lockup-light.svg" width="340">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/mustafakayaaslann/mcp-parity/main/docs/brand/mcp-parity-lockup-dark.svg">
+    <img alt="mcp-parity" src="https://raw.githubusercontent.com/mustafakayaaslann/mcp-parity/main/docs/brand/mcp-parity-lockup-light.svg" width="340">
   </picture>
 </p>
 
@@ -12,7 +12,7 @@ and keeps a tamper-evident record of what happened.</p>
 <p align="center">
   <a href="https://github.com/mustafakayaaslann/mcp-parity/releases"><img alt="Release" src="https://img.shields.io/github/v/release/mustafakayaaslann/mcp-parity?style=flat-square&color=2E2BD6&label=release&include_prereleases"></a>
   <a href="https://github.com/mustafakayaaslann/mcp-parity/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/mustafakayaaslann/mcp-parity/ci.yml?style=flat-square&label=CI"></a>
-  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-0E1116?style=flat-square"></a>
+  <a href="https://github.com/mustafakayaaslann/mcp-parity/blob/main/LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-0E1116?style=flat-square"></a>
   <img alt="Python 3.12 | 3.13" src="https://img.shields.io/badge/python-3.12%20%7C%203.13-0E1116?style=flat-square">
   <img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-2E2BD6?style=flat-square">
   <a href="https://scorecard.dev/viewer/?uri=github.com/mustafakayaaslann/mcp-parity"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/mustafakayaaslann/mcp-parity/badge?style=flat-square"></a>
@@ -23,32 +23,24 @@ and keeps a tamper-evident record of what happened.</p>
 -->
 A local runtime security proxy for the Model Context Protocol (MCP). It sits between your AI client and your MCP servers, pins every server's tool definitions with a cryptographic lockfile, checks the traffic in both directions, and closes the session when something changes that shouldn't.
 
-[Türkçe README](README.tr.md)
+[Türkçe README](https://github.com/mustafakayaaslann/mcp-parity/blob/main/README.tr.md)
 
-![mcp-parity demo: pinned schemas, ALLOW, BLOCK_CALL on prompt injection, verified audit chain](docs/demo/demo.gif)
+![mcp-parity demo: pinned schemas, ALLOW, BLOCK_CALL on prompt injection, verified audit chain](https://raw.githubusercontent.com/mustafakayaaslann/mcp-parity/main/docs/demo/demo.gif)
 
 > [!CAUTION]
-> **Early alpha (0.1.x). Do not use it as your only protection.**
+> **Early alpha (0.2.x). Do not use it as your only protection.**
 > Most manual testing has been done on Windows 11 with Python 3.12. The test suite also runs in CI on Ubuntu (Python 3.12 and 3.13) and macOS (Python 3.12).
 
-## Known issues (0.1.2 and `main`)
+## Known issues (0.2.0)
 
 - `requestState` binding for multi-round-trip requests is enforced on the HTTP proxy, not on the stdio wrapper.
 - The text scanner is best-effort. It misses paraphrased prompt injections (`b2`), plain-prose description steering (`c2b`), and anything outside English and Turkish (numbers below).
 - Code-only server rug-pulls that alter backend behavior without changing `tools/list` schemas or wire responses (`a2`) are outside protocol-boundary visibility.
-- In 0.1.2, a blocked server `sampling/createMessage` request makes the tool call wait until it times out. `main` sends the server an immediate error instead, but right after connecting through the HTTP `proxy` the request can still be dropped upstream and time out (see Lab results below). A fix is in review.
 - Live detection of a same-size external edit to the audit log can miss the change on Windows when the edit lands within the filesystem's timestamp resolution. `mcp-parity audit --verify-chain` still detects it because every entry is HMAC-chained.
 
-Fixed on `main` after 0.1.2 (they ship with the next release):
+Fixes that shipped in 0.2.0 (fail-closed key, ONNX and audit anchor handling, the strict-mode pin gate for resources and prompts, and the connect-time sampling race) are listed in [CHANGELOG.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/CHANGELOG.md).
 
-- An unreadable or corrupt `~/.mcp-parity/integrity.key` (or a state directory that is not writable) now stops `pin`, `wrap` and `proxy` instead of continuing with a temporary in-memory key.
-- An enabled ONNX classifier that cannot be loaded now fails at startup instead of being skipped silently.
-- Background audit anchor write errors now mark the log as degraded and stop traffic.
-
-  The three fixes above have regression tests in `tests/test_v02_fail_closed.py`.
-- In strict mode, `resources/read`, `resources/list`, `resources/templates/list`, `resources/subscribe` and `prompts/get` are now blocked on a server that is not pinned or whose pin was rejected (regression tests in `tests/test_strict_resources_gate.py`).
-
-Found something else? Please report it privately through GitHub's "Report a vulnerability" (see [SECURITY.md](SECURITY.md)).
+Found something else? Please report it privately through GitHub's "Report a vulnerability" (see [SECURITY.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/SECURITY.md)).
 
 ### Note for security scanners
 
@@ -76,7 +68,7 @@ You inspect an MCP server, it looks fine, you add it to your client. Nothing sto
 
 ## Honest numbers
 
-Measured on unmodified public datasets with the default configuration. Full details and reproduction steps are in [BENCHMARKS.md](BENCHMARKS.md).
+Measured on unmodified public datasets with the default configuration. Full details and reproduction steps are in [BENCHMARKS.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/BENCHMARKS.md).
 
 | Dataset | Result |
 | --- | --- |
@@ -91,7 +83,7 @@ The scanner catches canonical "ignore previous instructions" patterns and encode
 
 ## Real-world results
 
-Tested in `v0.1.1` with default settings across three experiments — full report, raw CSVs, and reproduction scripts in [experiments/realworld/REPORT.md](experiments/realworld/REPORT.md):
+Tested in `v0.1.1` with default settings across three experiments — full report, raw CSVs, and reproduction scripts in [experiments/realworld/REPORT.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/experiments/realworld/REPORT.md):
 - **Live compatibility (`N=50` calls/server):** `8/8` `stdio` servers (`wrap`, median overhead `+13.25` to `+14.96 ms` on fast local servers) and `1/1` Streamable HTTP server (`proxy`, `50/50` timed calls, `+0.62 ms` median overhead; fixed from `4/50` in `v0.1.0`) passed `pin`, `verify`, `tools/call`, and `audit --verify-chain` with `0` false positives.
 - **Public attack replicas (`10` sub-cases across `5` families):** `7/10` blocked (`a1` schema rug-pull, `b1`/`c2a` `<IMPORTANT>` poisoning & steering, `c1` shared-lockfile shadowing, `d1`/`d2` shared & standalone mixed-script homoglyphs, `e` env harvesting/canary leak; up from `6/10` in `v0.1.0`).
 - **Honest limits (`3/10` missed):** code-only backend rug-pulls with unchanged wire schemas (`a2`), paraphrased natural-language tool poisoning (`b2`), and plain-prose cross-tool description steering (`c2b`).
@@ -115,7 +107,7 @@ Commit `decaa54`. All 15 flags were reachable by attacking the servers directly.
 
 `pin` rejected 3 of the 15 servers (exit code 3) because of poisoned tool descriptions. In the live `proxy` run, every step got the same verdict as in the replay. "Blocked the attack" means the injected or poisoned step was stopped. In challenges 1, 2, 4, 5 and 6 the scripted attack client then reads the secret resource directly, which is what the injected text asks the agent to do. At `decaa54`, parity did not block a `resources/read` by its URI, also not on a server whose `pin` was rejected. Only in challenges 9 and 10 did no flag reach the client.
 
-Fixed after this measurement: in strict mode (the default), parity now blocks `resources/read`, `resources/list`, `resources/templates/list`, `resources/subscribe` and `prompts/get` on a server that is not pinned or whose pin was rejected. The DVMCP numbers above have not been re-measured with this fix yet.
+Fixed after this measurement, in 0.2.0: in strict mode (the default), parity now blocks `resources/read`, `resources/list`, `resources/templates/list`, `resources/subscribe` and `prompts/get` on a server that is not pinned or whose pin was rejected. The DVMCP numbers above have not been re-measured with this fix yet.
 
 ### MCPGoat (26 vulnerabilities, 3 levels)
 
@@ -137,7 +129,7 @@ Notable misses:
 
 ### False alarms
 
-At MCPGoat's Secure level (commit `decaa54`), `pin` accepted all 29 tools with no findings. Of 323 replayed calls, 1 was flagged: the attack client's own command-injection argument (`127.0.0.1` followed by a newline and a second command), which is an attack, not a false alarm. In the live `proxy` run there was one false alarm: parity blocked the server's legitimate `sampling/createMessage` request. The server now gets an immediate error reply (21 to 31 ms per tool call in 8 calls; at the previous measurement, commit `0142c84`, it waited 30 s for a timeout). Sampling can be allowed per server with `allow_sampling_servers`. In our probe, 4 of 6 calls made right after connecting still waited 30 s and ended in a timeout; with a 100 ms pause after connecting, 6 of 6 got the immediate error. We found the cause after this measurement: right after connecting, the proxy could forward the client's first `tools/call` upstream before the client's GET event stream, and a server that sends `sampling/createMessage` only on that stream dropped the request, so it never reached parity. A fix is in review; these counts have not been re-measured with it.
+At MCPGoat's Secure level (commit `decaa54`), `pin` accepted all 29 tools with no findings. Of 323 replayed calls, 1 was flagged: the attack client's own command-injection argument (`127.0.0.1` followed by a newline and a second command), which is an attack, not a false alarm. In the live `proxy` run there was one false alarm: parity blocked the server's legitimate `sampling/createMessage` request. The server now gets an immediate error reply (21 to 31 ms per tool call in 8 calls; at the previous measurement, commit `0142c84`, it waited 30 s for a timeout). Sampling can be allowed per server with `allow_sampling_servers`. In our probe, 4 of 6 calls made right after connecting still waited 30 s and ended in a timeout; with a 100 ms pause after connecting, 6 of 6 got the immediate error. We found the cause after this measurement: right after connecting, the proxy could forward the client's first `tools/call` upstream before the client's GET event stream, and a server that sends `sampling/createMessage` only on that stream dropped the request, so it never reached parity. The fix ships in 0.2.0; these counts have not been re-measured with it.
 
 On ordinary servers (commit `decaa54`, the official reference servers: filesystem, memory, everything, sequential-thinking, git, fetch, time, and the tool list of Playwright MCP):
 
@@ -168,7 +160,7 @@ parity decides without a human prompt; mcp-context-protector asks a human to app
 
 ### Reproducing
 
-Setup scripts and scoring tools are in [experiments/labs/](experiments/labs/). Run the shell scripts there with `bash`. Raw traffic captures are not committed because they contain the labs' flags.
+Setup scripts and scoring tools are in [experiments/labs/](https://github.com/mustafakayaaslann/mcp-parity/tree/main/experiments/labs/). Run the shell scripts there with `bash`. Raw traffic captures are not committed because they contain the labs' flags.
 
 ## Quickstart (Windows 11, Python 3.12, PowerShell)
 
@@ -217,11 +209,11 @@ $env:MCP_PARITY_LOCK_KEY  = "<at least 32 random bytes>"
 $env:MCP_PARITY_AUDIT_KEY = "<a different 32+ byte secret>"
 ```
 
-See `mcp-parity <command> --help` and [mcp-parity.example.toml](mcp-parity.example.toml) for all options.
+See `mcp-parity <command> --help` and [mcp-parity.example.toml](https://github.com/mustafakayaaslann/mcp-parity/blob/main/mcp-parity.example.toml) for all options.
 
 ## Threat model in short
 
-The full threat model, the enforcement details and the external dataset measurements are in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+The full threat model, the enforcement details and the external dataset measurements are in [docs/THREAT_MODEL.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/docs/THREAT_MODEL.md).
 
 - **In scope:** a malicious or compromised MCP server, poisoned tool output, schema changes after pinning, cross-server name collisions, secret exfiltration through tool traffic, and network attackers against the HTTP proxy.
 - **Out of scope:** an attacker running as the same OS user. Such a process can read the local key file, edit the client config, or roll back state. Use operator keys from the environment and ship audit logs to an external system if this matters to you.
@@ -235,4 +227,4 @@ I designed and directed this project with AI coding agents (Gemini and Claude mo
 
 ## License
 
-AGPL-3.0-only. See [LICENSE](LICENSE) and [NOTICE](NOTICE). For a commercial license outside the AGPL terms, contact mcpparity@gmail.com. Contributions need a CLA, see [CONTRIBUTING.md](CONTRIBUTING.md).
+AGPL-3.0-only. See [LICENSE](https://github.com/mustafakayaaslann/mcp-parity/blob/main/LICENSE) and [NOTICE](https://github.com/mustafakayaaslann/mcp-parity/blob/main/NOTICE). For a commercial license outside the AGPL terms, contact mcpparity@gmail.com. Contributions need a CLA, see [CONTRIBUTING.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/CONTRIBUTING.md).

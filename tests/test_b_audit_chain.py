@@ -102,6 +102,9 @@ def test_audit_head_sidecar_middle_deletion_insertion_and_file_deletion(
 
     logger = AuditLogger(log)
     _log_three_events(logger)
+    # Stop the debounced background anchor writer before the test rewrites
+    # the files; on Windows a late timer write holds .head open (WinError 32).
+    logger.close()
     assert head.exists(), f"Expected sidecar file {head} to be created"
 
     # CLI --verify-chain exits 0 when valid
