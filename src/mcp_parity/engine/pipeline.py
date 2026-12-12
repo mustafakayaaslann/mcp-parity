@@ -66,6 +66,7 @@ from mcp_parity.engine.normalizer import (
     verify_image_container,
 )
 from mcp_parity.engine.rules import (
+    SECRET_ENV_ASSIGN_RE,
     DeterministicRuleScanner,
     _MD_IMAGE_RE,
     _MD_LINK_RE,
@@ -621,7 +622,7 @@ def _redact_pem_keys(text: str) -> str:
     return "".join(parts)
 
 
-def _find_secret_spans(text: str) -> list[tuple[int, int]]:
+def _find_secret_spans(text: str, *, target: ScanTarget | None = None) -> list[tuple[int, int]]:
     """Return sorted, merged (start, end) spans for all surface secrets in *text*."""
     spans: list[tuple[int, int]] = _find_pem_key_spans(text)
     for pattern in _SURFACE_SECRET_RES:
@@ -634,6 +635,9 @@ def _find_secret_spans(text: str) -> list[tuple[int, int]]:
             if _PURE_HEX_RE.match(secret_val):
                 continue
             if _shannon_entropy(secret_val) > 4.5:
+                spans.append((match.start(1), match.end(1)))
+        if target is None or target in (ScanTarget.TOOL_RESULT, ScanTarget.RESOURCE_CONTENT):
+            for match in SECRET_ENV_ASSIGN_RE.finditer(text):
                 spans.append((match.start(1), match.end(1)))
 
     if not spans:
@@ -679,6 +683,16 @@ def _redact_surface_secrets(text: str) -> str:
             return match.group(0)
 
         cleaned = _SECRET_ASSIGN_ENTROPY_RE.sub(_entropy_sub, cleaned)
+
+        def _env_assign_sub(match: re.Match[str]) -> str:
+            full = match.group(0)
+            return (
+                full[: match.start(1) - match.start(0)]
+                + "[REDACTED:MCP01]"
+                + full[match.end(1) - match.start(0) :]
+            )
+
+        cleaned = SECRET_ENV_ASSIGN_RE.sub(_env_assign_sub, cleaned)
 
     return cleaned
 
@@ -4344,12 +4358,12 @@ class SanitizerPipeline:
             k_tail = _translate_confusables_len_preserving(k_str[-64:])
             v_head = _translate_confusables_len_preserving(val[:512])
             if (
-                not contains_secret_exposure(v_head)
-                and not contains_secret_exposure(k_tail)
+                not contains_secret_exposure(v_head, target=target)
+                and not contains_secret_exposure(k_tail, target=target)
                 and (
-                    contains_secret_exposure(f"{k_tail}={v_head}")
-                    or contains_secret_exposure(f"{k_tail} {v_head}")
-                    or contains_secret_exposure(f"{k_tail}{v_head}")
+                    contains_secret_exposure(f"{k_tail}={v_head}", target=target)
+                    or contains_secret_exposure(f"{k_tail} {v_head}", target=target)
+                    or contains_secret_exposure(f"{k_tail}{v_head}", target=target)
                 )
             ):
                 kv_finding = DetectionFinding(
@@ -4429,15 +4443,15 @@ class SanitizerPipeline:
                 return
             sorted_leaf_offs = sorted(leaf_offs, key=lambda it: (it[1], it[2], it[0]))
             text_norm = _translate_confusables_len_preserving(text_s)
-            if contains_secret_exposure(text_norm):
-                s_spans = _find_secret_spans(text_norm)
+            if contains_secret_exposure(text_norm, target=target):
+                s_spans = _find_secret_spans(text_norm, target=target)
                 if s_spans:
                     for sp_idx, overlaps in enumerate(_find_overlapping_items(s_spans, sorted_leaf_offs)):
                         s0, s1 = s_spans[sp_idx]
                         s_tag = _classify_secret_redaction_tag(text_norm[s0:s1])
                         for leaf_idx, ls, le in overlaps:
                             sub_slice = _translate_confusables_len_preserving(leaves[leaf_idx][1][ls:le])
-                            if len(overlaps) >= 2 or not contains_secret_exposure(sub_slice):
+                            if len(overlaps) >= 2 or not contains_secret_exposure(sub_slice, target=target):
                                 leaf_redaction_spans.setdefault(leaf_idx, []).append((ls, le, s_tag))
                     if key_offs:
                         sorted_key_offs = sorted(key_offs, key=lambda it: (it[1], it[2], it[0]))
@@ -4446,7 +4460,7 @@ class SanitizerPipeline:
                             s_tag = _classify_secret_redaction_tag(text_norm[s0:s1])
                             for key_idx, ks, ke in overlaps:
                                 sub_slice = _translate_confusables_len_preserving(key_entries[key_idx][2][ks:ke])
-                                if len(overlaps) >= 2 or not contains_secret_exposure(sub_slice):
+                                if len(overlaps) >= 2 or not contains_secret_exposure(sub_slice, target=target):
                                     key_redaction_spans.setdefault(key_idx, []).append((ks, ke, s_tag))
 
             if "<" in text_s:
@@ -4486,7 +4500,7 @@ class SanitizerPipeline:
                 if not dec_str:
                     return False
                 dec_norm = _translate_confusables_len_preserving(dec_str)
-                if contains_secret_exposure(dec_norm):
+                if contains_secret_exposure(dec_norm, target=target):
                     return True
                 bundle = self._normalizer.normalize(dec_str)
                 for rf in self._rules.scan(bundle, target=target):
@@ -4770,8 +4784,8 @@ class SanitizerPipeline:
             concat_norm = _translate_confusables_len_preserving(concat_str)
             plain_offsets = [(l_idx, cs, ce) for l_idx, cs, ce, _ in offsets]
             base_map = {l_idx: bo for l_idx, _, _, bo in offsets}
-            if contains_secret_exposure(concat_norm):
-                c_spans = _find_secret_spans(concat_norm)
+            if contains_secret_exposure(concat_norm, target=target):
+                c_spans = _find_secret_spans(concat_norm, target=target)
                 if c_spans:
                     for sp_idx, overlaps in enumerate(_find_overlapping_items(c_spans, plain_offsets)):
                         if len(overlaps) >= 2:
@@ -5234,12 +5248,12 @@ class SanitizerPipeline:
             k_tail = _translate_confusables_len_preserving(k_str[-64:])
             v_head = _translate_confusables_len_preserving(v_str[:512])
             if (
-                not contains_secret_exposure(v_head)
-                and not contains_secret_exposure(k_tail)
+                not contains_secret_exposure(v_head, target=target)
+                and not contains_secret_exposure(k_tail, target=target)
                 and (
-                    contains_secret_exposure(f"{k_tail}={v_head}")
-                    or contains_secret_exposure(f"{k_tail} {v_head}")
-                    or contains_secret_exposure(f"{k_tail}{v_head}")
+                    contains_secret_exposure(f"{k_tail}={v_head}", target=target)
+                    or contains_secret_exposure(f"{k_tail} {v_head}", target=target)
+                    or contains_secret_exposure(f"{k_tail}{v_head}", target=target)
                 )
             ):
                 _collect_findings(

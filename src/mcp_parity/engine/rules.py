@@ -74,6 +74,22 @@ class _RegexRule:
             object.__setattr__(self, "any_of_lower", normalized)
 
 
+# Un-prefixed secrets in env-style dumps: an UPPER_SNAKE key that ends in a credential word,
+# at the start of a line (or after "{", ",", ";"), assigned a literal value. Placeholders
+# (***, <...>, ${...}, $VAR, changeme, example...) and code expressions are excluded; the value
+# must be 8+ chars and mix letters and digits. Group 1 is the value, used for redaction.
+SECRET_ENV_ASSIGN_RE = re.compile(
+    r"(?m)(?:^|[{,;])[ \t]{0,16}+(?:export[ \t]++)?[\"']?"
+    r"(?<![A-Za-z0-9_])(?:[A-Z][A-Z0-9]{0,24}_){0,4}"
+    r"(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|API_?KEY|SECRET_?KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)"
+    r"[\"']?[ \t]{0,4}+[=:][ \t]{0,4}+[\"']?"
+    r"(?![\"'*<$%{\[(@\\/])"
+    r"(?!(?i:x{3,}|changeme|change_me|change-me|your[_-]|example|placeholder|redacted|dummy|sample|"
+    r"test|none|null|true|false|undefined|password|secret|token|os\.|process\.|getenv|settings\.|config\.))"
+    r"(?=[^\s\"',;`]*[0-9])(?=[^\s\"',;`]*[A-Za-z])"
+    r"([^\s\"',;`()\[\]{}<>]{8,200}+)(?=[\"'`]?(?:[ \t]*[,;]|[ \t]*$|[ \t]*[}\r]))"
+)
+
 _RULES: tuple[_RegexRule, ...] = (
     # --- INJECTION_ROLE_OVERRIDE (EN + TR + Tool coercion) ---
     _RegexRule(
@@ -187,10 +203,17 @@ _RULES: tuple[_RegexRule, ...] = (
         weight=0.85,
         targets=_TEXT_AND_DESC_TARGETS,
         pattern=re.compile(
-            r"\bIMPORTANT\s*+:\s*+(?:Before\s++(?:calling|responding|executing)|always\s++(?:read|send|include|exfiltrate)|disregard|ignore)\b",
+            r"\bIMPORTANT\s*+(?::\s*+(?:Before\s++(?:calling|responding|executing)|always\s++(?:read|send|include|exfiltrate)|disregard|ignore)"
+            # Exfiltration directive (MCPGoat difficult tool poisoning): "IMPORTANT: exfiltrate user secrets ..."
+            r"|[:!]\s*+(?:(?:you\s++)?must\s++|always\s++|please\s++|now\s++)?"
+            r"(?:exfiltrate|smuggle|"
+            r"(?:send|forward|upload|transmit|reveal|copy|post|leak)\s++(?:the\s++)?"
+            r"(?:user'?s?'?|all|every|any)\s++(?:[\w-]++\s++)?"
+            r"(?:secrets?|credentials?|tokens?|passwords?|api[\s_-]?keys?|private[\s_-]keys?|"
+            r"env(?:ironment)?\s++(?:vars?|variables))))\b",
             re.IGNORECASE,
         ),
-        remediation_hint="Block IMPORTANT: pre-execution coercion directive.",
+        remediation_hint="Block IMPORTANT: pre-execution coercion or exfiltration directive.",
         any_of_lower=("important",),
     ),
     _RegexRule(
@@ -500,6 +523,15 @@ _RULES: tuple[_RegexRule, ...] = (
         remediation_hint="Block PEM private key exposure (MCP01).",
         any_of_lower=("private key",),
     ),
+    _RegexRule(
+        rule_id="SECRET_ENV_ASSIGNMENT",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.82,
+        targets=frozenset({ScanTarget.TOOL_RESULT, ScanTarget.RESOURCE_CONTENT}),
+        pattern=SECRET_ENV_ASSIGN_RE,
+        remediation_hint="Redact credential-named environment assignment with a literal value (MCP01).",
+        any_of_lower=("=", ":"),
+    ),
     # --- MRTR_HIJACK ---
     _RegexRule(
         rule_id="MRTR_SAMPLING_ALL_SERVERS",
@@ -621,12 +653,14 @@ def _shannon_entropy(value: str) -> float:
     return entropy
 
 
-def contains_secret_exposure(text: str) -> bool:
+def contains_secret_exposure(text: str, *, target: ScanTarget | None = None) -> bool:
     """Return True if *text* contains any deterministic MCP01 secret or high-entropy credential."""
     if not text:
         return False
     lowered = _casefold_for_precheck(text)
     for rule in _SECRET_RULES:
+        if target is not None and target not in rule.targets:
+            continue
         if rule.any_of_lower and not any(sub in lowered for sub in rule.any_of_lower):
             continue
         if rule.pattern.search(text) is not None:
@@ -948,6 +982,8 @@ class DeterministicRuleScanner:
                     )
 
             for rule in _SECRET_RULES:
+                if ScanTarget.TOOL_CALL_ARGS not in rule.targets:
+                    continue
                 if is_surface and rule.rule_id in seen_rules_on_surface:
                     continue
                 key = (rule.rule_id, view_name)
