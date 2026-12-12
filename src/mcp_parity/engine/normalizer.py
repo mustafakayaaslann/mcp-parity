@@ -1089,6 +1089,41 @@ def _bounded_zlib_decompress_status(
         return (partial if partial else None), False, True
 
 
+_EMBEDDED_STREAM_MAX_OUT = 262_144
+
+
+def _decompressed_text_from_stream(raw_bytes: bytes) -> str | None:
+    """Return text from a zlib or gzip stream decoded out of base64/hex, bounded to 256 KiB.
+
+    Finding H (0.2.3): base64(zlib(canary)) and base64(gzip(...)) relayed unscanned. Only
+    streams with a valid zlib (RFC 1950) or gzip (RFC 1952) header are tried; headerless raw
+    deflate stays out of scope. Output past the bound is dropped, not scanned further.
+    """
+    if len(raw_bytes) < 8:
+        return None
+    if raw_bytes[:3] == b"\x1f\x8b\x08":
+        wbits = 31
+    elif (raw_bytes[0] & 0x0F) == 8 and (raw_bytes[0] >> 4) <= 7 and (
+        (raw_bytes[0] << 8) | raw_bytes[1]
+    ) % 31 == 0:
+        wbits = 15
+    else:
+        return None
+    try:
+        out = zlib.decompressobj(wbits).decompress(raw_bytes, _EMBEDDED_STREAM_MAX_OUT)
+    except zlib.error:
+        return None
+    if not out:
+        return None
+    decoded = _validate_decoded_bytes(out, min_len=4)
+    if decoded is not None:
+        return decoded
+    runs = extract_embedded_utf8_runs(out, min_run_len=8)
+    if len(out) >= 12:
+        runs.extend(extract_embedded_utf16_runs(out, min_run_len=6))
+    return "\n".join(runs) if runs else None
+
+
 def _bounded_zlib_decompress(
     comp_data: bytes,
     max_out: int = 8_388_608,
@@ -2131,13 +2166,15 @@ _KNOWN_AUDIO_MIMES = frozenset(
 
 _ASCII_LOWER_STR_TRANS = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _ASCII_UPPER_STR_TRANS = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+# Separators an exfiltrating server may splice between canary characters. ",/:;*|" were added
+# in 0.2.3 (finding H): "prty,canary,..." and markdown "**" splits slipped through.
 _CANARY_NORM_STR_TRANS = str.maketrans(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", " \t\r\n-_."
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", " \t\r\n-_.,/:;*|"
 )
 _CANARY_NORM_BYTES_TABLE = bytes.maketrans(
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZ", b"abcdefghijklmnopqrstuvwxyz"
 )
-_CANARY_SEP_BYTES = b" \t\r\n-_."
+_CANARY_SEP_BYTES = b" \t\r\n-_.,/:;*|"
 _SHORT_CANARY_RE_CACHE: dict[str, re.Pattern[str]] = {}
 _SHORT_CANARY_BYTES_RE_CACHE: dict[str, re.Pattern[bytes]] = {}
 
@@ -2145,7 +2182,7 @@ _SHORT_CANARY_BYTES_RE_CACHE: dict[str, re.Pattern[bytes]] = {}
 def _get_short_canary_re(tok_norm: str) -> re.Pattern[str]:
     pat = _SHORT_CANARY_RE_CACHE.get(tok_norm)
     if pat is None:
-        pat = re.compile(r"(?ia)" + r"[ \t\r\n._-]{0,3}+".join(re.escape(c) for c in tok_norm))
+        pat = re.compile(r"(?ia)" + r"[ \t\r\n._,/:;*|-]{0,3}+".join(re.escape(c) for c in tok_norm))
         _SHORT_CANARY_RE_CACHE[tok_norm] = pat
     return pat
 
@@ -2154,7 +2191,7 @@ def _get_short_canary_bytes_re(tok_norm: str) -> re.Pattern[bytes]:
     pat = _SHORT_CANARY_BYTES_RE_CACHE.get(tok_norm)
     if pat is None:
         pat = re.compile(
-            rb"(?i)" + rb"[ \t\r\n._-]{0,3}+".join(re.escape(c.encode("utf-8")) for c in tok_norm)
+            rb"(?i)" + rb"[ \t\r\n._,/:;*|-]{0,3}+".join(re.escape(c.encode("utf-8")) for c in tok_norm)
         )
         _SHORT_CANARY_BYTES_RE_CACHE[tok_norm] = pat
     return pat
@@ -3034,6 +3071,10 @@ def _decode_base64_token(token: str, *, strict_short: bool = False) -> str | Non
     if decoded is not None and decoded != token:
         return decoded
 
+    inflated = _decompressed_text_from_stream(raw_bytes)
+    if inflated is not None and inflated != token:
+        return inflated
+
     # Extract embedded printable text runs, UTF-16 runs, or container metadata from binary-padded payloads (no exemption)
     extracted: list[str] = []
     seen_ext: set[str] = set()
@@ -3666,6 +3707,8 @@ def _extract_candidates(
             except ValueError:
                 continue
             decoded = _validate_decoded_bytes(raw_bytes, min_len=4)
+            if decoded is None:
+                decoded = _decompressed_text_from_stream(raw_bytes)
             if decoded is None and b"\x00" in raw_bytes:
                 runs_u = extract_embedded_utf16_runs(raw_bytes, min_run_len=6)
                 if b"\x00\x00" in raw_bytes:
@@ -3698,6 +3741,8 @@ def _extract_candidates(
                         seen_raw_hex[h_cand] = None
                         continue
                     decoded = _validate_decoded_bytes(raw_bytes, min_len=4)
+                    if decoded is None:
+                        decoded = _decompressed_text_from_stream(raw_bytes)
                     if decoded is None and b"\x00" in raw_bytes:
                         runs_u = extract_embedded_utf16_runs(raw_bytes, min_run_len=6)
                         if b"\x00\x00" in raw_bytes:
@@ -3733,6 +3778,8 @@ def _extract_candidates(
                         seen_raw_hex[h_cand] = None
                         continue
                     decoded = _validate_decoded_bytes(raw_bytes, min_len=4)
+                    if decoded is None:
+                        decoded = _decompressed_text_from_stream(raw_bytes)
                     if decoded is None and b"\x00" in raw_bytes:
                         runs_u = extract_embedded_utf16_runs(raw_bytes, min_run_len=6)
                         if b"\x00\x00" in raw_bytes:

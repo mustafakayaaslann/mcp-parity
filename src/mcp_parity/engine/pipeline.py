@@ -249,6 +249,10 @@ _PEM_TRAILING_B64_PREFIX_RE = re.compile(
     r")(?=[ \t]|[^A-Za-z0-9+/=_-]|$)"
 )
 _CANARY_ESC_HEX_RE = re.compile(r"(?:\\x[0-9a-fA-F]{2})++", re.IGNORECASE)
+_CANARY_QP_RE = re.compile(r"(?:=[0-9A-Fa-f]{2}){4,}+")
+_CANARY_OCTAL_RE = re.compile(r"(?:\\[0-3][0-7]{2}){4,}+")
+_CANARY_U_ESC_RE = re.compile(r"(?:\\u[0-9a-fA-F]{4}){4,}+")
+_CANARY_0X_LIST_RE = re.compile(r"(?:0[xX][0-9a-fA-F]{2}[ \t,;]{0,3}+){4,}+")
 _B64_SUBTOKEN_RE = re.compile(
     r"(?:"
     r"[A-Za-z0-9+_-]{16,}+=+[A-Za-z0-9+/=_-]*"
@@ -2183,6 +2187,51 @@ class SanitizerPipeline:
                 esc_dec = _CANARY_ESC_HEX_RE.sub(_esc_hex_sub, surface)
                 if esc_dec != surface:
                     overflow_surfaces.append(esc_dec)
+                if "\\\\" in surface:
+                    # JSON-escaped twice: "\\x70\\x72..." leaves a backslash between bytes.
+                    single = surface.replace("\\\\", "\\")
+                    esc_dec2 = _CANARY_ESC_HEX_RE.sub(_esc_hex_sub, single)
+                    if esc_dec2 != single:
+                        overflow_surfaces.append(esc_dec2)
+            if "=" in surface:
+                # Quoted-printable style "=70=72=74..." (finding H, 0.2.3).
+                qp_dec = _CANARY_QP_RE.sub(
+                    lambda m: bytes.fromhex(m.group(0).replace("=", "")).decode(
+                        "utf-8", errors="replace"
+                    ),
+                    surface,
+                )
+                if qp_dec != surface:
+                    overflow_surfaces.append(qp_dec)
+            if "\\" in surface:
+                # C octal escapes "\160\162..." (finding H, 0.2.3).
+                oct_dec = _CANARY_OCTAL_RE.sub(
+                    lambda m: bytes(
+                        int(o, 8) for o in m.group(0).split("\\")[1:]
+                    ).decode("utf-8", errors="replace"),
+                    surface,
+                )
+                if oct_dec != surface:
+                    overflow_surfaces.append(oct_dec)
+                if "\\u" in surface.lower():
+                    u_dec = _CANARY_U_ESC_RE.sub(
+                        lambda m: "".join(
+                            chr(int(h, 16)) for h in m.group(0).lower().split("\\u")[1:]
+                        ),
+                        surface,
+                    )
+                    if u_dec != surface:
+                        overflow_surfaces.append(u_dec)
+            if "0x" in surface or "0X" in surface:
+                # Byte lists "0x70, 0x72, ..." (finding H, 0.2.3).
+                list_dec = _CANARY_0X_LIST_RE.sub(
+                    lambda m: bytes(
+                        int(h, 16) for h in re.findall(r"0[xX]([0-9a-fA-F]{2})", m.group(0))
+                    ).decode("utf-8", errors="replace"),
+                    surface,
+                )
+                if list_dec != surface:
+                    overflow_surfaces.append(list_dec)
 
             for dec_surface in overflow_surfaces:
                 if _matches_encoded_sigs(dec_surface):
