@@ -34,14 +34,15 @@ Model Context Protocol (MCP) için yerel bir çalışma zamanı güvenlik proxy'
 > **Erken alfa (0.2.x). Tek korumanız olarak kullanmayın.**
 > Elle yapılan testlerin çoğu Windows 11 ve Python 3.12 üzerinde yapıldı. Test paketi CI'da Ubuntu (Python 3.12 ve 3.13) ve macOS (Python 3.12) üzerinde de çalışıyor.
 
-## Bilinen sorunlar (0.2.1)
+## Bilinen sorunlar (0.2.2)
 
 - Çok turlu (multi-round-trip) isteklerde `requestState` bağlaması HTTP proxy'de uygulanır, stdio sarmalayıcısında uygulanmaz.
 - Metin tarayıcısı best-effort çalışır. Yeniden ifade edilmiş prompt injection'ları (`b2`), düz metinle açıklama yönlendirmesini (`c2b`) ve İngilizce ile Türkçe dışındaki her şeyi kaçırır (sayılar aşağıda).
 - `tools/list` şemalarını veya ağ yanıtlarını değiştirmeden arka uç davranışını değiştiren, yalnızca sunucu koduyla yapılan rug-pull'lar (`a2`) protokol sınırından görünmez.
+- `mcp-parity verify`, 0.2.2 ile gelen `initialize` sabitlemesini henüz kontrol etmez; `wrap` ve `proxy` bunu uygular.
 - Denetim günlüğünde aynı boyutta yapılan dış bir değişiklik, dosya sistemi zaman damgası çözünürlüğü içinde kalırsa Windows'ta canlı olarak yakalanmayabilir. Her kayıt HMAC ile zincirlendiği için `mcp-parity audit --verify-chain` bunu yine tespit eder.
 
-0.2.0 ile gelen düzeltmeler (fail-closed anahtar, ONNX ve denetim çıpası davranışı, katı kipte kaynak ve prompt'lar için sabitleme kapısı ve bağlantı anındaki sampling yarışı) [CHANGELOG.md](CHANGELOG.md) içinde listelenir. 0.2.1, AI'a seslenen gizli HTML yorumlarını ve araç açıklamalarındaki gizleme ifadelerini yakalıyor, `pin` ile `wrap`'in protokol sürümünde aynı kararı vermesini sağlıyor, sürümü sabitlenmemiş `npx`/`uvx` paketleri için uyarıyor ve JWT anahtarları ile HMAC sırları için minimum uzunluk zorunlu kılıyor.
+0.2.0 ile gelen düzeltmeler (fail-closed anahtar, ONNX ve denetim çıpası davranışı, katı kipte kaynak ve prompt'lar için sabitleme kapısı ve bağlantı anındaki sampling yarışı) [CHANGELOG.md](CHANGELOG.md) içinde listelenir. 0.2.1, AI'a seslenen gizli HTML yorumlarını ve araç açıklamalarındaki gizleme ifadelerini yakalıyor, `pin` ile `wrap`'in protokol sürümünde aynı kararı vermesini sağlıyor, sürümü sabitlenmemiş `npx`/`uvx` paketleri için uyarıyor ve JWT anahtarları ile HMAC sırları için minimum uzunluk zorunlu kılıyor. 0.2.2, sıkıştırılmış HTTP 401 gövdeleriyle kill switch'in atlatılmasını kapatıyor, 2025 dönemi `initialize` yanıtını (`instructions` dahil) sabitliyor, araç argümanlarında JSON Schema anahtar sözcüklerinin tamamını uyguluyor ve denetim günlüğünü tekil vekil karakterlere ve sembolik bağlantılara karşı sağlamlaştırıyor; yükseltmeden önce [docs/UPGRADING.md](docs/UPGRADING.md) dosyasına bak.
 
 Başka bir şey mi buldun? Lütfen GitHub'daki "Report a vulnerability" ile gizli olarak bildir (bkz. [SECURITY.md](SECURITY.md)).
 

@@ -28,7 +28,7 @@ After upgrading, run `mcp-parity verify` against your lockfile once before you p
 
 The full list of changes is in [`CHANGELOG.md`](../CHANGELOG.md).
 
-## 0.2.1 → next release
+## 0.2.1 → 0.2.2
 
 **Lockfile:** the format version is still `1.0`, and lockfiles written by 0.2.1 are read without changes.
 

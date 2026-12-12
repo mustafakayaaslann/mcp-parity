@@ -4,6 +4,8 @@ All notable changes to `mcp-parity` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-12
+
 ### Changed
 - **Stricter lint (`pyproject.toml`, `src/`, `tests/`):** `ruff check` now also runs flake8-bugbear (`B`), pyupgrade (`UP`), flake8-bandit (`S`) and flake8-simplify (`SIM`). All findings in `src/` and `tests/` were fixed or, where they are false positives, marked line by line with `# noqa: CODE` and a reason. Test code ignores the bandit rules that fixtures trip on purpose (asserts, fake secrets and weak keys, `/tmp` paths, subprocesses). Three style rules stay off (`SIM102`, `SIM103`, `SIM114`) because their rewrites make the security checks harder to review. Silent `except` blocks in `src/` were reviewed; none of them turns a refusal into an allow.
 - **Warnings fail the test run (`pyproject.toml`, `tests/`):** pytest runs with `filterwarnings = ["error"]`. Only two narrow cases are ignored, each with a reason in the config: mcp-parity's own `SECURITY WARNING` operator warnings and the `ttlMs` fail-safe warning (tests that check these use `pytest.warns`). A `ResourceWarning` raised from `__del__` during garbage collection is shown as a warning but does not fail the run, because pytest attributes it to whichever test triggers the collection, which changes with timing, Python version and operating system. The AK-02 crash tests now close their child process pipes.
