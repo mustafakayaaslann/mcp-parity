@@ -37,6 +37,7 @@ from mcp_parity.schema_lock.lockfile import (
 
 _MAX_SAFE_TTL_MS = 31_536_000_000
 _SKELETON_SEP_RE = re.compile(r"[-.\s_]+")
+_STRICT_PIN_CATALOGS: tuple[str, ...] = ("tools/list", "resources/list", "prompts/list")
 
 # Invisible format / zero-width / BiDi / Tag characters stripped before confusable comparison.
 _ZERO_WIDTH_CODEPOINTS = frozenset({0x00AD, 0x061C, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF})
@@ -697,7 +698,7 @@ class SchemaLockManager:
         self._empty_tools_pinned: set[str] = set()
         self._empty_resources_pinned: set[str] = set()
         self._empty_prompts_pinned: set[str] = set()
-        self._strict_pin_rejected: set[str] = set()
+        self._strict_pin_rejected: dict[str, set[str]] = {}
 
         if getattr(self._store, "path", None) is not None and self._store.path.exists():
             with contextlib.suppress(SchemaDriftError, OSError):
@@ -2833,18 +2834,28 @@ class SchemaLockManager:
             self._call_counts[server_id] = completed + 1
         return (True, needs_reverify)
 
-    def mark_strict_pin_rejected(self, server_id: str) -> None:
+    def mark_strict_pin_rejected(self, server_id: str, method: str | None = None) -> None:  # noqa: ARG002
         """Record that strict-mode pinning/verification was rejected for server_id."""
         with self._state_lock:
-            self._strict_pin_rejected.add(server_id)
+            self._strict_pin_rejected[server_id] = set(_STRICT_PIN_CATALOGS)
+
+    def note_strict_catalog_verified(self, server_id: str, method: str) -> None:
+        """Mark one strict catalog as verified; clear rejection only after all three verify."""
+        with self._state_lock:
+            pending = self._strict_pin_rejected.get(server_id)
+            if pending is None:
+                return
+            pending.discard(method)
+            if not pending:
+                self._strict_pin_rejected.pop(server_id, None)
 
     def clear_strict_pin_rejected(self, server_id: str) -> None:
-        """Clear strict-mode rejected-pin state once server_id is verified."""
+        """Clear strict-mode rejected-pin state for server_id."""
         with self._state_lock:
-            self._strict_pin_rejected.discard(server_id)
+            self._strict_pin_rejected.pop(server_id, None)
 
     def is_strict_pin_rejected(self, server_id: str) -> bool:
-        """Return whether strict-mode pinning/verification was rejected for server_id."""
+        """Return whether strict-mode pinning/verification is rejected for server_id."""
         with self._state_lock:
             return server_id in self._strict_pin_rejected
 
