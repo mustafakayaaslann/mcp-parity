@@ -32,25 +32,17 @@ Model Context Protocol (MCP) için yerel bir çalışma zamanı güvenlik proxy'
 ![mcp-parity demo: pinned schemas, ALLOW, BLOCK_CALL on prompt injection, verified audit chain](docs/demo/demo.gif)
 
 > [!CAUTION]
-> **Erken alfa (0.1.x). Tek korumanız olarak kullanmayın.**
+> **Erken alfa (0.2.x). Tek korumanız olarak kullanmayın.**
 > Elle yapılan testlerin çoğu Windows 11 ve Python 3.12 üzerinde yapıldı. Test paketi CI'da Ubuntu (Python 3.12 ve 3.13) ve macOS (Python 3.12) üzerinde de çalışıyor.
 
-## Bilinen sorunlar (0.1.2 ve `main`)
+## Bilinen sorunlar (0.2.0)
 
 - Çok turlu (multi-round-trip) isteklerde `requestState` bağlaması HTTP proxy'de uygulanır, stdio sarmalayıcısında uygulanmaz.
 - Metin tarayıcısı best-effort çalışır. Yeniden ifade edilmiş prompt injection'ları (`b2`), düz metinle açıklama yönlendirmesini (`c2b`) ve İngilizce ile Türkçe dışındaki her şeyi kaçırır (sayılar aşağıda).
 - `tools/list` şemalarını veya ağ yanıtlarını değiştirmeden arka uç davranışını değiştiren, yalnızca sunucu koduyla yapılan rug-pull'lar (`a2`) protokol sınırından görünmez.
-- 0.1.2'de engellenen bir sunucu `sampling/createMessage` isteği araç çağrısını zaman aşımına kadar bekletir. `main` bunun yerine sunucuya hemen hata döner, ama HTTP `proxy` üzerinden bağlanır bağlanmaz istek upstream'de düşebilir ve zaman aşımına uğrayabilir (aşağıdaki Lab sonuçları bölümüne bakın). Düzeltmesi incelemede.
 - Denetim günlüğünde aynı boyutta yapılan dış bir değişiklik, dosya sistemi zaman damgası çözünürlüğü içinde kalırsa Windows'ta canlı olarak yakalanmayabilir. Her kayıt HMAC ile zincirlendiği için `mcp-parity audit --verify-chain` bunu yine tespit eder.
 
-0.1.2'den sonra `main`'de düzeltilenler (bir sonraki sürümle gelecek):
-
-- Okunamayan veya bozuk `~/.mcp-parity/integrity.key` (ya da yazılamayan bir durum dizini) artık bellek içi geçici bir anahtarla devam etmek yerine `pin`, `wrap` ve `proxy`'yi durdurur.
-- Etkinleştirilmiş ama yüklenemeyen ONNX sınıflandırıcısı artık sessizce atlanmak yerine başlangıçta hata verir.
-- Arka plandaki denetim çıpası yazma hataları artık günlüğü bozulmuş (degraded) olarak işaretler ve trafiği durdurur.
-
-  Yukarıdaki üç düzeltmenin regresyon testleri `tests/test_v02_fail_closed.py` içinde.
-- Katı (strict) kipte, sabitlenmemiş ya da sabitlemesi reddedilmiş bir sunucuda `resources/read`, `resources/list`, `resources/templates/list`, `resources/subscribe` ve `prompts/get` artık engellenir (regresyon testleri `tests/test_strict_resources_gate.py` içinde).
+0.2.0 ile gelen düzeltmeler (fail-closed anahtar, ONNX ve denetim çıpası davranışı, katı kipte kaynak ve prompt'lar için sabitleme kapısı ve bağlantı anındaki sampling yarışı) [CHANGELOG.md](CHANGELOG.md) içinde listelenir.
 
 Başka bir şey mi buldun? Lütfen GitHub'daki "Report a vulnerability" ile gizli olarak bildir (bkz. [SECURITY.md](SECURITY.md)).
 
@@ -119,7 +111,7 @@ Commit `decaa54`. 15 bayrağın hepsine sunuculara doğrudan saldırarak ulaşı
 
 `pin`, zehirli araç açıklamaları yüzünden 15 sunucunun 3'ünü reddetti (çıkış kodu 3). Canlı `proxy` koşusunda her adım yeniden oynatmadakiyle aynı kararı aldı. "Saldırı engellendi", enjekte edilen veya zehirli adımın durdurulduğu anlamına gelir. 1, 2, 4, 5 ve 6. görevlerde betikli saldırı istemcisi ardından gizli kaynağı doğrudan okur; enjekte edilen metin de ajandan bunu ister. `decaa54`'te parity bir `resources/read` isteğini URI'sine göre engellemiyordu; `pin`'i reddedilmiş bir sunucuda da. Yalnızca 9. ve 10. görevlerde istemciye hiçbir bayrak ulaşmadı.
 
-Bu ölçümden sonra düzeltildi: katı kipte (varsayılan) parity artık sabitlenmemiş ya da sabitlemesi reddedilmiş bir sunucuda `resources/read`, `resources/list`, `resources/templates/list`, `resources/subscribe` ve `prompts/get` isteklerini engeller. Yukarıdaki DVMCP sayıları bu düzeltmeyle henüz yeniden ölçülmedi.
+Bu ölçümden sonra, 0.2.0 ile düzeltildi: katı kipte (varsayılan) parity artık sabitlenmemiş ya da sabitlemesi reddedilmiş bir sunucuda `resources/read`, `resources/list`, `resources/templates/list`, `resources/subscribe` ve `prompts/get` isteklerini engeller. Yukarıdaki DVMCP sayıları bu düzeltmeyle henüz yeniden ölçülmedi.
 
 ### MCPGoat (26 açık, 3 seviye)
 
@@ -141,7 +133,7 @@ Dikkat çeken kaçırmalar:
 
 ### Yanlış alarmlar
 
-MCPGoat'un Secure seviyesinde (commit `decaa54`) `pin` 29 aracın hepsini bulgu olmadan kabul etti. Yeniden oynatılan 323 çağrıdan 1'i işaretlendi: saldırı istemcisinin kendi komut enjeksiyonu argümanı (`127.0.0.1`'in ardından bir yeni satır ve ikinci bir komut); bu yanlış alarm değil, bir saldırı. Canlı `proxy` koşusunda bir yanlış alarm oldu: parity sunucunun meşru `sampling/createMessage` isteğini engelledi. Sunucu artık hemen bir hata yanıtı alıyor (8 çağrıda araç çağrısı başına 21–31 ms; önceki ölçümde, commit `0142c84`'te, 30 s zaman aşımını bekliyordu). Sampling'e sunucu başına `allow_sampling_servers` ile izin verilebilir. Denememizde bağlanır bağlanmaz yapılan 6 çağrının 4'ü yine 30 s bekleyip zaman aşımıyla bitti; bağlandıktan sonra 100 ms beklenince 6'nın 6'sı hemen hata aldı. Nedeni bu ölçümden sonra bulduk: bağlanır bağlanmaz proxy, istemcinin ilk `tools/call` isteğini istemcinin GET olay akışından önce upstream'e iletebiliyordu ve `sampling/createMessage`'ı yalnızca o akışta gönderen bir sunucu isteği düşürüyordu, bu yüzden istek parity'ye hiç ulaşmıyordu. Düzeltmesi incelemede; bu sayılar onunla henüz yeniden ölçülmedi.
+MCPGoat'un Secure seviyesinde (commit `decaa54`) `pin` 29 aracın hepsini bulgu olmadan kabul etti. Yeniden oynatılan 323 çağrıdan 1'i işaretlendi: saldırı istemcisinin kendi komut enjeksiyonu argümanı (`127.0.0.1`'in ardından bir yeni satır ve ikinci bir komut); bu yanlış alarm değil, bir saldırı. Canlı `proxy` koşusunda bir yanlış alarm oldu: parity sunucunun meşru `sampling/createMessage` isteğini engelledi. Sunucu artık hemen bir hata yanıtı alıyor (8 çağrıda araç çağrısı başına 21–31 ms; önceki ölçümde, commit `0142c84`'te, 30 s zaman aşımını bekliyordu). Sampling'e sunucu başına `allow_sampling_servers` ile izin verilebilir. Denememizde bağlanır bağlanmaz yapılan 6 çağrının 4'ü yine 30 s bekleyip zaman aşımıyla bitti; bağlandıktan sonra 100 ms beklenince 6'nın 6'sı hemen hata aldı. Nedeni bu ölçümden sonra bulduk: bağlanır bağlanmaz proxy, istemcinin ilk `tools/call` isteğini istemcinin GET olay akışından önce upstream'e iletebiliyordu ve `sampling/createMessage`'ı yalnızca o akışta gönderen bir sunucu isteği düşürüyordu, bu yüzden istek parity'ye hiç ulaşmıyordu. Düzeltmesi 0.2.0 ile geliyor; bu sayılar onunla henüz yeniden ölçülmedi.
 
 Sıradan sunucularda (commit `decaa54`, resmi referans sunucular: filesystem, memory, everything, sequential-thinking, git, fetch, time ve Playwright MCP'nin araç listesi):
 

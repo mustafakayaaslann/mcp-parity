@@ -1,6 +1,6 @@
 # Contributing Guide (`mcp-parity`)
 
-> **Status:** `mcp-parity` is in early alpha (`0.1.x`). Most manual testing has been done on Windows 11 + Python 3.12; the test suite also runs in CI on Ubuntu and macOS.
+> **Status:** `mcp-parity` is in early alpha (`0.2.x`). Most manual testing has been done on Windows 11 + Python 3.12; the test suite also runs in CI on Ubuntu and macOS.
 
 Do not open security vulnerabilities as **public** GitHub Issues or Pull Requests. For security reports, follow the private reporting process in [`SECURITY.md`](SECURITY.md).
 

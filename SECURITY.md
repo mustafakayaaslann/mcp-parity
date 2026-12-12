@@ -1,17 +1,17 @@
 # Security Policy (`mcp-parity`)
 
-> **Early alpha warning:** `mcp-parity` (`0.1.x`) is in early alpha and should not be used in production. Most manual testing has been done on **Windows 11 + Python 3.12**; the test suite also runs in CI on Ubuntu and macOS.
+> **Early alpha warning:** `mcp-parity` (`0.2.x`) is in early alpha and should not be used in production. Most manual testing has been done on **Windows 11 + Python 3.12**; the test suite also runs in CI on Ubuntu and macOS.
 
 ---
 
 ## 1. Supported Versions
 
-During the early alpha, security fixes are provided only for the current main development branch (`main` / `0.1.x`):
+During the early alpha, security fixes are provided only for the current main development branch (`main` / `0.2.x`):
 
 | Version | Support status | Note |
 | :--- | :--- | :--- |
-| `0.1.x` (`main`) | Supported | Manual testing on Windows 11 + Python 3.12; CI on Windows, Ubuntu and macOS |
-| `< 0.1.0` | Not supported | — |
+| `0.2.x` (`main`) | Supported | Manual testing on Windows 11 + Python 3.12; CI on Windows, Ubuntu and macOS |
+| `< 0.2.0` | Not supported | — |
 
 ---
 

@@ -76,12 +76,13 @@ Open `https://github.com/mustafakayaaslann/mcp-parity/settings/environments` and
   pytest -m "not perf"
   pytest -m perf -s -v
   ```
-- Confirm OS Trove classifiers in `pyproject.toml` match CI-enforced platform support (`"Operating System :: Microsoft :: Windows"` until Linux CI is promoted from `continue-on-error: true` to required, then `"Operating System :: OS Independent"`).
+- Confirm OS and Python Trove classifiers in `pyproject.toml` match CI-enforced platform support (Windows, Ubuntu and macOS are required CI jobs, so `"Operating System :: OS Independent"`; Python versions match the CI matrix).
 
 ### 2. Version Bump and Release Notes PR
 
 - Update `[project].version` in `pyproject.toml` and `__version__` in `src/mcp_parity/__init__.py` to the exact same PEP 440 version `X.Y.Z` (the release workflow fails closed if they differ).
-- Update `CHANGELOG.md` (and any version/status callouts in `README.md`, `README.tr.md`, and `SECURITY.md`).
+- Update `CHANGELOG.md` (and any version/status callouts in `README.md`, `README.tr.md`, `SECURITY.md`, and `CONTRIBUTING.md`).
+- On the first PyPI release, restore the commented-out PyPI badge in `README.md` and `README.tr.md` after the upload succeeds.
 - Open a PR, wait for CI to pass, and merge into `main`.
 
 ### 3. Local Build and Fresh-Venv Smoke Check
