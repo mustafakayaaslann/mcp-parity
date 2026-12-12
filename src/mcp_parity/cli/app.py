@@ -755,6 +755,14 @@ class _UnsupportedUpstreamProtocolError(_CatalogPaginationError):
     """
 
 
+def _close_subprocess_transport(proc: asyncio.subprocess.Process) -> None:
+    """Close a finished probe process's transport and its pipe transports."""
+    transport = getattr(proc, "_transport", None)
+    if transport is not None:
+        with contextlib.suppress(Exception):
+            transport.close()
+
+
 def _check_upstream_init_protocol(init_result: Mapping[str, Any]) -> None:
     """Apply wrap's upstream-initialize version check during pin/verify discovery."""
     if "protocolVersion" not in init_result:
@@ -1379,16 +1387,26 @@ async def _fetch_schemas_stdio(
             with contextlib.suppress(Exception):
                 if proc.stdin and not proc.stdin.is_closing():
                     proc.stdin.close()
+            grace_sec = cfg.schema_lock.kill_grace_ms / 1000.0
             if proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     proc.terminate()
                 try:
-                    await asyncio.wait_for(proc.wait(), timeout=cfg.schema_lock.kill_grace_ms / 1000.0)
+                    await asyncio.wait_for(proc.wait(), timeout=grace_sec)
                 except TimeoutError:
                     with contextlib.suppress(ProcessLookupError):
                         proc.kill()
-                    with contextlib.suppress(Exception):
-                        await proc.wait()
+            # Process.wait() also waits until the stdout/stderr pipes are
+            # closed. Run it even when the server has already exited (for
+            # example after EOF), so asyncio.run() does not close the loop with
+            # the pipe transports still open; Windows (Proactor) reports those
+            # as unclosed-transport ResourceWarnings at garbage collection.
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(proc.wait(), timeout=max(grace_sec, 1.0))
+            _close_subprocess_transport(proc)
+            # Let the transports' deferred connection_lost callbacks run.
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
 
     variants: dict[str, _SchemaTuple] = {}
     errors: list[Exception] = []
