@@ -385,6 +385,23 @@ def _canonicalize_audit_path(path_value: Path | str) -> Path:
     return Path(path_value)
 
 
+def _reject_symlinked_audit_paths(path_value: Path | str) -> None:
+    """Refuse an audit log (or its sidecars) that is a symbolic link.
+
+    The default audit path is relative to the working directory, which MCP clients set to
+    the open project. A repository could ship ``mcp-parity-audit.jsonl`` as a symlink to a
+    file such as ``~/.bash_login``; appends would then land in that file, with some field
+    values chosen by the model. Point the audit path at a regular file instead.
+    """
+    base = os.fspath(path_value)
+    for candidate in (base, f"{base}.head", f"{base}.lock"):
+        if os.path.islink(candidate):
+            raise SchemaDriftError(
+                f"Refusing audit log path that is a symbolic link: {candidate}",
+                data={"path": candidate, "reason": "audit_path_symlink"},
+            )
+
+
 def _open_shared_fd(path_str: str, *, create: bool = True) -> int:
     """Open a read/write file descriptor sharing read, write, and delete access on Windows."""
     if os.name == "nt":
@@ -538,6 +555,7 @@ class AuditLogger:
         durable_fsync: bool = False,
         verify_on_init: bool = True,
     ) -> None:
+        _reject_symlinked_audit_paths(log_path)
         self.log_path = _canonicalize_audit_path(log_path)
         self._head_path = Path(f"{self.log_path}.head")
         self._log_path_str = str(self.log_path)

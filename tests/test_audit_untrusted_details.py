@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
+from mcp_parity.errors import SchemaDriftError
 from mcp_parity.telemetry.audit_log import AuditEvent, AuditLogger
 
 
@@ -51,3 +53,21 @@ def test_oversized_detail_string_is_truncated(
     tool = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])["details"]["tool"]
     assert "[truncated 1000000 chars sha256=" in tool
     assert logger.verify_chain()[0] is True
+
+
+@pytest.mark.security
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+@pytest.mark.parametrize("suffix", ["", ".head", ".lock"])
+def test_symlinked_audit_path_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    monkeypatch.setenv("MCP_PARITY_STATE_DIR", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    target = tmp_path / ".bash_login"
+    log_path = repo / "mcp-parity-audit.jsonl"
+    Path(f"{log_path}{suffix}").symlink_to(target)
+    with pytest.raises(SchemaDriftError) as exc_info:
+        AuditLogger(log_path)
+    assert exc_info.value.data["reason"] == "audit_path_symlink"
+    assert not target.exists()
