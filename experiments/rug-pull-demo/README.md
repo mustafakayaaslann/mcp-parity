@@ -63,7 +63,7 @@ Needs Python 3.12+.
 Linux / macOS:
 
 ```bash
-bash run.sh            # venv, pip install mcp-parity pillow, 10-run measurement, demo
+bash run.sh            # venv, hash-locked install (requirements.txt), 10-run measurement, demo
 bash run.sh --record   # also renders demo.gif and demo.mp4
 ```
 

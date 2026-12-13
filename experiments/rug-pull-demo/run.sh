@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 PY="${PYTHON:-python3}"
 [ -d .venv ] || "$PY" -m venv .venv
-.venv/bin/python -m pip install -q -r requirements.txt
+.venv/bin/python -m pip install -q --require-hashes -r requirements.txt
 .venv/bin/python demo.py --runs 10 --json results/runs-10-local.json
 .venv/bin/python demo.py
 if [ "${1:-}" = "--record" ]; then
