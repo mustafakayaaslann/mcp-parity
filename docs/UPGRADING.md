@@ -59,7 +59,7 @@ The full list of changes is in [`CHANGELOG.md`](../CHANGELOG.md).
 - **`tools/call` with non-object `arguments` is rejected** with `-32090` (`reason: "invalid_tool_arguments"`). `null` or a missing `arguments` still works.
 - **A symlinked audit log stops startup.** If `mcp-parity-audit.jsonl` (or its `.head` / `.lock` file) is a symbolic link, `wrap` and `proxy` refuse to start with `audit_path_symlink`. Point `audit_log_path` at a regular file.
 
-## 0.2.2 → next release (unreleased)
+## 0.2.2 → 0.2.3
 
 **Lockfile:** the format version is still `1.0`, and lockfiles written by 0.2.2 are read without changes. After `pin` (or the first session that sees resource templates), the lockfile can hold a new field, `resource_templates`. **0.2.2 and older cannot read such a lockfile** and stop with a validation error. To go back to an older version, re-run `mcp-parity pin --force` with that version.
 

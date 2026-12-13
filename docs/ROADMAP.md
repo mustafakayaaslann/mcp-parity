@@ -2,7 +2,7 @@
 
 This roadmap describes what the project intends to do and not do over the next year. Dates are targets, not promises, and items can move between releases.
 
-Last updated: 2026-12-12 (current release: 0.2.2).
+Last updated: 2026-12-13 (current release: 0.2.3).
 
 ## Direction
 
@@ -17,7 +17,7 @@ Last updated: 2026-12-12 (current release: 0.2.2).
 - Update the threat model with what the incident lab showed, including what an egress allowlist would and would not stop.
 - Minimum key lengths for inbound JWT verification keys and the JWT/MRTR HMAC secrets. *(Shipped in 0.2.1.)*
 - Pin the 2025-era `initialize` result (`instructions`, `capabilities`, `serverInfo`) and enforce the full JSON Schema keyword set in argument validation. *(Shipped in 0.2.2.)*
-- Let the JWT and MRTR HMAC secrets live in their own files instead of the TOML config. *(In the next 0.2.x release.)*
+- Let the JWT and MRTR HMAC secrets live in their own files instead of the TOML config. *(Shipped in 0.2.3.)*
 
 ## 0.3: session and supply-chain controls (target February – April 2027)
 

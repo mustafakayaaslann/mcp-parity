@@ -1,4 +1,4 @@
-# Known issues (0.2.2)
+# Known issues (0.2.3)
 
 This list moved here from the README. Fixes are listed in [CHANGELOG.md](../CHANGELOG.md).
 
@@ -8,7 +8,7 @@ This list moved here from the README. Fixes are listed in [CHANGELOG.md](../CHAN
 - `mcp-parity verify` does not check the `initialize` pin added in 0.2.2; `wrap` and `proxy` enforce it.
 - Live detection of a same-size external edit to the audit log can miss the change on Windows when the edit lands within the filesystem's timestamp resolution. `mcp-parity audit --verify-chain` still detects it because every entry is HMAC-chained.
 
-Limits of the prompt and template pins added after 0.2.2 (unreleased):
+Limits of the prompt and template pins added in 0.2.3:
 
 - A `prompts/get` body is matched with the request's own argument values masked. Values shorter than 3 characters are not masked, and a call that passes only some of a prompt's optional arguments matches neither recorded body, so these calls are refused in explicit-pin-only mode.
 - A server that changes the argument values before putting them in the prompt (for example upper-casing them) does not match the recorded body.
@@ -17,7 +17,7 @@ Limits of the prompt and template pins added after 0.2.2 (unreleased):
 - A resource template that disappears from a listing is not reported; only changed and added templates are drift.
 - A lockfile written by 0.2.2 gets its template pin filled once on first sight (audited as `TEMPLATES_PIN_ADDED`), so a template that was already changed before the upgrade is accepted.
 
-Fixes that shipped in 0.2.0 (fail-closed key, ONNX and audit anchor handling, the strict-mode pin gate for resources and prompts, and the connect-time sampling race) are listed in [CHANGELOG.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/CHANGELOG.md). 0.2.1 adds detection of AI-addressed hidden HTML comments and concealment phrases in tool descriptions, makes `pin` and `wrap` agree on protocol versions, warns on unpinned `npx`/`uvx` package specs, and enforces minimum lengths for JWT keys and HMAC secrets. 0.2.2 fixes a kill-switch bypass through compressed HTTP 401 bodies, pins the 2025-era `initialize` answer (including `instructions`), enforces the full JSON Schema keyword set on tool arguments, and hardens the audit log against lone surrogates and symlinked paths; see [UPGRADING.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/docs/UPGRADING.md) before upgrading.
+Fixes that shipped in 0.2.0 (fail-closed key, ONNX and audit anchor handling, the strict-mode pin gate for resources and prompts, and the connect-time sampling race) are listed in [CHANGELOG.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/CHANGELOG.md). 0.2.1 adds detection of AI-addressed hidden HTML comments and concealment phrases in tool descriptions, makes `pin` and `wrap` agree on protocol versions, warns on unpinned `npx`/`uvx` package specs, and enforces minimum lengths for JWT keys and HMAC secrets. 0.2.2 fixes a kill-switch bypass through compressed HTTP 401 bodies, pins the 2025-era `initialize` answer (including `instructions`), enforces the full JSON Schema keyword set on tool arguments, and hardens the audit log against lone surrogates and symlinked paths. 0.2.3 pins resource templates and prompt bodies, stops runtime pins in explicit-pin-only mode, checks upstream servers for DNS rebinding, expires idle HTTP sessions after 30 minutes and accepts only real booleans for on/off settings; see [UPGRADING.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/docs/UPGRADING.md) before upgrading.
 
 Found something else? Please report it privately through GitHub's "Report a vulnerability" (see [SECURITY.md](https://github.com/mustafakayaaslann/mcp-parity/blob/main/SECURITY.md)).
 

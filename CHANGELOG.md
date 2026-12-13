@@ -4,6 +4,8 @@ All notable changes to `mcp-parity` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-13
+
 ### Changed
 - **README redesign (`README.md`, `README.tr.md`, `docs/`):** The README now opens with a rug-pull demo GIF (`docs/demo/rug-pull.gif`), a Mermaid diagram of the pin and session flow, the six protection layers, what mcp-parity does not do, a quickstart and a short table of measured results. The long sections moved, unchanged, to their own pages: lab results, public datasets and the v0.1.1 real-world tests to `docs/LAB_RESULTS.md`, the Windows quickstart and the short threat model to `docs/USAGE.md`, known issues to `docs/KNOWN_ISSUES.md`, the feature details to `docs/ARCHITECTURE.md` §6 and "How this was built" to `docs/ASSURANCE_CASE.md`. `README.tr.md` is now a full translation of the new README.
 - **Rug-pull demo in the repository (`experiments/rug-pull-demo/`):** The scripts behind the demo GIF, with results for 0.2.0 and 0.2.2 from PyPI (attacker got a copy in 10/10 runs without mcp-parity, 0/10 with it), so the README's demo claim can be reproduced.
