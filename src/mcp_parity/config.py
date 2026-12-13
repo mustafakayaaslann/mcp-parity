@@ -9,7 +9,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -82,17 +82,17 @@ class SchemaLockConfig(BaseModel):
     lockfile_path: Path = Field(default=Path("mcp-parity.lock.json"))
     pin_mode: PinMode = Field(default=PinMode.TOFU)
     reverify_every_n_calls: int = Field(default=10, ge=0)
-    enforce_ttl_reverify: bool = True
+    enforce_ttl_reverify: StrictBool = True
     kill_grace_ms: int = Field(default=500, ge=50, le=10000)
-    enforce_argument_schema: bool = True
+    enforce_argument_schema: StrictBool = True
     hmac_env_var: str = "MCP_PARITY_LOCK_KEY"
-    require_lock_key: bool = False
+    require_lock_key: StrictBool = False
     missing_lockfile_policy: MissingLockfilePolicy = Field(default=MissingLockfilePolicy.STRICT)
-    allow_cross_server_same_name: bool = False
-    allow_implicit_tofu: bool = False
-    allow_mixed_script_tool_names: bool = False
+    allow_cross_server_same_name: StrictBool = False
+    allow_implicit_tofu: StrictBool = False
+    allow_mixed_script_tool_names: StrictBool = False
     # Refuse (instead of warn) when a stdio command fetches a package without an exact version.
-    require_pinned_package_spec: bool = False
+    require_pinned_package_spec: StrictBool = False
 
 
 class SanitizerConfig(BaseModel):
@@ -106,17 +106,17 @@ class SanitizerConfig(BaseModel):
     block_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
     kill_threshold: float = Field(default=0.90, ge=0.0, le=1.0)
     fast_ml_budget_ms: float = Field(default=2.0, gt=0.1)
-    enable_onnx_deep_path: bool = False
+    enable_onnx_deep_path: StrictBool = False
     onnx_model_path: Path | None = None
     onnx_budget_ms: float = Field(default=15.0, gt=1.0)
     allowed_image_hosts: list[str] = Field(default_factory=list)
-    trust_static_shields_badges: bool = True
-    enable_spotlighting: bool = True
-    block_on_output_secret: bool = False
-    scan_extended_outbound: bool = True
+    trust_static_shields_badges: StrictBool = True
+    enable_spotlighting: StrictBool = True
+    block_on_output_secret: StrictBool = False
+    scan_extended_outbound: StrictBool = True
     # Warn (stderr + ARG_NETWORK_HINT audit event, never block) when tools/call arguments point
     # at file:// URLs, cloud metadata services, loopback, link-local or private addresses.
-    warn_internal_network_args: bool = True
+    warn_internal_network_args: StrictBool = True
     active_canary_tokens: list[str] = Field(default_factory=list)
     max_scan_bytes: int = Field(default=2_097_152, ge=1024)
     max_output_scan_bytes: int = Field(default=2_097_152, ge=1024)
@@ -238,17 +238,17 @@ class AuthGuardConfig(BaseModel):
     # hide_input_in_errors: validation errors must not echo secrets back into logs.
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    enforce_rfc8707_aud: bool = True
+    enforce_rfc8707_aud: StrictBool = True
     expected_resource_uri: str | None = None
-    strip_unscoped_auth_headers: bool = True
+    strip_unscoped_auth_headers: StrictBool = True
     cimd_timeout_seconds: float = Field(default=3.0, gt=0.1)
     cimd_max_bytes: int = Field(default=65_536, ge=1024)
-    allow_http_cimd_in_tests: bool = False  # Must remain False in production
+    allow_http_cimd_in_tests: StrictBool = False  # Must remain False in production
     mrtr_state_ttl_seconds: float = Field(default=300.0, gt=0.0)
     mrtr_hmac_secret: str | None = None
     # Path to a file that holds only the MRTR HMAC secret (instead of mrtr_hmac_secret).
     mrtr_hmac_secret_file: str | None = None
-    require_inbound_auth: bool = False
+    require_inbound_auth: StrictBool = False
     jwt_public_key: str | None = None
     jwt_hmac_secret: str | None = None
     # Path to a file that holds only the JWT HMAC secret (instead of jwt_hmac_secret).
@@ -260,7 +260,7 @@ class AuthGuardConfig(BaseModel):
     )
     expected_issuer: str | None = None
     clock_skew_seconds: float = Field(default=5.0, ge=0.0, le=300.0)
-    enforce_cimd_on_url_client_id: bool = True
+    enforce_cimd_on_url_client_id: StrictBool = True
     # --- [H] başlangıç ---
     max_used_mrtr_nonces: int = Field(default=10_000, ge=10)
     # --- [H] bitiş ---
@@ -325,12 +325,12 @@ class TransportConfig(BaseModel):
     scan_timeout_seconds: float = Field(default=15.0, gt=0.05)
     max_scan_bytes: int = Field(default=2_097_152, ge=1024)
     max_scan_text_bytes: int = Field(default=2_097_152, ge=1024)
-    strict_same_port_loopback_origin: bool = True
-    strict_mcp_2026_streamable_http: bool = False
+    strict_same_port_loopback_origin: StrictBool = True
+    strict_mcp_2026_streamable_http: StrictBool = False
     allowed_hosts: list[str] = Field(default_factory=list)
     allowed_origins: list[str] = Field(default_factory=list)
-    allow_loopback_upstream: bool = True
-    allow_http_upstream: bool = False
+    allow_loopback_upstream: StrictBool = True
+    allow_http_upstream: StrictBool = False
     # What to do when a loopback/private http:// upstream answers a request sent with a foreign
     # Host/Origin (DNS rebinding exposure of the upstream's own port): "warn", "block" or "off".
     upstream_rebinding_check: Literal["off", "warn", "block"] = "warn"
@@ -374,20 +374,20 @@ class ShieldConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     protocol_version: str = Field(default="2026-07-28")
-    strict_protocol_version: bool = False
+    strict_protocol_version: StrictBool = False
     max_line_bytes: int = Field(default=16_777_216, ge=4096)
     max_http_body_bytes: int = Field(default=10_485_760, ge=4096)
     upstream_timeout_seconds: float = Field(default=30.0, gt=0.5)
     pass_env_vars: list[str] = Field(default_factory=list)
     # --- [E] başlangıç ---
-    allow_dangerous_env: bool = False
+    allow_dangerous_env: StrictBool = False
     # --- [E] bitiş ---
     audit_log_path: Path = Field(default=Path("mcp-parity-audit.jsonl"))
     audit_hmac_env_var: str = "MCP_PARITY_AUDIT_KEY"
-    audit_durable_fsync: bool = False
-    enable_canary_env: bool = True
+    audit_durable_fsync: StrictBool = False
+    enable_canary_env: StrictBool = True
     canary_env_var_name: str = "MCP_PARITY_CANARY_TOKEN"
-    enable_audit_hash_chain: bool = True
+    enable_audit_hash_chain: StrictBool = True
 
     max_json_depth: int = Field(default=64, ge=4, le=500)
     max_response_bytes: int = Field(default=20_971_520, ge=256)
@@ -402,12 +402,12 @@ class ShieldConfig(BaseModel):
     scan_timeout_seconds: float = Field(default=15.0, gt=0.05)
     max_scan_bytes: int = Field(default=2_097_152, ge=1024)
     max_scan_text_bytes: int = Field(default=2_097_152, ge=1024)
-    strict_same_port_loopback_origin: bool = True
-    strict_mcp_2026_streamable_http: bool = False
+    strict_same_port_loopback_origin: StrictBool = True
+    strict_mcp_2026_streamable_http: StrictBool = False
     allowed_hosts: list[str] = Field(default_factory=list)
     allowed_origins: list[str] = Field(default_factory=list)
-    allow_loopback_upstream: bool = True
-    allow_http_upstream: bool = False
+    allow_loopback_upstream: StrictBool = True
+    allow_http_upstream: StrictBool = False
     # What to do when a loopback/private http:// upstream answers a request sent with a foreign
     # Host/Origin (DNS rebinding exposure of the upstream's own port): "warn", "block" or "off".
     upstream_rebinding_check: Literal["off", "warn", "block"] = "warn"
