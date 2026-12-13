@@ -1,0 +1,9 @@
+# Demo dependencies. Locked with hashes in requirements.txt:
+#   pip-compile --generate-hashes --output-file=requirements.txt requirements.in
+# mcp-parity is pinned to the release the measurements in results/ used.
+mcp-parity==0.2.2
+# Only record.py (GIF/MP4 recorder) needs Pillow.
+pillow>=10
+# Pure-Python Windows marker dependency of typer/click kept unconditional
+# so Windows and Linux pip-compile runs produce identical hash lockfiles.
+colorama>=0.4
