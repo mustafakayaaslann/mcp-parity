@@ -34,3 +34,8 @@ experiments/realworld/PRIVATE_disclosure_candidates.md
 /timeout-*
 /slow-unit-*
 /leak-*
+
+# Rug-pull demo outputs
+experiments/rug-pull-demo/demo.gif
+experiments/rug-pull-demo/demo.mp4
+experiments/rug-pull-demo/results/runs-10-local.json

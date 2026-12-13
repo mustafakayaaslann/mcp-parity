@@ -1,6 +1,6 @@
 # experiments/labs
 
-Scripts to reproduce the lab numbers in the README ("Real-world results"): mcp-parity against two
+Scripts to reproduce the lab numbers in [docs/LAB_RESULTS.md](../../docs/LAB_RESULTS.md): mcp-parity against two
 public, deliberately vulnerable MCP labs, plus the same steps through Trail of Bits'
 mcp-context-protector for comparison.
 

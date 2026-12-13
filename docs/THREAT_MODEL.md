@@ -1,6 +1,6 @@
 # mcp-parity Threat Model and Limits
 
-This document holds the detailed threat model, the enforcement details and the external dataset measurements. The short version is in the "Threat model in short" section of the [README](../README.md). This material used to live only in the Turkish README; it was moved here and translated to English.
+This document holds the detailed threat model, the enforcement details and the external dataset measurements. The short version is in the "Threat model in short" section of [USAGE.md](USAGE.md#threat-model-in-short). This material used to live only in the Turkish README; it was moved here and translated to English.
 
 ## Contents
 
@@ -120,7 +120,7 @@ Every item below is based on an actual implementation in the current source code
 > [!NOTE]
 > **State directory (`~/.mcp-parity` / `MCP_PARITY_STATE_DIR`) and optional extras:** The `pin`, `verify`, `config-guard` (including `--dry-run`), `wrap`, `proxy` and `audit` commands keep the local integrity key (`integrity.key`) and the anchor/index records under `~/.mcp-parity`. To keep different projects or test runs apart, set `$env:MCP_PARITY_STATE_DIR = "<project-state-dir>"`. The basic `wrap` and `proxy` flows work with just `pip install -e .`; the optional extras are only for development/testing (`pip install -e ".[dev]"`), the experimental ONNX deep scan path (`pip install -e ".[ml]"`) or the ASGI helper packages (`pip install -e ".[asgi]"`).
 
-More commands beyond the README quickstart:
+More commands beyond the [quickstart](USAGE.md):
 
 ```powershell
 # Run with the TOML template and a required operator key
