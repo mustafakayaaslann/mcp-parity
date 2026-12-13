@@ -1628,6 +1628,14 @@ async def _fetch_schemas_stdio(
                 if proc.stdin and not proc.stdin.is_closing():
                     proc.stdin.close()
             grace_sec = cfg.schema_lock.kill_grace_ms / 1000.0
+            if proc.returncode is None:
+                # On Windows the Proactor loop learns a child's exit code from
+                # a wait callback that can still be queued when stdout has
+                # already hit EOF, so a server that died on start-up would be
+                # reported as stopped by the probe. Give that callback a short
+                # moment before deciding the server is still running.
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(proc.wait(), timeout=min(grace_sec, 0.2))
             exited_on_own = proc.returncode
             if proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):

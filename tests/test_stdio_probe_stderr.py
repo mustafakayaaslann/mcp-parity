@@ -8,6 +8,8 @@ not see why.
 
 from __future__ import annotations
 
+import asyncio
+import asyncio.base_subprocess
 import sys
 from pathlib import Path
 
@@ -89,6 +91,30 @@ def test_server_that_exits_on_start_shows_its_stderr_and_exit_code(cli_runner, t
     assert _FAKE_SECRET not in result.output
     assert "[REDACTED" in result.output
     assert not (tmp_path / "srv.lock.json").exists()
+
+
+@pytest.mark.integration
+def test_exit_code_shown_when_the_loop_learns_it_late(cli_runner, tmp_path: Path, monkeypatch) -> None:
+    # On Windows the Proactor loop is told about a child's exit by a wait
+    # callback that can still be queued after stdout has hit EOF. Delay that
+    # notification on every platform so the probe must not decide too early
+    # that it stopped the server itself.
+    original = asyncio.base_subprocess.BaseSubprocessTransport._process_exited
+
+    def _late(self, returncode):
+        asyncio.get_running_loop().call_later(0.05, original, self, returncode)
+
+    monkeypatch.setattr(asyncio.base_subprocess.BaseSubprocessTransport, "_process_exited", _late)
+    server = _write(
+        tmp_path,
+        "dies_late.py",
+        "import sys\nsys.stderr.write('Error: TOKEN_X is not set.\\n')\nsys.exit(3)\n",
+    )
+    result = _pin(cli_runner, tmp_path, server)
+    assert result.exit_code == 4, result.output
+    out = " ".join(result.output.split())
+    assert "exited on its own with code 3" in out
+    assert "TOKEN_X is not set" in out
 
 
 @pytest.mark.integration
