@@ -11,6 +11,7 @@ import re
 import select
 import shlex
 import shutil
+import socket
 # --- [E] başlangıç ---
 import subprocess
 # --- [E] bitiş ---
@@ -74,6 +75,12 @@ from mcp_parity.protocol.jsonrpc import (
 from mcp_parity.protocol.mcp_2026 import MCP_PROTOCOL_VERSION
 from mcp_parity.schema_lock._filelock import atomic_write_bytes, exclusive_file_lock, get_state_dir
 from mcp_parity.schema_lock.package_spec import unpinned_package_specs
+from mcp_parity.transport.rebinding_probe import (
+    RebindingProbeReport,
+    RebindingProbeResult,
+    is_rebindable_address,
+    probe_upstream_rebinding,
+)
 from mcp_parity.schema_lock.lockfile import SchemaLockStore
 # --- [E] başlangıç ---
 from mcp_parity.schema_lock.manager import (
@@ -5831,6 +5838,71 @@ def cmd_config_guard(
                 "by default. Run 'mcp-parity pin' or 'mcp-parity config-guard --pin' before "
                 "starting clients (or pass --allow-implicit-tofu).[/yellow]"
             )
+
+
+@app.command("probe-http")
+def cmd_probe_http(
+    url: str = typer.Argument(..., help="http:// URL of a local Streamable HTTP MCP endpoint, e.g. http://127.0.0.1:8931/mcp."),
+    timeout: float = typer.Option(3.0, "--timeout", min=0.2, max=60.0, help="Seconds to wait for the answer."),
+) -> None:
+    """Check whether a local HTTP MCP server can be reached through DNS rebinding.
+
+    Sends one MCP initialize with a foreign Host and Origin header (what a rebinding web page sends)
+    and reports whether the server accepted it. Only loopback, private and link-local targets are
+    probed. Exit codes: 0 not exposed, 3 exposed, 4 inconclusive, 2 invalid or out-of-scope target.
+    """
+    out = Console(stderr=False, highlight=False)
+    parts = urllib.parse.urlsplit(url.strip())
+    hostname = parts.hostname or ""
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+        hostname = ""
+    if parts.scheme.lower() != "http" or not hostname or parts.username or parts.password:
+        out.print("[red]probe-http needs a plain http:// URL with a host (https and credentials are not supported).[/red]")
+        raise typer.Exit(code=2)
+    port = port if port is not None else 80
+    path = parts.path or "/"
+    if parts.query:
+        path = f"{path}?{parts.query}"
+
+    async def _run() -> RebindingProbeReport | None:
+        loop = asyncio.get_running_loop()
+        try:
+            infos = await loop.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        except OSError:
+            return None
+        addrs = sorted({str(info[4][0]) for info in infos})
+        if not addrs or not all(is_rebindable_address(a) for a in addrs):
+            return None
+        return await probe_upstream_rebinding(
+            scheme="http", hostname=hostname, port=port, pinned_ip=addrs[0], path=path, timeout_s=timeout
+        )
+
+    report = asyncio.run(_run())
+    if report is None:
+        out.print(
+            f"[red]{escape_rich_markup(hostname)} does not resolve only to loopback, private or "
+            "link-local addresses; probe-http only checks servers on your own machine or network.[/red]"
+        )
+        raise typer.Exit(code=2)
+    status_txt = "-" if report.status is None else str(report.status)
+    line = (
+        f"{escape_rich_markup(report.target)}: {report.result.value} (HTTP {status_txt}). "
+        f"{escape_rich_markup(report.detail)}."
+    )
+    if report.result is RebindingProbeResult.EXPOSED:
+        out.print(f"[red]{line}[/red]")
+        out.print(
+            "[red]Any web page this machine's browser opens can reach this server through DNS rebinding. "
+            "It needs a Host/Origin check or authentication; mcp-parity in front of it does not close its port.[/red]"
+        )
+        raise typer.Exit(code=3)
+    if report.result is RebindingProbeResult.UNKNOWN:
+        out.print(f"[yellow]{line}[/yellow]")
+        raise typer.Exit(code=4)
+    out.print(f"[green]{line}[/green]")
 
 
 # --- [E] başlangıç ---

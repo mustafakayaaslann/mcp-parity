@@ -96,6 +96,11 @@ from mcp_parity.transport.base import (
     verify_schema_catalog_response,
     verify_tool_call_allowed_async,
 )
+from mcp_parity.transport.rebinding_probe import (
+    RebindingProbeReport,
+    RebindingProbeResult,
+    probe_upstream_rebinding,
+)
 from mcp_parity.transport.sse_parser import SseEvent, SseFrameAssembler
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
@@ -133,6 +138,8 @@ _MAX_CATALOG_PAGES = 64
 # to be accepted (response headers received). Keeps the client's GET-before-POST order upstream
 # without ever stalling a POST indefinitely behind an upstream that holds GET headers back.
 _GET_STREAM_READY_WAIT_S = 1.0
+# An inconclusive upstream rebinding probe (upstream down, 5xx) is retried at most this often.
+_REBINDING_PROBE_RETRY_S = 30.0
 
 
 @dataclass(slots=True)
@@ -779,6 +786,9 @@ class StreamableHttpProxy:
         )
         self._pinned_upstream: PinnedResolution | None = None
         self._pin_lock = asyncio.Lock()
+        self._rebinding_report: RebindingProbeReport | None = None
+        self._rebinding_last_attempt: float | None = None
+        self._rebinding_lock = asyncio.Lock()
         self._upstream_pool: list[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = []
         self._upstream_writers: set[asyncio.StreamWriter] = set()
         self._server: asyncio.AbstractServer | None = None
@@ -828,6 +838,107 @@ class StreamableHttpProxy:
                     allow_http=self.config.allow_http_upstream,
                 )
             return self._pinned_upstream
+
+    async def _resolve_upstream_for_probe(self) -> PinnedResolution | None:
+        if self._pinned_upstream is not None:
+            return self._pinned_upstream
+        hostname = self._upstream_parts.hostname or ""
+        try:
+            port = self._upstream_parts.port
+        except ValueError:
+            return None
+        if port is None:
+            port = 443 if self._upstream_parts.scheme.lower() == "https" else 80
+        try:
+            ipaddress.ip_address(hostname)
+        except ValueError:
+            try:
+                return await SsrfGuard.validate_and_resolve_upstream_url_async(
+                    self.upstream_url,
+                    allow_loopback=self.config.allow_loopback_upstream,
+                    allow_http=self.config.allow_http_upstream,
+                )
+            except Exception:
+                return None
+        return PinnedResolution(hostname=hostname, port=port, selected_ip=hostname, all_ips=(hostname,))
+
+    async def _run_upstream_rebinding_probe(self) -> RebindingProbeReport:
+        parts = self._upstream_parts
+        path = parts.path or "/"
+        if parts.query:
+            path = f"{path}?{parts.query}"
+        pinned = await self._resolve_upstream_for_probe()
+        if pinned is None:
+            return RebindingProbeReport(
+                RebindingProbeResult.UNKNOWN, None, self.upstream_url, "upstream address could not be resolved"
+            )
+        return await probe_upstream_rebinding(
+            scheme=parts.scheme.lower(),
+            hostname=parts.hostname or pinned.hostname,
+            port=pinned.port,
+            pinned_ip=pinned.selected_ip,
+            path=path,
+        )
+
+    async def _record_upstream_rebinding_report(self, report: RebindingProbeReport) -> None:
+        mode = self.config.upstream_rebinding_check
+        details: dict[str, Any] = {**report.to_audit_details(), "mode": mode}
+        if report.result is RebindingProbeResult.EXPOSED:
+            sys.stderr.write(
+                f"[mcp-parity] WARNING: upstream {report.target} for '{self.server_id}' accepted a request "
+                "with a foreign Host and Origin header. Any web page can reach it through DNS rebinding "
+                "without going through mcp-parity, which cannot protect a port it does not own. "
+                + (
+                    "Requests are refused (upstream_rebinding_check='block').\n"
+                    if mode == "block"
+                    else "Fix the upstream (Host/Origin check or auth), or set "
+                    "upstream_rebinding_check='block' to refuse to proxy it.\n"
+                )
+            )
+            sys.stderr.flush()
+            await self._audit(
+                event_type="UPSTREAM_REBINDING_PROBE",
+                action="BLOCK_CALL" if mode == "block" else "AUDIT",
+                details={**details, "reason": "upstream_dns_rebinding_exposed"},
+            )
+        elif report.result in (RebindingProbeResult.PROTECTED, RebindingProbeResult.REJECTED):
+            await self._audit(event_type="UPSTREAM_REBINDING_PROBE", action="INFO", details=details)
+
+    async def _check_upstream_rebinding(self) -> ShieldError | None:
+        mode = self.config.upstream_rebinding_check
+        if mode == "off":
+            return None
+        if self._rebinding_report is None:
+            loop = asyncio.get_running_loop()
+            last = self._rebinding_last_attempt
+            if last is None or loop.time() - last >= _REBINDING_PROBE_RETRY_S:
+                async with self._rebinding_lock:
+                    last = self._rebinding_last_attempt
+                    if self._rebinding_report is None and (
+                        last is None or loop.time() - last >= _REBINDING_PROBE_RETRY_S
+                    ):
+                        self._rebinding_last_attempt = loop.time()
+                        try:
+                            report = await self._run_upstream_rebinding_probe()
+                        except Exception:
+                            report = RebindingProbeReport(
+                                RebindingProbeResult.UNKNOWN, None, self.upstream_url, "probe failed"
+                            )
+                        if report.result.conclusive:
+                            self._rebinding_report = report
+                        with contextlib.suppress(Exception):
+                            await self._record_upstream_rebinding_report(report)
+        report = self._rebinding_report
+        if mode == "block" and report is not None and report.result is RebindingProbeResult.EXPOSED:
+            return PolicyViolationError(
+                "Upstream MCP server is reachable through DNS rebinding; refusing to proxy it",
+                data={
+                    "action": ShieldErrorAction.BLOCK_CALL.value,
+                    "reason": "upstream_dns_rebinding_exposed",
+                    "upstream": report.target,
+                },
+            )
+        return None
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._tripped:
@@ -4515,6 +4626,16 @@ class StreamableHttpProxy:
                 make_audit_degraded_error(),
                 extract_id_best_effort(body_bytes),
             )
+
+        rebinding_err = await self._check_upstream_rebinding()
+        if rebinding_err is not None:
+            await self._audit(
+                event_type="POLICY_VIOLATION",
+                action="BLOCK_CALL",
+                error_code=int(rebinding_err.code),
+                details=rebinding_err.data,
+            )
+            return _json_error_response(rebinding_err, extract_id_best_effort(body_bytes))
 
         req_principal_key = _derive_http_principal_key(claims, parsed_headers.authorization)
         req_origin_key = _normalize_origin_key(parsed_headers.origin)

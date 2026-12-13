@@ -54,6 +54,27 @@ def _b_implicit_tofu_optin_mode(request: pytest.FixtureRequest) -> Any:
 
 
 @pytest.fixture(autouse=True)
+def _upstream_rebinding_probe_opt_in(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Skip the upstream DNS rebinding probe outside tests that opt in.
+
+    The probe sends one extra POST (and maybe a DELETE) to the upstream on the
+    first request. Older tests count upstream requests or replay canned
+    responses, so they run with the probe switched off. Tests in
+    test_dns_rebinding.py keep the real check.
+    """
+    if Path(str(request.node.fspath)).name == "test_dns_rebinding.py":
+        return
+    from mcp_parity.transport.http_proxy import StreamableHttpProxy
+
+    async def _no_probe(self: StreamableHttpProxy) -> None:
+        return None
+
+    monkeypatch.setattr(StreamableHttpProxy, "_check_upstream_rebinding", _no_probe)
+
+
+@pytest.fixture(autouse=True)
 def _b_isolate_state_dir(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

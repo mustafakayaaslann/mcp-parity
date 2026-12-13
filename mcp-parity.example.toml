@@ -112,3 +112,6 @@ allowed_hosts = []
 allowed_origins = []
 allow_loopback_upstream = true
 allow_http_upstream = false
+# DNS rebinding exposure of a loopback/private http:// upstream (its own port, which parity cannot close):
+# "warn" logs it, "block" refuses to proxy it, "off" sends no probe.
+upstream_rebinding_check = "warn"

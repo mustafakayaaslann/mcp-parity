@@ -6,7 +6,7 @@ import hmac
 import tomllib
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -297,6 +297,9 @@ class TransportConfig(BaseModel):
     allowed_origins: list[str] = Field(default_factory=list)
     allow_loopback_upstream: bool = True
     allow_http_upstream: bool = False
+    # What to do when a loopback/private http:// upstream answers a request sent with a foreign
+    # Host/Origin (DNS rebinding exposure of the upstream's own port): "warn", "block" or "off".
+    upstream_rebinding_check: Literal["off", "warn", "block"] = "warn"
     # --- [H] başlangıç ---
     max_active_sessions: int = Field(default=512, ge=1)
     max_sessions_per_principal: int = Field(default=32, ge=1)
@@ -367,6 +370,9 @@ class ShieldConfig(BaseModel):
     allowed_origins: list[str] = Field(default_factory=list)
     allow_loopback_upstream: bool = True
     allow_http_upstream: bool = False
+    # What to do when a loopback/private http:// upstream answers a request sent with a foreign
+    # Host/Origin (DNS rebinding exposure of the upstream's own port): "warn", "block" or "off".
+    upstream_rebinding_check: Literal["off", "warn", "block"] = "warn"
     # --- [H] başlangıç ---
     max_active_sessions: int = Field(default=512, ge=1)
     max_sessions_per_principal: int = Field(default=32, ge=1)
