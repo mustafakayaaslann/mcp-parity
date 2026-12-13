@@ -85,11 +85,13 @@ from mcp_parity.transport.rebinding_probe import (
 from mcp_parity.schema_lock.lockfile import SchemaLockStore
 # --- [E] başlangıç ---
 from mcp_parity.schema_lock.manager import (
+    PROMPT_GET_ALL_ARGS_SUFFIX,
     DriftItem,
     SchemaLockManager,
     _confusable_skeleton,
     detect_mixed_script_or_confusable_tool_name,
     format_pin_command_hint,
+    prompt_argument_placeholder,
     sha256_jcs,
 )
 from mcp_parity.telemetry.audit_log import AuditEvent, AuditLogger
@@ -676,6 +678,88 @@ _LAST_FETCHED_LEGACY_INITIALIZE: ContextVar[dict[str, dict[str, Any]] | None] = 
     "_last_fetched_legacy_initialize",
     default=None,
 )
+# What `pin` fetches beyond the list catalogs (0.2.3), keyed by protocol era: resource templates
+# (finding B) and prompts/get bodies called with placeholder arguments (finding C).
+_LAST_FETCHED_PIN_EXTRAS: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar(
+    "_last_fetched_pin_extras",
+    default=None,
+)
+_PIN_PROMPT_BODY_LIMIT = 100
+
+_PinExtraCall = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
+
+
+async def _fetch_pin_extras(
+    version: str,
+    resources_res: dict[str, Any] | None,
+    prompts_res: dict[str, Any] | None,
+    call: _PinExtraCall,
+) -> None:
+    """Fetch resource templates and prompt bodies for `pin` when a holder is set (0.2.3).
+
+    Prompt bodies are fetched with placeholder argument values, the same placeholders runtime
+    verification puts where real values appear, so any later call matches the recorded body. A
+    prompt with optional arguments is fetched twice: required arguments only, and all of them.
+    A call that fails is skipped; `pin` reports it, and the proxy blocks that prompt while
+    implicit TOFU is off.
+    """
+    holder = _LAST_FETCHED_PIN_EXTRAS.get(None)
+    if holder is None or version in holder:
+        return
+    extras: dict[str, Any] = {}
+    if resources_res is not None:
+        embedded = resources_res.get("resourceTemplates")
+        extras["templates"] = list(embedded) if isinstance(embedded, list) else []
+        listed_res = await _collect_paginated_catalog(
+            "resources/templates/list",
+            lambda cur: call("resources/templates/list", {"cursor": cur} if cur else {}),
+        )
+        listed = listed_res.get("resourceTemplates") if isinstance(listed_res, dict) else None
+        extras["listed_templates"] = list(listed) if isinstance(listed, list) else []
+    if prompts_res is not None:
+        bodies: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+        failed: list[str] = []
+        raw_prompts = prompts_res.get("prompts")
+        prompt_list = raw_prompts if isinstance(raw_prompts, list) else []
+        for prompt in prompt_list[:_PIN_PROMPT_BODY_LIMIT]:
+            if not isinstance(prompt, Mapping):
+                continue
+            p_name = prompt.get("name")
+            if not isinstance(p_name, str) or not p_name.strip():
+                continue
+            raw_args = prompt.get("arguments")
+            arg_specs = [
+                a
+                for a in (raw_args if isinstance(raw_args, list) else [])
+                if isinstance(a, Mapping) and isinstance(a.get("name"), str) and a["name"]
+            ]
+            required = {
+                str(a["name"]): prompt_argument_placeholder(str(a["name"]))
+                for a in arg_specs
+                if a.get("required") is True
+            }
+            every = {
+                str(a["name"]): prompt_argument_placeholder(str(a["name"])) for a in arg_specs
+            }
+            variants: list[tuple[str, dict[str, Any]]] = [(f"get:{p_name}", required)]
+            if len(every) > len(required):
+                variants.append((f"get:{p_name}{PROMPT_GET_ALL_ARGS_SUFFIX}", every))
+            for key, args in variants:
+                params: dict[str, Any] = {"name": p_name}
+                if args:
+                    params["arguments"] = dict(args)
+                try:
+                    body = await call("prompts/get", params)
+                except (OSError, ValueError, RuntimeError):
+                    body = None
+                if isinstance(body, dict) and body.get("resultType") != "input_required":
+                    bodies[key] = (body, dict(args))
+                elif key == f"get:{p_name}":
+                    failed.append(p_name)
+        extras["prompt_bodies"] = bodies
+        extras["prompt_bodies_failed"] = failed
+        extras["prompt_bodies_skipped"] = max(0, len(prompt_list) - _PIN_PROMPT_BODY_LIMIT)
+    holder[version] = extras
 
 
 # Bounded tail of a stdio probe server's stderr. ``pin``/``verify``/``diff``
@@ -861,6 +945,7 @@ def _check_upstream_init_protocol(init_result: Mapping[str, Any]) -> None:
 _CATALOG_PAGE_META: dict[str, tuple[str, str]] = {
     "tools/list": ("tools", "name"),
     "resources/list": ("resources", "uri"),
+    "resources/templates/list": ("resourceTemplates", "uriTemplate"),
     "prompts/list": ("prompts", "name"),
 }
 
@@ -992,7 +1077,11 @@ async def _fetch_schemas_http(
             next_id26 = 1
 
             async def _rpc26(
-                method: str, req_id: int | None = None, *, cursor: str | None = None
+                method: str,
+                req_id: int | None = None,
+                *,
+                cursor: str | None = None,
+                params: dict[str, Any] | None = None,
             ) -> tuple[dict[str, Any] | None, int]:
                 nonlocal next_id26
                 if req_id is None:
@@ -1007,9 +1096,12 @@ async def _fetch_schemas_http(
                         "Mcp-Method": method,
                     }
                 )
-                params_obj: dict[str, Any] = {"_meta": _build_modern_meta(MODERN_PROTOCOL_VERSION)}
+                params_obj: dict[str, Any] = dict(params or {})
+                params_obj["_meta"] = _build_modern_meta(MODERN_PROTOCOL_VERSION)
                 if cursor is not None:
                     params_obj["cursor"] = cursor
+                if isinstance(params_obj.get("name"), str):
+                    req_headers["Mcp-Name"] = params_obj["name"]
                 resp = await client.post(
                     url,
                     headers=req_headers,
@@ -1024,6 +1116,14 @@ async def _fetch_schemas_http(
 
             discover_26, disc_status = await _rpc26("server/discover")
             tools_status = 200
+
+            async def _rpc26_result(method_name: str, params: dict[str, Any]) -> dict[str, Any] | None:
+                cur = params.get("cursor")
+                rest = {k: v for k, v in params.items() if k != "cursor"}
+                res_obj, _st = await _rpc26(
+                    method_name, cursor=cur if isinstance(cur, str) else None, params=rest
+                )
+                return res_obj
 
             async def _fetch26_page(method_name: str, cursor: str | None) -> dict[str, Any] | None:
                 nonlocal tools_status
@@ -1042,6 +1142,12 @@ async def _fetch_schemas_http(
                 prompts_26 = await _collect_paginated_catalog(
                     "prompts/list", lambda cur: _fetch26_page("prompts/list", cur)
                 )
+                await _fetch_pin_extras(
+                    MODERN_PROTOCOL_VERSION,
+                    resources_26,
+                    prompts_26,
+                    lambda m, p: _rpc26_result(m, p),
+                )
                 variants[MODERN_PROTOCOL_VERSION] = (
                     discover_26,
                     tools_26,
@@ -1054,6 +1160,12 @@ async def _fetch_schemas_http(
                 )
                 prompts_26 = await _collect_paginated_catalog(
                     "prompts/list", lambda cur: _fetch26_page("prompts/list", cur)
+                )
+                await _fetch_pin_extras(
+                    MODERN_PROTOCOL_VERSION,
+                    resources_26,
+                    prompts_26,
+                    lambda m, p: _rpc26_result(m, p),
                 )
                 variants[MODERN_PROTOCOL_VERSION] = (
                     discover_26,
@@ -1124,7 +1236,10 @@ async def _fetch_schemas_http(
                 next_id25 = 11
 
                 async def _rpc25(
-                    method: str, *, cursor: str | None = None
+                    method: str,
+                    *,
+                    cursor: str | None = None,
+                    params: dict[str, Any] | None = None,
                 ) -> dict[str, Any] | None:
                     nonlocal next_id25
                     req_id = next_id25
@@ -1139,7 +1254,9 @@ async def _fetch_schemas_http(
                     )
                     if session_id_25:
                         r_hdrs["Mcp-Session-Id"] = session_id_25
-                    params_obj: dict[str, Any] = {"cursor": cursor} if cursor is not None else {}
+                    params_obj: dict[str, Any] = dict(params or {})
+                    if cursor is not None:
+                        params_obj["cursor"] = cursor
                     resp = await client.post(
                         url,
                         headers=r_hdrs,
@@ -1161,6 +1278,12 @@ async def _fetch_schemas_http(
                     )
                     prompts_25 = await _collect_paginated_catalog(
                         "prompts/list", lambda cur: _rpc25("prompts/list", cursor=cur)
+                    )
+                    await _fetch_pin_extras(
+                        LEGACY_PROTOCOL_VERSION,
+                        resources_25,
+                        prompts_25,
+                        lambda m, p: _rpc25(m, params=p),
                     )
                     variants[LEGACY_PROTOCOL_VERSION] = (
                         None,
@@ -1448,6 +1571,14 @@ async def _fetch_schemas_stdio(
                     prompts_res = await _collect_paginated_catalog(
                         "prompts/list", lambda cur: _fetch25("prompts/list", cur)
                     )
+
+                    async def _extra25(method_name: str, params: dict[str, Any]) -> dict[str, Any] | None:
+                        res_obj, is_err = await _next_call(method_name, base_params=params)
+                        return None if is_err else res_obj
+
+                    await _fetch_pin_extras(
+                        LEGACY_PROTOCOL_VERSION, resources_res, prompts_res, _extra25
+                    )
                     return None, tools_res, resources_res, prompts_res
 
                 meta26 = _build_modern_meta(MODERN_PROTOCOL_VERSION)
@@ -1478,6 +1609,16 @@ async def _fetch_schemas_stdio(
                 )
                 prompts_res = await _collect_paginated_catalog(
                     "prompts/list", lambda cur: _fetch26("prompts/list", cur)
+                )
+
+                async def _extra26(method_name: str, params: dict[str, Any]) -> dict[str, Any] | None:
+                    res_obj, is_err = await _next_call(
+                        method_name, base_params={**params, "_meta": meta26}
+                    )
+                    return None if is_err else res_obj
+
+                await _fetch_pin_extras(
+                    MODERN_PROTOCOL_VERSION, resources_res, prompts_res, _extra26
                 )
                 return discover_res, tools_res, resources_res, prompts_res
 
@@ -3997,6 +4138,107 @@ def _pin_legacy_initialize_or_exit(
         raise typer.Exit(code=2)
 
 
+def _record_pin_extras_or_exit(
+    manager: SchemaLockManager,
+    *,
+    server_id: str,
+    target: str,
+    extras_by_version: Mapping[str, Mapping[str, Any]],
+    pipeline: SanitizerPipeline,
+    telemetry: RichTelemetrySink,
+    replace: bool,
+) -> None:
+    """Scan and store resource templates and prompt bodies that `pin` fetched (0.2.3)."""
+    if not extras_by_version:
+        return
+    to_store: dict[str | None, dict[str, Any]] = {}
+    not_recorded: list[str] = []
+    skipped_total = 0
+    for version, extras in extras_by_version.items():
+        listed = extras.get("listed_templates")
+        if listed:
+            scan_payload = {"resourceTemplates": list(listed)}
+            shape_err = _validate_catalog_result_shape("resources/list", scan_payload)
+            if shape_err is not None:
+                telemetry.console.print(
+                    f"[red]Invalid resource template catalog shape: {shape_err.message}[/red]"
+                )
+                raise typer.Exit(code=3)
+            try:
+                verdict, _ = pipeline.evaluate_json_payload(
+                    scan_payload,
+                    target=ScanTarget.TOOL_DESCRIPTION,
+                    tool_name=f"{server_id}:resource_templates",
+                )
+            except PolicyViolationError as exc:
+                telemetry.console.print(
+                    f"[red]Unsafe resource template catalog blocked: {exc.message}[/red]"
+                )
+                raise typer.Exit(code=3) from exc
+            if verdict.action in (RiskAction.BLOCK_CALL, RiskAction.KILL_CONNECTION):
+                telemetry.render_verdict_alert(server_id, verdict)
+                raise typer.Exit(code=3)
+        bodies: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+        for key, (body, args) in dict(extras.get("prompt_bodies") or {}).items():
+            label = str(key)[len("get:") :]
+            try:
+                verdict, _ = pipeline.evaluate_json_payload(
+                    body,
+                    target=ScanTarget.TOOL_DESCRIPTION,
+                    tool_name=f"{server_id}:prompt:{label}",
+                )
+            except PolicyViolationError:
+                not_recorded.append(f"{label} (flagged by the scanner)")
+                continue
+            if verdict.action in (RiskAction.BLOCK_CALL, RiskAction.KILL_CONNECTION):
+                telemetry.render_verdict_alert(server_id, verdict)
+                not_recorded.append(f"{label} (flagged by the scanner)")
+                continue
+            bodies[str(key)] = (body, args)
+        not_recorded.extend(
+            f"{name} (prompts/get failed)" for name in extras.get("prompt_bodies_failed") or []
+        )
+        skipped_total += int(extras.get("prompt_bodies_skipped") or 0)
+        entry_extras: dict[str, Any] = {}
+        if "templates" in extras or "listed_templates" in extras:
+            entry_extras["templates"] = list(extras.get("templates") or [])
+            entry_extras["listed_templates"] = list(listed or [])
+        if "prompt_bodies" in extras:
+            entry_extras["prompt_bodies"] = bodies
+        to_store[version] = entry_extras
+    try:
+        rep = manager.record_pin_extras(server_id, target, to_store, replace=replace)
+    except SchemaDriftError as exc:
+        telemetry.console.print(f"[red]Schema lock error: {_redact_url_for_display(exc.message)}[/red]")
+        code = 1 if exc.data.get("reason") in _KEY_POLICY_DRIFT_REASONS else 2
+        raise typer.Exit(code=code) from exc
+    except (ValueError, TypeError) as exc:
+        telemetry.console.print(
+            f"[red]Schema canonicalization error: {escape_rich_markup(_redact_url_for_display(str(exc)))}[/red]"
+        )
+        raise typer.Exit(code=2) from exc
+    if not rep.verified:
+        telemetry.render_schema_drift_diff(server_id, list(rep.drift_items))
+        telemetry.console.print(
+            "[red]Resource templates or prompt bodies changed since the existing pin; "
+            "review them and re-run with --force to accept.[/red]"
+        )
+        raise typer.Exit(code=2)
+    if not_recorded and not telemetry.console.quiet:
+        names = ", ".join(escape_rich_markup(n) for n in not_recorded[:10])
+        more = f" and {len(not_recorded) - 10} more" if len(not_recorded) > 10 else ""
+        telemetry.console.print(
+            f"[yellow]Prompt bodies not recorded: {names}{more}. While implicit TOFU is off, the "
+            "proxy blocks prompts/get for these (set [schema_lock] allow_runtime_prompt_pins = true "
+            "to pin them on first use instead).[/yellow]"
+        )
+    if skipped_total and not telemetry.console.quiet:
+        telemetry.console.print(
+            f"[yellow]{skipped_total} prompt(s) beyond the first {_PIN_PROMPT_BODY_LIMIT} were "
+            "not fetched; their bodies are not recorded.[/yellow]"
+        )
+
+
 # --- [E] başlangıç ---
 def _resolve_cli_target_and_argv(
     command: list[str] | None,
@@ -4128,6 +4370,8 @@ def cmd_pin(
 
     legacy_init_holder: dict[str, dict[str, Any]] = {}
     tok_init = _LAST_FETCHED_LEGACY_INITIALIZE.set(legacy_init_holder)
+    pin_extras_holder: dict[str, dict[str, Any]] = {}
+    tok_extras = _LAST_FETCHED_PIN_EXTRAS.set(pin_extras_holder)
     try:
         (discover_res, tools_res, resources_res, prompts_res), fetched_variants, fetched_opt_tools = (
             _fetch_schemas_with_variants_or_exit(
@@ -4141,6 +4385,7 @@ def cmd_pin(
             )
         )
     finally:
+        _LAST_FETCHED_PIN_EXTRAS.reset(tok_extras)
         _LAST_FETCHED_LEGACY_INITIALIZE.reset(tok_init)
     distinct_variants = _distinct_variants_for_pin(fetched_variants, fetched_opt_tools)
     legacy_init_res = legacy_init_holder.get(LEGACY_PROTOCOL_VERSION)
@@ -4226,6 +4471,16 @@ def cmd_pin(
             init_result=legacy_init_res,
             telemetry=telemetry,
         )
+
+    _record_pin_extras_or_exit(
+        manager,
+        server_id=server_id,
+        target=target,
+        extras_by_version=pin_extras_holder,
+        pipeline=pipeline,
+        telemetry=telemetry,
+        replace=force or bool(distinct_variants),
+    )
 
     target_note = "" if stdio else f" ({_redact_url_for_display(target)})"
     telemetry.console.print(
@@ -5538,18 +5793,25 @@ def _pin_config_guard_targets_or_exit(
                 all_target_tools.append((target_info, sorted(ex_names)))
     # --- [E] bitiş ---
 
+    extras_by_target: dict[int, dict[str, dict[str, Any]]] = {}
     for target_info in to_pin:
-        (discover_res, tools_res, resources_res, prompts_res), fetched_variants, fetched_opt_tools = (
-            _fetch_schemas_with_variants_or_exit(
-                target_info.target_str,
-                stdio=target_info.stdio,
-                cfg=cfg,
-                telemetry=telemetry,
-                extra_headers=target_info.extra_headers,
-                cmd_argv=target_info.cmd_argv,
-                extra_env=target_info.extra_env,
+        target_extras: dict[str, dict[str, Any]] = {}
+        tok_cg_extras = _LAST_FETCHED_PIN_EXTRAS.set(target_extras)
+        try:
+            (discover_res, tools_res, resources_res, prompts_res), fetched_variants, fetched_opt_tools = (
+                _fetch_schemas_with_variants_or_exit(
+                    target_info.target_str,
+                    stdio=target_info.stdio,
+                    cfg=cfg,
+                    telemetry=telemetry,
+                    extra_headers=target_info.extra_headers,
+                    cmd_argv=target_info.cmd_argv,
+                    extra_env=target_info.extra_env,
+                )
             )
-        )
+        finally:
+            _LAST_FETCHED_PIN_EXTRAS.reset(tok_cg_extras)
+        extras_by_target[id(target_info)] = target_extras
         distinct_variants = _distinct_variants_for_pin(fetched_variants, fetched_opt_tools)
         _scan_fetched_catalogs_or_exit(
             pipeline,
@@ -5717,6 +5979,15 @@ def _pin_config_guard_targets_or_exit(
                 prompts_res=prompts_res,
                 telemetry=telemetry,
             )
+        _record_pin_extras_or_exit(
+            manager,
+            server_id=target_info.server_id,
+            target=target_info.target_str,
+            extras_by_version=extras_by_target.get(id(target_info), {}),
+            pipeline=pipeline,
+            telemetry=telemetry,
+            replace=True,
+        )
         telemetry.console.print(
             f"[green]Pinned '{escape_rich_markup(target_info.server_id)}' "
             f"({len(tools_res.get('tools', []))} tools) -> {escape_rich_markup(str(target_info.lockfile_path))}[/green]"

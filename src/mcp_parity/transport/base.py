@@ -3288,6 +3288,34 @@ async def _scan_catalog_payload(
     return result, None
 
 
+async def _verify_resource_templates_lock(
+    schema_lock: SchemaLockManager,
+    server_id: str,
+    endpoint_or_cmd: str,
+    templates: Any,
+    *,
+    protocol_version: str | None,
+) -> VerificationReport | None:
+    """Check resource templates against their pin (finding B); None if the lock cannot check them.
+
+    Templates are always checked as a subset: a template missing from one listing is not drift
+    (``pin`` merges the templates embedded in resources/list with resources/templates/list), but a
+    changed or added template is.
+    """
+    tmpl_fn = getattr(schema_lock, "verify_or_pin_resource_templates", None)
+    if not callable(tmpl_fn):
+        return None
+    report = await asyncio.to_thread(
+        tmpl_fn,
+        server_id,
+        endpoint_or_cmd,
+        templates,
+        protocol_version=protocol_version,
+        partial=True,
+    )
+    return report if isinstance(report, VerificationReport) else None
+
+
 async def _verify_or_pin_catalog_lock(
     *,
     method: str,
@@ -3314,6 +3342,7 @@ async def _verify_or_pin_catalog_lock(
         "trusted_scope_key": eff_scope_key,
         "is_paginated_page": bool(is_paginated_page),
     }
+    templates_late_fill = False
     try:
         report: VerificationReport
         if method == "tools/list":
@@ -3370,6 +3399,32 @@ async def _verify_or_pin_catalog_lock(
                 result,
                 **extra_kw,
             )
+            embedded_templates = result.get("resourceTemplates")
+            if report.verified and embedded_templates is not None:
+                tmpl_report = await _verify_resource_templates_lock(
+                    schema_lock,
+                    server_id,
+                    endpoint_or_cmd,
+                    embedded_templates,
+                    protocol_version=eff_proto,
+                )
+                if tmpl_report is not None:
+                    if not tmpl_report.verified:
+                        report = tmpl_report
+                    elif tmpl_report.newly_pinned and not report.newly_pinned:
+                        templates_late_fill = True
+        elif method == "resources/templates/list":
+            tmpl_only = await _verify_resource_templates_lock(
+                schema_lock,
+                server_id,
+                endpoint_or_cmd,
+                result.get("resourceTemplates"),
+                protocol_version=eff_proto,
+            )
+            if tmpl_only is None:
+                return None
+            report = tmpl_only
+            templates_late_fill = bool(report.verified and report.newly_pinned)
         elif method == "prompts/list":
             extra_kw = _filter_callable_kw(schema_lock.verify_or_pin_prompts_list, raw_extra)
             report = await asyncio.to_thread(
@@ -3421,12 +3476,26 @@ async def _verify_or_pin_catalog_lock(
         )
         return mal_err
 
+    if templates_late_fill:
+        # Finding B (0.2.3): lockfiles written before 0.2.3 have no template pin, so the first
+        # session fills it. Record that, like the 0.2.2 initialize pin. Best effort: the pin is
+        # already stored, so a degraded audit log does not block the call.
+        await emit_audit_event(
+            audit,
+            server_id=server_id,
+            transport=transport,
+            event_type="SCHEMA_PIN",
+            action="AUDIT",
+            rule_id="TEMPLATES_PIN_ADDED",
+            details={"method": method, "reason": "resource_templates_pin_recorded_on_first_sight"},
+        )
+
     implicit_tofu_check = getattr(schema_lock, "_is_implicit_tofu_enabled", None)
     implicit_tofu = bool(implicit_tofu_check()) if callable(implicit_tofu_check) else True
     if (
         bool(getattr(report, "verified", False))
         and bool(getattr(report, "newly_pinned", False))
-        and method != "initialize"
+        and method not in ("initialize", "resources/templates/list")
         and not implicit_tofu
     ):
         # Finding C (0.2.3): with implicit TOFU off (the banner says "explicit-pin only"), a pin
@@ -3452,6 +3521,43 @@ async def _verify_or_pin_catalog_lock(
 
     if not report.verified:
         changed = [f"{d.name}.{d.field}" for d in report.drift_items]
+        blocked_items = [d for d in report.drift_items if d.field == "runtime_pin_blocked"]
+        if blocked_items and config.schema_lock.pin_mode != PinMode.AUDIT:
+            # Finding C (0.2.3): explicit-pin-only mode refuses pins taken while the proxy runs.
+            # Block this request (not the session) and say how to record the pin. Audit mode only
+            # logs it (below), like any other drift.
+            hint = str(blocked_items[0].actual_preview or "").strip()
+            what = (
+                f"prompt '{blocked_items[0].name}' body"
+                if method == "prompts/get"
+                else f"{method} catalog"
+            )
+            block_data: dict[str, Any] = {
+                "action": ShieldErrorAction.BLOCK_CALL.value,
+                "reason": "runtime_pin_blocked",
+                "server_id": server_id,
+                "method": method,
+            }
+            block_msg = (
+                f"Server '{server_id}': the {what} was not recorded by `mcp-parity pin`, and "
+                "explicit-pin-only mode does not pin it while the proxy runs"
+            )
+            if hint:
+                block_data["pin_command"] = hint
+                block_msg = f"{block_msg}. Review the server, then run: {hint}"
+            if method == "prompts/get":
+                block_data["config_option"] = "allow_runtime_prompt_pins"
+            block_err = PolicyViolationError(block_msg, data=block_data)
+            await emit_audit_event(
+                audit,
+                server_id=server_id,
+                transport=transport,
+                event_type="POLICY_VIOLATION",
+                action="BLOCK_CALL",
+                error_code=int(block_err.code),
+                details=block_err.data,
+            )
+            return block_err
         if config.schema_lock.pin_mode == PinMode.STRICT and any(
             d.field == "unpinned" for d in report.drift_items
         ):
@@ -3592,6 +3698,9 @@ def _relocate_initial_legacy_era_pin_sync(
             era.resources_pinned = bool(entry.resources_pinned or entry.resources)
             entry.resources = {}
             entry.resources_pinned = False
+            if getattr(entry, "resource_templates", None) is not None:
+                era.resource_templates = entry.resource_templates
+                entry.resource_templates = None
             empty_res = getattr(schema_lock, "_empty_resources_pinned", None)
             if isinstance(empty_res, set):
                 empty_res.discard(server_id)
@@ -3626,6 +3735,7 @@ def _relocate_initial_legacy_era_pin_sync(
             prompts_pinned=era.prompts_pinned,
             optional_tools=era.optional_tools,
             initialize_sha256=era.initialize_sha256,
+            resource_templates=era.resource_templates,
         )
         entry.protocol_variants[LEGACY_PROTOCOL_VERSION] = era
         entry.aggregate_sha256 = compute_server_aggregate_sha256(
@@ -3639,6 +3749,7 @@ def _relocate_initial_legacy_era_pin_sync(
             protocol_variants=entry.protocol_variants,
             optional_tools=dict(getattr(entry, "optional_tools", {}) or {}) or None,
             initialize_sha256=entry.initialize_sha256,
+            resource_templates=entry.resource_templates,
         )
         return doc
 
@@ -4604,6 +4715,29 @@ async def _inspect_single_inbound_dict(
             out_cat["result"] = verified_res
             return InboundInspectResult(payload=out_cat, modified=True)
         return InboundInspectResult(payload=msg_obj, modified=False)
+
+    if req_method == "resources/templates/list" and isinstance(result, dict):
+        if is_halted is not None and is_halted():
+            return _make_session_halted_result()
+        tmpl_err = await _verify_or_pin_catalog_lock(
+            method=req_method,
+            server_id=server_id,
+            endpoint_or_cmd=endpoint_or_cmd,
+            result=result,
+            target_name=target_name,
+            transport=transport,
+            config=config,
+            schema_lock=schema_lock,
+            telemetry=telemetry,
+            audit=audit,
+            on_kill=on_kill,
+            principal_key=principal_key,
+            session_id=session_id,
+            trusted_scope_key=trusted_scope_key,
+        )
+        if tmpl_err is not None:
+            killed = tmpl_err.data.get("action") == ShieldErrorAction.KILL_CONNECTION.value
+            return InboundInspectResult(payload=None, error=tmpl_err, killed=killed)
 
     if isinstance(result, dict) and result.get("resultType") == "input_required":
         scan_target = ScanTarget.MRTR_PAYLOAD

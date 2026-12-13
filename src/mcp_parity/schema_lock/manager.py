@@ -932,6 +932,57 @@ class VerificationReport:
     ttl_expired: bool = False
 
 
+def resource_template_digest_map(
+    server_id: str, templates: Any
+) -> tuple[dict[str, str], list[DriftItem]]:
+    """Digest resource templates keyed by ``uriTemplate`` (finding B, 0.2.3).
+
+    Returns the digest map and a shadowing drift item for every key that appears twice.
+    """
+    if templates is None:
+        return {}, []
+    if not isinstance(templates, list):
+        raise SchemaDriftError(
+            f"Malformed resource templates for server '{server_id}': expected a list",
+            data={"server_id": server_id, "reason": "invalid_resource_templates"},
+        )
+    digests: dict[str, str] = {}
+    duplicates: list[DriftItem] = []
+    seen_dup: set[str] = set()
+    for tmpl in templates:
+        if not isinstance(tmpl, Mapping):
+            raise SchemaDriftError(
+                f"Malformed resource template entry for server '{server_id}'",
+                data={"server_id": server_id, "reason": "invalid_resource_template"},
+            )
+        key = tmpl.get("uriTemplate")
+        if not isinstance(key, str) or not key.strip():
+            key = tmpl.get("uri")
+        if not isinstance(key, str) or not key.strip():
+            raise SchemaDriftError(
+                f"Resource template without uriTemplate for server '{server_id}'",
+                data={"server_id": server_id, "reason": "invalid_resource_template"},
+            )
+        if key in digests:
+            if key not in seen_dup:
+                seen_dup.add(key)
+                key_hash = sha256_jcs(key)
+                duplicates.append(
+                    DriftItem(
+                        kind="shadowing",
+                        name=key,
+                        field="duplicate_name",
+                        expected_sha256=key_hash,
+                        actual_sha256=key_hash,
+                        expected_preview=key,
+                        actual_preview=key,
+                    )
+                )
+            continue
+        digests[key] = sha256_jcs(tmpl)
+    return digests, duplicates
+
+
 _PROMPT_ARG_MASK_MIN_LEN = 3
 _PROMPT_ARG_MASK_MAX_ARGS = 64
 
@@ -970,6 +1021,50 @@ def _mask_prompt_arguments(payload: Any, arguments: dict[str, Any] | None) -> An
         return node
 
     return _walk(payload)
+
+
+def merge_resource_template_digests(
+    server_id: str, embedded: Any, listed: Any
+) -> tuple[dict[str, str], list[DriftItem]]:
+    """Digest templates embedded in resources/list and returned by resources/templates/list.
+
+    The same template may appear in both; a key whose two definitions differ is reported.
+    """
+    embedded_map, drift = resource_template_digest_map(server_id, embedded)
+    listed_map, listed_dups = resource_template_digest_map(server_id, listed)
+    drift.extend(listed_dups)
+    merged = dict(embedded_map)
+    for key, sha in listed_map.items():
+        prior = merged.get(key)
+        if prior is not None and not safe_compare_digest(prior, sha):
+            drift.append(
+                DriftItem(
+                    kind="shadowing",
+                    name=key,
+                    field="conflicting_template",
+                    expected_sha256=prior,
+                    actual_sha256=sha,
+                    expected_preview=prior[:16],
+                    actual_preview=sha[:16],
+                )
+            )
+        merged[key] = sha
+    return merged, drift
+
+
+PROMPT_GET_ALL_ARGS_SUFFIX = "#all-args"
+
+
+def prompt_argument_placeholder(name: str) -> str:
+    """Placeholder that runtime masking puts where an argument value appeared in a prompt body."""
+    return f"{{{{mcp-parity:arg:{name}}}}}"
+
+
+def prompt_get_pin_digest(result: Mapping[str, Any], arguments: dict[str, Any] | None) -> str:
+    """Digest of a prompts/get body as runtime verification computes it (cache fields dropped,
+    argument values masked)."""
+    clean = {k: v for k, v in result.items() if k not in {"ttlMs", "cacheScope"}}
+    return sha256_jcs(_mask_prompt_arguments(clean, arguments))
 
 
 class SchemaLockManager:
@@ -1122,6 +1217,46 @@ class SchemaLockManager:
                     ttl_expired=ttl_expired,
                 )
         return None
+
+    def _runtime_pin_blocked(
+        self,
+        entry: PinnedServerEntry | None,
+        *,
+        kind: str,
+        name: str,
+        server_id: str,
+        endpoint_or_cmd: str | None,
+        ttl_expired: bool = False,
+    ) -> VerificationReport | None:
+        """Refuse a pin taken while the proxy runs when implicit TOFU is off (finding C, 0.2.3).
+
+        In explicit-pin-only mode (the default) a server that has a lockfile entry may not add
+        new pins at runtime: a prompts/get body or a catalog that `mcp-parity pin` did not record
+        is blocked until the operator pins it. ``[schema_lock] allow_runtime_prompt_pins = true``
+        restores the old behaviour for prompt bodies only.
+        """
+        if entry is None or self._is_implicit_tofu_enabled():
+            return None
+        if kind == "prompt" and bool(getattr(self._config, "allow_runtime_prompt_pins", False)):
+            return None
+        return VerificationReport(
+            server_id=server_id,
+            verified=False,
+            newly_pinned=False,
+            drift_items=(
+                DriftItem(
+                    kind=kind,
+                    name=name,
+                    field="runtime_pin_blocked",
+                    expected_sha256=None,
+                    actual_sha256=None,
+                    actual_preview=format_pin_command_hint(
+                        server_id, endpoint_or_cmd, self._store.path
+                    ),
+                ),
+            ),
+            ttl_expired=ttl_expired,
+        )
 
     def _now_ms(self) -> int:
         if self._clock is not None:
@@ -1281,6 +1416,7 @@ class SchemaLockManager:
             optional_tools=dict(getattr(entry, "optional_tools", {}) or {}) or None,
             protocol_variants=entry.protocol_variants,
             initialize_sha256=entry.initialize_sha256,
+            resource_templates=getattr(entry, "resource_templates", None),
         )
 
     @staticmethod
@@ -1564,6 +1700,7 @@ class SchemaLockManager:
                 prompts_pinned=container.prompts_pinned,
                 optional_tools=getattr(container, "optional_tools", None) or None,
                 initialize_sha256=container.initialize_sha256,
+                resource_templates=getattr(container, "resource_templates", None),
             )
         self._refresh_aggregate(entry)
         self._store.save_atomic(doc)
@@ -2224,6 +2361,17 @@ class SchemaLockManager:
                 )
                 if pin_guard is not None:
                     return pin_guard
+                if incoming_digests:
+                    runtime_block = self._runtime_pin_blocked(
+                        entry,
+                        kind="tools",
+                        name=server_id,
+                        server_id=server_id,
+                        endpoint_or_cmd=endpoint_or_cmd,
+                        ttl_expired=ttl_expired,
+                    )
+                    if runtime_block is not None:
+                        return runtime_block
 
                 if (
                     not had_existing_doc
@@ -2503,6 +2651,17 @@ class SchemaLockManager:
                 )
                 if pin_guard is not None:
                     return pin_guard
+                if incoming_map:
+                    runtime_block = self._runtime_pin_blocked(
+                        entry,
+                        kind=kind,
+                        name=server_id,
+                        server_id=server_id,
+                        endpoint_or_cmd=endpoint_or_cmd,
+                        ttl_expired=ttl_expired,
+                    )
+                    if runtime_block is not None:
+                        return runtime_block
 
                 doc = self._ensure_doc(doc, self._config.pin_mode)
                 entry, target_container = self._ensure_pin_container(
@@ -2635,6 +2794,172 @@ class SchemaLockManager:
             initial_drift=duplicate_items,
         )
 
+    def record_pin_extras(
+        self,
+        server_id: str,
+        endpoint_or_cmd: str,
+        extras_by_version: Mapping[str | None, Mapping[str, Any]],
+        *,
+        replace: bool = False,
+    ) -> VerificationReport:
+        """Store what `pin` fetched beyond the list catalogs (0.2.3).
+
+        Each value may hold ``templates`` (every resource template the server listed, embedded in
+        resources/list or from resources/templates/list) and ``prompt_bodies`` (storage key ->
+        (prompts/get result, placeholder arguments)). With ``replace`` the stored templates and
+        prompt bodies of that era are replaced; otherwise a stored value that differs is drift.
+        """
+        with self._store.transaction():
+            doc = self._store.load()
+            entry = doc.servers.get(server_id) if doc is not None else None
+            if doc is None or entry is None:
+                return VerificationReport(server_id=server_id, verified=True, newly_pinned=False)
+            drift: list[DriftItem] = []
+            changed = False
+            touched: list[PinnedServerEntry | ProtocolEraPin] = []
+            for version, extras in extras_by_version.items():
+                container, _era = self._resolve_pin_target_for_catalog(entry, version)
+                if container is None and not entry.protocol_variants:
+                    # A server pinned for one era only keeps its pins in the root slot.
+                    container = entry
+                if container is None:
+                    continue
+                templates = extras.get("templates")
+                listed_templates = extras.get("listed_templates")
+                if templates is not None or listed_templates is not None:
+                    incoming, dups = merge_resource_template_digests(
+                        server_id, templates or [], listed_templates or []
+                    )
+                    drift.extend(dups)
+                    existing = getattr(container, "resource_templates", None)
+                    if replace or existing is None:
+                        if existing != incoming:
+                            container.resource_templates = dict(incoming)
+                            changed = True
+                    else:
+                        drift.extend(
+                            self._diff_digest_map("resource_template", existing, incoming)
+                        )
+                bodies = extras.get("prompt_bodies")
+                if bodies is not None:
+                    new_bodies = {
+                        str(key): prompt_get_pin_digest(res, args)
+                        for key, (res, args) in bodies.items()
+                    }
+                    old_bodies = {
+                        k: v for k, v in container.prompts.items() if k.startswith("get:")
+                    }
+                    if replace:
+                        if old_bodies != new_bodies:
+                            for key in old_bodies:
+                                container.prompts.pop(key, None)
+                            container.prompts.update(new_bodies)
+                            changed = True
+                    else:
+                        for key, sha in new_bodies.items():
+                            prior = old_bodies.get(key)
+                            if prior is None:
+                                container.prompts[key] = sha
+                                changed = True
+                            elif not safe_compare_digest(prior, sha):
+                                drift.append(
+                                    DriftItem(
+                                        kind="prompt",
+                                        name=key[len("get:") :],
+                                        field="prompt_get",
+                                        expected_sha256=prior,
+                                        actual_sha256=sha,
+                                        expected_preview=prior[:16],
+                                        actual_preview=sha[:16],
+                                    )
+                                )
+                touched.append(container)
+            if drift:
+                return VerificationReport(
+                    server_id=server_id,
+                    verified=False,
+                    newly_pinned=False,
+                    drift_items=tuple(drift),
+                )
+            if changed:
+                for container in touched:
+                    if isinstance(container, ProtocolEraPin):
+                        self._finalize_pin_container_no_save(container)
+                self._refresh_aggregate(entry)
+                self._store.save_atomic(doc)
+            return VerificationReport(server_id=server_id, verified=True, newly_pinned=changed)
+
+    @staticmethod
+    def _finalize_pin_container_no_save(container: ProtocolEraPin) -> None:
+        container.aggregate_sha256 = compute_server_aggregate_sha256(
+            discover_sha256=container.discover_sha256,
+            tools=container.tools,
+            resources=container.resources,
+            prompts=container.prompts,
+            tools_pinned=container.tools_pinned,
+            resources_pinned=container.resources_pinned,
+            prompts_pinned=container.prompts_pinned,
+            optional_tools=getattr(container, "optional_tools", None) or None,
+            initialize_sha256=container.initialize_sha256,
+            resource_templates=getattr(container, "resource_templates", None),
+        )
+
+    def verify_or_pin_resource_templates(
+        self,
+        server_id: str,
+        endpoint_or_cmd: str,  # noqa: ARG002
+        templates: Any,
+        *,
+        protocol_version: str | None = None,
+        partial: bool = False,
+    ) -> VerificationReport:
+        """Verify resource templates against their pin, filling an empty pin on first sight.
+
+        Finding B (0.2.3): templates used to be ignored, so a server could swap a uriTemplate (or
+        its description) without any drift. ``partial`` marks a paginated page or a resources/list
+        that embeds only some templates: missing entries are then not reported as removed.
+        Lockfiles written before 0.2.3 have no template pin; like the 0.2.2 initialize pin, the
+        first session that sees the server fills it (``newly_pinned=True``) and later changes are
+        drift. Servers with no pinned catalog in this era are left alone here; the catalog pin
+        gates decide whether they may run at all.
+        """
+        incoming, duplicates = resource_template_digest_map(server_id, templates)
+        with self._store.transaction():
+            doc = self._store.load()
+            self._sync_pinned_flags_from_doc(doc)
+            entry = doc.servers.get(server_id) if doc is not None else None
+            container, _era_key = self._resolve_pin_target_for_catalog(entry, protocol_version)
+            if (
+                doc is None
+                or entry is None
+                or container is None
+                or not self._container_has_any_pin(container, server_id, is_root=container is entry)
+            ):
+                return VerificationReport(server_id=server_id, verified=True, newly_pinned=False)
+            if duplicates:
+                return VerificationReport(
+                    server_id=server_id,
+                    verified=False,
+                    newly_pinned=False,
+                    drift_items=tuple(duplicates),
+                )
+            existing = getattr(container, "resource_templates", None)
+            if existing is None:
+                container.resource_templates = dict(incoming)
+                self._finalize_pin_container(doc, entry, container)
+                return VerificationReport(server_id=server_id, verified=True, newly_pinned=True)
+            drift = self._diff_digest_map(
+                "resource_template", existing, incoming, allow_subset=partial
+            )
+            if drift:
+                return VerificationReport(
+                    server_id=server_id,
+                    verified=False,
+                    newly_pinned=False,
+                    drift_items=tuple(drift),
+                )
+            return VerificationReport(server_id=server_id, verified=True, newly_pinned=False)
+
     def verify_or_pin_prompts_list(
         self,
         server_id: str,
@@ -2731,6 +3056,7 @@ class SchemaLockManager:
         raw_sha = sha256_jcs(clean_payload)
         actual_sha = sha256_jcs(_mask_prompt_arguments(clean_payload, arguments))
         storage_key = f"get:{prompt_name}"
+        all_args_key = f"{storage_key}{PROMPT_GET_ALL_ARGS_SUFFIX}"
 
         with self._store.transaction():
             doc = self._store.load()
@@ -2740,6 +3066,24 @@ class SchemaLockManager:
                 entry, protocol_version
             )
             expected_sha = target_pin.prompts.get(storage_key) if target_pin is not None else None
+            all_args_sha = (
+                target_pin.prompts.get(all_args_key) if target_pin is not None else None
+            )
+            if all_args_sha is not None and (
+                expected_sha is None
+                or not (
+                    safe_compare_digest(expected_sha, actual_sha)
+                    or safe_compare_digest(expected_sha, raw_sha)
+                )
+            ):
+                # `pin` records a second body, called with every optional argument; a call that
+                # passes them all matches that one (0.2.3).
+                if safe_compare_digest(all_args_sha, actual_sha) or safe_compare_digest(
+                    all_args_sha, raw_sha
+                ):
+                    return VerificationReport(server_id=server_id, verified=True, newly_pinned=False)
+                if expected_sha is None:
+                    expected_sha = all_args_sha
 
             if expected_sha is None:
                 if self._config.pin_mode == PinMode.STRICT:
@@ -2814,6 +3158,15 @@ class SchemaLockManager:
                 )
                 if pin_guard is not None:
                     return pin_guard
+                runtime_block = self._runtime_pin_blocked(
+                    entry,
+                    kind="prompt",
+                    name=prompt_name,
+                    server_id=server_id,
+                    endpoint_or_cmd=endpoint_or_cmd,
+                )
+                if runtime_block is not None:
+                    return runtime_block
 
                 doc = self._ensure_doc(doc, self._config.pin_mode)
                 entry, target_container = self._ensure_pin_container(
@@ -2966,8 +3319,13 @@ class SchemaLockManager:
         ],
         *,
         optional_tools_by_version: Mapping[str, Mapping[str, Any]] | None = None,
+        resource_templates_by_version: Mapping[str, Any] | None = None,
     ) -> VerificationReport:
-        """Persist era-specific protocol snapshots (2026-07-28 and/or 2025-11-25) atomically."""
+        """Persist era-specific protocol snapshots (2026-07-28 and/or 2025-11-25) atomically.
+
+        ``resource_templates_by_version`` carries the result of resources/templates/list per era
+        (finding B, 0.2.3); templates embedded in resources/list are pinned as well.
+        """
         if not variants:
             raise ValueError("At least one protocol variant catalog is required")
 
@@ -3032,6 +3390,20 @@ class SchemaLockManager:
                         if isinstance(r, Mapping) and isinstance(r.get("uri"), str) and str(r["uri"]).strip():
                             res_map[str(r["uri"])] = sha256_jcs(r)
 
+                tmpl_map: dict[str, str] | None = None
+                extra_tmpls = (
+                    resource_templates_by_version.get(str(proto_ver))
+                    if resource_templates_by_version
+                    else None
+                )
+                if res_res is not None or extra_tmpls is not None:
+                    tmpl_map, tmpl_drift = merge_resource_template_digests(
+                        server_id,
+                        (res_res or {}).get("resourceTemplates") or [],
+                        extra_tmpls or [],
+                    )
+                    collision_items.extend(tmpl_drift)
+
                 prm_map: dict[str, str] = {}
                 if prm_res is not None:
                     raw_prm = prm_res.get("prompts") or []
@@ -3054,6 +3426,7 @@ class SchemaLockManager:
                     resources_pinned=(res_res is not None),
                     prompts_pinned=(prm_res is not None),
                     optional_tools=opt_digests,
+                    resource_templates=tmpl_map,
                 )
                 built_pins[str(proto_ver)] = ProtocolEraPin(
                     discover_sha256=disc_sha,
@@ -3066,6 +3439,7 @@ class SchemaLockManager:
                     optional_tools=opt_digests,
                     resources=res_map,
                     prompts=prm_map,
+                    resource_templates=tmpl_map,
                 )
 
             if collision_items:
@@ -3111,6 +3485,7 @@ class SchemaLockManager:
                     tools=primary.tools,
                     resources=primary.resources,
                     prompts=primary.prompts,
+                    resource_templates=primary.resource_templates,
                     protocol_variants=store_variants,
                 )
                 if not primary.tools:

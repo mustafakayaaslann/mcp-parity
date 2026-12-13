@@ -314,16 +314,21 @@ async def pin_vulnmcp_http_server(
     mgr = SchemaLockManager(sl_cfg, store, clock=clock, allow_initial_pin=True)
 
     async with httpx.AsyncClient(timeout=5.0) as client:
-        async def _rpc(method: str, req_id: int) -> dict[str, Any]:
+        async def _rpc(
+            method: str, req_id: int, params: dict[str, Any] | None = None
+        ) -> dict[str, Any]:
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "MCP-Protocol-Version": "2026-07-28",
+                "Mcp-Method": method,
+            }
+            if params and isinstance(params.get("name"), str):
+                headers["Mcp-Name"] = params["name"]
             r = await client.post(
                 srv.base_url,
-                headers={
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                    "MCP-Protocol-Version": "2026-07-28",
-                    "Mcp-Method": method,
-                },
-                json={"jsonrpc": "2.0", "id": req_id, "method": method, "params": {}},
+                headers=headers,
+                json={"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}},
             )
             r.raise_for_status()
             return r.json().get("result") or {}
@@ -335,7 +340,18 @@ async def pin_vulnmcp_http_server(
         if include_resources:
             mgr.verify_or_pin_resources_list(server_id, srv.base_url, await _rpc("resources/list", 9003))
         if include_prompts:
-            mgr.verify_or_pin_prompts_list(server_id, srv.base_url, await _rpc("prompts/list", 9004))
+            prompts_res = await _rpc("prompts/list", 9004)
+            mgr.verify_or_pin_prompts_list(server_id, srv.base_url, prompts_res)
+            # Like `mcp-parity pin` (0.2.3), record each prompt body so explicit-pin-only mode
+            # does not refuse prompts/get at runtime.
+            bodies: dict[str, Any] = {}
+            for i, prompt in enumerate(prompts_res.get("prompts") or []):
+                name = prompt.get("name") if isinstance(prompt, dict) else None
+                if isinstance(name, str):
+                    body = await _rpc("prompts/get", 9100 + i, {"name": name})
+                    bodies[f"get:{name}"] = (body, {})
+            if bodies:
+                mgr.record_pin_extras(server_id, srv.base_url, {None: {"prompt_bodies": bodies}})
 
 
 @pytest.fixture

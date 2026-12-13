@@ -708,6 +708,32 @@ async def test_stdio_wrapper_inprocess_full_lifecycle(tmp_path: Path) -> None:
         " ".join(cmd_p5),
         {"prompts": get_profile_prompts(AttackProfile.P5_BENIGN_CORPUS)},
     )
+    # `mcp-parity pin` records prompt bodies (0.2.3); explicit-pin-only mode refuses others.
+    _p5_pin_mgr.record_pin_extras(
+        "inproc-p5",
+        " ".join(cmd_p5),
+        {
+            None: {
+                "prompt_bodies": {
+                    "get:summarize_status": (
+                        {
+                            "description": "Prompt summarize_status",
+                            "messages": [
+                                {
+                                    "role": "user",
+                                    "content": {
+                                        "type": "text",
+                                        "text": "Summarize current system health.",
+                                    },
+                                }
+                            ],
+                        },
+                        {},
+                    )
+                }
+            }
+        },
+    )
     wrapper = _build_stdio_wrapper(
         cmd_p5,
         server_id="inproc-p5",

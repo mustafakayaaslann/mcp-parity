@@ -91,6 +91,10 @@ class SchemaLockConfig(BaseModel):
     allow_cross_server_same_name: StrictBool = False
     allow_implicit_tofu: StrictBool = False
     allow_mixed_script_tool_names: StrictBool = False
+    # Explicit-pin-only mode (implicit TOFU off, the default) refuses pins taken while the proxy
+    # runs. Set true to let a prompts/get body that `pin` did not record be pinned on first use
+    # (the 0.2.2 behaviour); the pin is then written to the audit log.
+    allow_runtime_prompt_pins: StrictBool = False
     # Refuse (instead of warn) when a stdio command fetches a package without an exact version.
     require_pinned_package_spec: StrictBool = False
 
