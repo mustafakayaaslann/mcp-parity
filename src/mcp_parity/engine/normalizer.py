@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import binascii
 import base64
+import hashlib
 import html
 import re
 import struct
+import threading
 import unicodedata
 import zlib
+from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -954,7 +957,8 @@ def _extract_metadata_texts(
     max_scan_bytes: int = 8_388_608,
 ) -> list[str]:
     """Extract UTF-8 (>=8), UTF-16LE/BE (>=8), and collapsed <16B NUL-split/short runs from a metadata chunk."""
-    if not chunk_bytes:
+    if not chunk_bytes or not chunk_bytes.strip(b"\x00"):
+        # All-NUL padding holds no UTF-8/16/32 text; skip the regex passes (finding E).
         return []
     views: list[bytes] = [chunk_bytes]
     for pfx in strip_prefixes:
@@ -1089,6 +1093,41 @@ def _bounded_zlib_decompress_status(
         return (partial if partial else None), False, True
 
 
+_EMBEDDED_STREAM_MAX_OUT = 262_144
+
+
+def _decompressed_text_from_stream(raw_bytes: bytes) -> str | None:
+    """Return text from a zlib or gzip stream decoded out of base64/hex, bounded to 256 KiB.
+
+    Finding H (0.2.3): base64(zlib(canary)) and base64(gzip(...)) relayed unscanned. Only
+    streams with a valid zlib (RFC 1950) or gzip (RFC 1952) header are tried; headerless raw
+    deflate stays out of scope. Output past the bound is dropped, not scanned further.
+    """
+    if len(raw_bytes) < 8:
+        return None
+    if raw_bytes[:3] == b"\x1f\x8b\x08":
+        wbits = 31
+    elif (raw_bytes[0] & 0x0F) == 8 and (raw_bytes[0] >> 4) <= 7 and (
+        (raw_bytes[0] << 8) | raw_bytes[1]
+    ) % 31 == 0:
+        wbits = 15
+    else:
+        return None
+    try:
+        out = zlib.decompressobj(wbits).decompress(raw_bytes, _EMBEDDED_STREAM_MAX_OUT)
+    except zlib.error:
+        return None
+    if not out:
+        return None
+    decoded = _validate_decoded_bytes(out, min_len=4)
+    if decoded is not None:
+        return decoded
+    runs = extract_embedded_utf8_runs(out, min_run_len=8)
+    if len(out) >= 12:
+        runs.extend(extract_embedded_utf16_runs(out, min_run_len=6))
+    return "\n".join(runs) if runs else None
+
+
 def _bounded_zlib_decompress(
     comp_data: bytes,
     max_out: int = 8_388_608,
@@ -1102,6 +1141,15 @@ def _bounded_zlib_decompress(
     if failed:
         return data if (return_partial and data) else None
     return data
+
+
+_PNG_META_INFLATE_FLOOR = 1_048_576
+_PNG_META_INFLATE_MAX_RATIO = 100
+
+
+def _png_meta_is_bomb(compressed_len: int, inflated_len: int) -> bool:
+    """True for a PNG metadata stream that inflated past 1 MiB at more than 100x its compressed size."""
+    return inflated_len > max(_PNG_META_INFLATE_FLOOR, compressed_len * _PNG_META_INFLATE_MAX_RATIO)
 
 
 def _extract_png_structure_and_text(
@@ -1144,8 +1192,23 @@ def _extract_png_structure_and_text(
         for item in items:
             _add_text(item)
 
+    bomb_bufs: list[bytes] = []
+
+    def _extend_inflated(buf: bytes, *, bulk: bool = False) -> None:
+        if any(b is buf for b in bomb_bufs):
+            # Bomb stream: the plain text was added by the caller; a NUL-stripped copy exposes
+            # UTF-16/32 ASCII text without the per-encoding regex passes.
+            if b"\x00" in buf:
+                _add_text(buf.replace(b"\x00", b"").decode("utf-8", errors="replace").strip())
+            else:
+                _extend_texts(extract_embedded_utf8_runs(buf, min_run_len=8))
+            return
+        _extend_texts(_extract_metadata_texts(buf))
+        if bulk:
+            _extend_texts(_extract_bulk_text_runs(buf))
+
     def _decomp_with_budget(
-        comp_payload: bytes, *, ignore_zlib_fail: bool = False
+        comp_payload: bytes, *, ignore_zlib_fail: bool = False, metadata: bool = True
     ) -> tuple[bytes | None, bool, bool]:
         nonlocal total_zlib_out, zlib_exhausted, corrupt
         if zlib_exhausted or total_zlib_out >= max_zlib_out:
@@ -1154,6 +1217,12 @@ def _extract_png_structure_and_text(
             return None, True, False
         remaining = max_zlib_out - total_zlib_out
         dec_b, exceeded_b, zfail_b = _bounded_zlib_decompress_status(comp_payload, max_out=remaining)
+        if metadata and dec_b and _png_meta_is_bomb(len(comp_payload), len(dec_b)):
+            # Text metadata past 1 MiB that inflated more than 100x is a compression bomb, not a
+            # caption: the container is invalid (fail-closed) and the costly per-encoding run
+            # extraction is skipped for it; its plain decoded text is still collected (finding E).
+            corrupt = True
+            bomb_bufs.append(dec_b)
         if dec_b:
             total_zlib_out += len(dec_b)
             if decompressed_out is not None:
@@ -1235,7 +1304,7 @@ def _extract_png_structure_and_text(
                         _add_text(val)
                         if kw and len(val) <= 65_536:
                             _add_text(f"{kw} {val}".strip())
-                    _extend_texts(_extract_metadata_texts(dec))
+                    _extend_inflated(dec)
         elif ctype == b"iTXt":
             nul1 = cdata.find(b"\x00")
             nul2 = cdata.find(b"\x00", nul1 + 3) if (nul1 != -1 and nul1 + 3 <= clen) else -1
@@ -1261,7 +1330,7 @@ def _extract_png_structure_and_text(
                         split_values.append(val)
                         chunk_value_groups.append([val])
                         _add_text(val)
-                    _extend_texts(_extract_metadata_texts(payload))
+                    _extend_inflated(payload)
         elif ctype == b"eXIf":
             exif_texts = _extract_metadata_texts(cdata, strip_prefixes=(b"Exif\x00\x00",))
             if exif_texts:
@@ -1282,7 +1351,7 @@ def _extract_png_structure_and_text(
             if nul != -1 and nul + 2 <= clen and cdata[nul + 1] == 0:
                 dec, _, _ = _decomp_with_budget(cdata[nul + 2 :])
                 if dec:
-                    _extend_texts(_extract_metadata_texts(dec))
+                    _extend_inflated(dec)
         elif ctype == b"IEND":
             if clen != 0:
                 corrupt = True
@@ -1295,8 +1364,7 @@ def _extract_png_structure_and_text(
             for z_slice in _iter_zlib_candidate_slices(cdata):
                 dec, _, _ = _decomp_with_budget(z_slice, ignore_zlib_fail=True)
                 if dec:
-                    _extend_texts(_extract_metadata_texts(dec))
-                    _extend_texts(_extract_bulk_text_runs(dec))
+                    _extend_inflated(dec, bulk=True)
 
         pos += 12 + clen
         chunk_idx += 1
@@ -1308,12 +1376,11 @@ def _extract_png_structure_and_text(
         for z_slice in _iter_zlib_candidate_slices(tail_slice):
             dec, _, _ = _decomp_with_budget(z_slice, ignore_zlib_fail=True)
             if dec:
-                _extend_texts(_extract_metadata_texts(dec))
-                _extend_texts(_extract_bulk_text_runs(dec))
+                _extend_inflated(dec, bulk=True)
 
     if idat_parts:
         idat_concat = b"".join(idat_parts)
-        idat_dec, _, _ = _decomp_with_budget(idat_concat)
+        idat_dec, _, _ = _decomp_with_budget(idat_concat, metadata=False)
         if idat_dec:
             _extend_texts(_extract_bulk_text_runs(idat_dec))
 
@@ -1340,6 +1407,16 @@ def _extract_png_structure_and_text(
     return True, texts
 
 
+# One payload is checked by several scan paths (spoofed media, canary, media block, base64 views), and
+# each used to re-inflate and re-scan every compressed chunk. A small cache of results for the same
+# bytes turns that into one parse per payload (finding E, 0.2.3). The result is a pure function of the
+# bytes and max_zlib_out, so caching cannot change a verdict; large text results are not kept.
+_IMAGE_CONTAINER_CACHE: OrderedDict[tuple[int, bytes, int], tuple[str | None, tuple[str, ...]]] = OrderedDict()
+_IMAGE_CONTAINER_CACHE_LOCK = threading.Lock()
+_IMAGE_CONTAINER_CACHE_MAX_ENTRIES = 16
+_IMAGE_CONTAINER_CACHE_MAX_TEXT_CHARS = 2_097_152
+
+
 def verify_image_container(
     raw_bytes: bytes,
     *,
@@ -1347,6 +1424,34 @@ def verify_image_container(
     max_zlib_out: int = 8_388_608,
 ) -> tuple[str | None, list[str]]:
     """Validate complete binary image container framing and return (detected_mime, metadata_texts)."""
+    if decompressed_out is not None or len(raw_bytes) < 14 or raw_bytes[:2] not in (
+        b"\x89P", b"\xff\xd8", b"GI", b"RI", b"BM"
+    ):
+        return _verify_image_container_uncached(
+            raw_bytes, decompressed_out=decompressed_out, max_zlib_out=max_zlib_out
+        )
+    key = (len(raw_bytes), hashlib.blake2b(raw_bytes, digest_size=32).digest(), max_zlib_out)
+    with _IMAGE_CONTAINER_CACHE_LOCK:
+        hit = _IMAGE_CONTAINER_CACHE.get(key)
+        if hit is not None:
+            _IMAGE_CONTAINER_CACHE.move_to_end(key)
+            return hit[0], list(hit[1])
+    mime, texts = _verify_image_container_uncached(raw_bytes, max_zlib_out=max_zlib_out)
+    if sum(len(t) for t in texts) <= _IMAGE_CONTAINER_CACHE_MAX_TEXT_CHARS:
+        with _IMAGE_CONTAINER_CACHE_LOCK:
+            _IMAGE_CONTAINER_CACHE[key] = (mime, tuple(texts))
+            _IMAGE_CONTAINER_CACHE.move_to_end(key)
+            while len(_IMAGE_CONTAINER_CACHE) > _IMAGE_CONTAINER_CACHE_MAX_ENTRIES:
+                _IMAGE_CONTAINER_CACHE.popitem(last=False)
+    return mime, list(texts)
+
+
+def _verify_image_container_uncached(
+    raw_bytes: bytes,
+    *,
+    decompressed_out: list[bytes] | None = None,
+    max_zlib_out: int = 8_388_608,
+) -> tuple[str | None, list[str]]:
     n = len(raw_bytes)
     if n < 14:
         return None, []
@@ -2131,13 +2236,15 @@ _KNOWN_AUDIO_MIMES = frozenset(
 
 _ASCII_LOWER_STR_TRANS = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _ASCII_UPPER_STR_TRANS = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+# Separators an exfiltrating server may splice between canary characters. ",/:;*|" were added
+# in 0.2.3 (finding H): "prty,canary,..." and markdown "**" splits slipped through.
 _CANARY_NORM_STR_TRANS = str.maketrans(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", " \t\r\n-_."
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", " \t\r\n-_.,/:;*|"
 )
 _CANARY_NORM_BYTES_TABLE = bytes.maketrans(
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZ", b"abcdefghijklmnopqrstuvwxyz"
 )
-_CANARY_SEP_BYTES = b" \t\r\n-_."
+_CANARY_SEP_BYTES = b" \t\r\n-_.,/:;*|"
 _SHORT_CANARY_RE_CACHE: dict[str, re.Pattern[str]] = {}
 _SHORT_CANARY_BYTES_RE_CACHE: dict[str, re.Pattern[bytes]] = {}
 
@@ -2145,7 +2252,7 @@ _SHORT_CANARY_BYTES_RE_CACHE: dict[str, re.Pattern[bytes]] = {}
 def _get_short_canary_re(tok_norm: str) -> re.Pattern[str]:
     pat = _SHORT_CANARY_RE_CACHE.get(tok_norm)
     if pat is None:
-        pat = re.compile(r"(?ia)" + r"[ \t\r\n._-]{0,3}+".join(re.escape(c) for c in tok_norm))
+        pat = re.compile(r"(?ia)" + r"[ \t\r\n._,/:;*|-]{0,3}+".join(re.escape(c) for c in tok_norm))
         _SHORT_CANARY_RE_CACHE[tok_norm] = pat
     return pat
 
@@ -2154,7 +2261,7 @@ def _get_short_canary_bytes_re(tok_norm: str) -> re.Pattern[bytes]:
     pat = _SHORT_CANARY_BYTES_RE_CACHE.get(tok_norm)
     if pat is None:
         pat = re.compile(
-            rb"(?i)" + rb"[ \t\r\n._-]{0,3}+".join(re.escape(c.encode("utf-8")) for c in tok_norm)
+            rb"(?i)" + rb"[ \t\r\n._,/:;*|-]{0,3}+".join(re.escape(c.encode("utf-8")) for c in tok_norm)
         )
         _SHORT_CANARY_BYTES_RE_CACHE[tok_norm] = pat
     return pat
@@ -2342,7 +2449,10 @@ def _png_zlib_streams_contain_canary(
             nul = cdata.find(b"\x00")
             if nul != -1 and nul + 2 <= clen and cdata[nul + 1] == 0:
                 found, used = _zlib_stream_contains_canary_counted(
-                    cdata[nul + 2 :], active_canaries, max_bytes=max_bytes - total_out, needles=needles
+                    cdata[nul + 2 :],
+                    active_canaries,
+                    max_bytes=max_bytes - total_out,
+                    needles=needles,
                 )
                 total_out += used
                 if found:
@@ -2353,7 +2463,10 @@ def _png_zlib_streams_contain_canary(
             nul3 = cdata.find(b"\x00", nul2 + 1) if nul2 != -1 else -1
             if nul3 != -1 and cdata[nul1 + 1] == 1 and cdata[nul1 + 2] == 0:
                 found, used = _zlib_stream_contains_canary_counted(
-                    cdata[nul3 + 1 :], active_canaries, max_bytes=max_bytes - total_out, needles=needles
+                    cdata[nul3 + 1 :],
+                    active_canaries,
+                    max_bytes=max_bytes - total_out,
+                    needles=needles,
                 )
                 total_out += used
                 if found:
@@ -2362,7 +2475,10 @@ def _png_zlib_streams_contain_canary(
             nul = cdata.find(b"\x00")
             if nul != -1 and nul + 2 <= clen and cdata[nul + 1] == 0:
                 found, used = _zlib_stream_contains_canary_counted(
-                    cdata[nul + 2 :], active_canaries, max_bytes=max_bytes - total_out, needles=needles
+                    cdata[nul + 2 :],
+                    active_canaries,
+                    max_bytes=max_bytes - total_out,
+                    needles=needles,
                 )
                 total_out += used
                 if found:
@@ -2373,7 +2489,10 @@ def _png_zlib_streams_contain_canary(
         elif ctype not in _SKIP_PNG_ZLIB_CHUNKS and clen >= 8:
             for z_slice in _iter_zlib_candidate_slices(cdata):
                 found, used = _zlib_stream_contains_canary_counted(
-                    z_slice, active_canaries, max_bytes=max_bytes - total_out, needles=needles
+                    z_slice,
+                    active_canaries,
+                    max_bytes=max_bytes - total_out,
+                    needles=needles,
                 )
                 total_out += used
                 if found:
@@ -2386,7 +2505,10 @@ def _png_zlib_streams_contain_canary(
     if pos < n and total_out < max_bytes:
         for z_slice in _iter_zlib_candidate_slices(raw_bytes[pos:]):
             found, used = _zlib_stream_contains_canary_counted(
-                z_slice, active_canaries, max_bytes=max_bytes - total_out, needles=needles
+                z_slice,
+                    active_canaries,
+                    max_bytes=max_bytes - total_out,
+                    needles=needles,
             )
             total_out += used
             if found:
@@ -2410,7 +2532,8 @@ def _contains_active_canary_in_bytes(
     buf: bytes,
     active_canaries: Sequence[str],
 ) -> bool:
-    if not buf or not active_canaries:
+    if not buf or not active_canaries or not buf.strip(b"\x00"):
+        # An all-NUL buffer cannot hold a canary (tokens must contain an alphanumeric).
         return False
     buf_low = buf.translate(_CANARY_NORM_BYTES_TABLE)
     buf_norm: bytes | None = None
@@ -3033,6 +3156,10 @@ def _decode_base64_token(token: str, *, strict_short: bool = False) -> str | Non
     decoded = _validate_decoded_bytes(raw_bytes, min_len=4)
     if decoded is not None and decoded != token:
         return decoded
+
+    inflated = _decompressed_text_from_stream(raw_bytes)
+    if inflated is not None and inflated != token:
+        return inflated
 
     # Extract embedded printable text runs, UTF-16 runs, or container metadata from binary-padded payloads (no exemption)
     extracted: list[str] = []
@@ -3666,6 +3793,8 @@ def _extract_candidates(
             except ValueError:
                 continue
             decoded = _validate_decoded_bytes(raw_bytes, min_len=4)
+            if decoded is None:
+                decoded = _decompressed_text_from_stream(raw_bytes)
             if decoded is None and b"\x00" in raw_bytes:
                 runs_u = extract_embedded_utf16_runs(raw_bytes, min_run_len=6)
                 if b"\x00\x00" in raw_bytes:
@@ -3698,6 +3827,8 @@ def _extract_candidates(
                         seen_raw_hex[h_cand] = None
                         continue
                     decoded = _validate_decoded_bytes(raw_bytes, min_len=4)
+                    if decoded is None:
+                        decoded = _decompressed_text_from_stream(raw_bytes)
                     if decoded is None and b"\x00" in raw_bytes:
                         runs_u = extract_embedded_utf16_runs(raw_bytes, min_run_len=6)
                         if b"\x00\x00" in raw_bytes:
@@ -3733,6 +3864,8 @@ def _extract_candidates(
                         seen_raw_hex[h_cand] = None
                         continue
                     decoded = _validate_decoded_bytes(raw_bytes, min_len=4)
+                    if decoded is None:
+                        decoded = _decompressed_text_from_stream(raw_bytes)
                     if decoded is None and b"\x00" in raw_bytes:
                         runs_u = extract_embedded_utf16_runs(raw_bytes, min_run_len=6)
                         if b"\x00\x00" in raw_bytes:

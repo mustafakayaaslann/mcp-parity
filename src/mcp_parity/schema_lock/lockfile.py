@@ -130,12 +130,26 @@ class _FreezableLockModel(BaseModel):
         return super().__delattr__(name)
 
 
+_OPTIONAL_LATE_PIN_KEYS = ("initialize_sha256", "resource_templates")
+
+
 def _drop_unset_initialize_pin(data: Any) -> Any:
-    # Lockfiles written before initialize pinning existed carry no such key. Omitting it while it
-    # is unset keeps their canonical JSON, HMAC and aggregate digests byte-for-byte unchanged.
-    if isinstance(data, dict) and data.get("initialize_sha256") is None:
-        data.pop("initialize_sha256", None)
+    # Lockfiles written before initialize (or resource template) pinning existed carry no such
+    # key. Omitting it while it is unset keeps their canonical JSON, HMAC and aggregate digests
+    # byte-for-byte unchanged, and keeps them readable by older releases.
+    if isinstance(data, dict):
+        for key in _OPTIONAL_LATE_PIN_KEYS:
+            if data.get(key) is None:
+                data.pop(key, None)
     return data
+
+
+def _copy_template_pins(value: Mapping[str, str] | None) -> dict[str, str] | None:
+    return None if value is None else {str(k): str(v) for k, v in value.items()}
+
+
+def _freeze_template_pins(value: Mapping[str, str] | None) -> _ReadOnlyDict | None:
+    return None if value is None else _ReadOnlyDict({str(k): str(v) for k, v in value.items()})
 
 
 def _mark_model_frozen(model: _FreezableLockModel) -> Any:
@@ -171,6 +185,7 @@ def _freeze_era_pin(var_pin: ProtocolEraPin) -> ProtocolEraPin:
         ),
         resources=_ReadOnlyDict({str(k): str(v) for k, v in var_pin.resources.items()}),
         prompts=_ReadOnlyDict({str(k): str(v) for k, v in var_pin.prompts.items()}),
+        resource_templates=_freeze_template_pins(getattr(var_pin, "resource_templates", None)),
     )
     return _mark_model_frozen(frozen)
 
@@ -189,6 +204,7 @@ def _freeze_server_entry(entry: PinnedServerEntry) -> PinnedServerEntry:
         tools=_ReadOnlyDict({tn: _freeze_tool_digest(td) for tn, td in entry.tools.items()}),
         resources=_ReadOnlyDict({str(k): str(v) for k, v in entry.resources.items()}),
         prompts=_ReadOnlyDict({str(k): str(v) for k, v in entry.prompts.items()}),
+        resource_templates=_freeze_template_pins(getattr(entry, "resource_templates", None)),
         protocol_variants=_ReadOnlyDict(
             {vk: _freeze_era_pin(vp) for vk, vp in entry.protocol_variants.items()}
         ),
@@ -239,6 +255,7 @@ def _thaw_era_pin(var_pin: ProtocolEraPin) -> ProtocolEraPin:
         },
         resources={str(k): str(v) for k, v in var_pin.resources.items()},
         prompts={str(k): str(v) for k, v in var_pin.prompts.items()},
+        resource_templates=_copy_template_pins(getattr(var_pin, "resource_templates", None)),
     )
 
 
@@ -256,6 +273,7 @@ def _thaw_server_entry(entry: PinnedServerEntry) -> PinnedServerEntry:
         tools={tn: _thaw_tool_digest(td) for tn, td in entry.tools.items()},
         resources={str(k): str(v) for k, v in entry.resources.items()},
         prompts={str(k): str(v) for k, v in entry.prompts.items()},
+        resource_templates=_copy_template_pins(getattr(entry, "resource_templates", None)),
         protocol_variants={vk: _thaw_era_pin(vp) for vk, vp in entry.protocol_variants.items()},
     )
 
@@ -301,6 +319,9 @@ class ProtocolEraPin(_FreezableLockModel):
     optional_tools: dict[str, PinnedToolDigest] = Field(default_factory=dict)
     resources: dict[str, str] = Field(default_factory=dict)
     prompts: dict[str, str] = Field(default_factory=dict)
+    # Digests of resource templates keyed by uriTemplate (0.2.3). None = never pinned; the key is
+    # then left out of the JSON so the lockfile stays readable by older releases.
+    resource_templates: dict[str, str] | None = None
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> Any:
@@ -323,6 +344,9 @@ class PinnedServerEntry(_FreezableLockModel):
     tools: dict[str, PinnedToolDigest] = Field(default_factory=dict)
     resources: dict[str, str] = Field(default_factory=dict)
     prompts: dict[str, str] = Field(default_factory=dict)
+    # Digests of resource templates keyed by uriTemplate (0.2.3). None = never pinned; the key is
+    # then left out of the JSON so the lockfile stays readable by older releases.
+    resource_templates: dict[str, str] | None = None
     protocol_variants: dict[str, ProtocolEraPin] = Field(default_factory=dict)
 
     @model_serializer(mode="wrap")
@@ -376,6 +400,7 @@ def compute_server_aggregate_sha256(
     protocol_variants: Mapping[str, ProtocolEraPin] | None = None,
     optional_tools: Mapping[str, PinnedToolDigest] | None = None,
     initialize_sha256: str | None = None,
+    resource_templates: Mapping[str, str] | None = None,
 ) -> str:
     """Compute a deterministic aggregate SHA-256 across all pinned primitives of a server."""
     eff_tools = bool(tools) if tools_pinned is None else bool(tools_pinned)
@@ -400,6 +425,8 @@ def compute_server_aggregate_sha256(
         }
     if initialize_sha256 is not None:
         payload["initialize_sha256"] = initialize_sha256
+    if resource_templates is not None:
+        payload["resource_templates"] = dict(resource_templates)
     return sha256_jcs(payload)
 
 
@@ -1727,6 +1754,7 @@ class SchemaLockStore:
                     prompts_pinned=var_pin.prompts_pinned,
                     optional_tools=opt_map,
                     initialize_sha256=var_pin.initialize_sha256,
+                    resource_templates=var_pin.resource_templates,
                 )
                 if not safe_compare_digest(expected_var_agg, var_pin.aggregate_sha256):
                     raise SchemaDriftError(
@@ -1750,6 +1778,7 @@ class SchemaLockStore:
                 prompts_pinned=entry.prompts_pinned,
                 protocol_variants=entry.protocol_variants,
                 initialize_sha256=entry.initialize_sha256,
+                resource_templates=entry.resource_templates,
             )
             if not safe_compare_digest(expected_agg, entry.aggregate_sha256):
                 raise SchemaDriftError(

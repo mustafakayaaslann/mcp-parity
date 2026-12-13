@@ -62,6 +62,7 @@ trust_static_shields_badges = true # Allow static https://img.shields.io/badge/.
 enable_spotlighting = true
 block_on_output_secret = false    # false -> redact & Spotlight MCP01 output secrets; true -> block (-32093)
 scan_extended_outbound = true     # Scan non-tools/call outbound params, MRTR inputResponses, notifications, cursors/requestState (DLP), and legacy responses
+warn_internal_network_args = true # Warn (stderr + ARG_NETWORK_HINT audit event, never block) when tools/call arguments point at file:// URLs, cloud metadata, loopback, link-local or private addresses
 active_canary_tokens = []
 # Trusted server IDs permitted to send sampling/createMessage requests. Listed servers lose
 # method-level sampling blocking (leaving only best-effort params content checks) and should

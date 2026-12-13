@@ -619,6 +619,7 @@ class AuditLogger:
         self._cached_anchors_stat: tuple[Path, int, int] | None = None
         self._cached_wal_stat: tuple[Path, int, int] | None = None
         self._sentinel_verified_dir: Path | None = None
+        self._sentinel_reset_allowed = False
 
         self._configured_key: bytes | None = self._resolve_configured_key(hmac_key)
 
@@ -1134,13 +1135,20 @@ class AuditLogger:
         if sentinel_path.exists():
             try:
                 parsed = json.loads(sentinel_path.read_text(encoding="utf-8"))
-                if isinstance(parsed, dict) and _safe_compare_digest(
-                    parsed.get("mac_sha256"), expected_mac
-                ):
-                    self._sentinel_verified_dir = state_dir
-                    return
-            except Exception:  # noqa: S110 - unreadable sentinel is handled like a mismatched one and rewritten below
-                pass
+            except Exception as exc:
+                parsed = None
+                sentinel_err = f"Corrupt external audit registry sentinel: {exc}"
+            else:
+                sentinel_err = "External audit anchor registry sentinel MAC mismatch"
+            if isinstance(parsed, dict) and _safe_compare_digest(
+                parsed.get("mac_sha256"), expected_mac
+            ):
+                self._sentinel_verified_dir = state_dir
+                return
+            if not self._sentinel_reset_allowed:
+                # Fail closed: only an operator rotation (which records the previous error in its
+                # AUDIT_ROTATED genesis event) may replace an unreadable or mismatched sentinel.
+                raise ValueError(sentinel_err)
         sentinel_payload = (
             json.dumps(
                 {"version": "1.0", "mac_sha256": expected_mac},
@@ -4130,16 +4138,20 @@ class AuditLogger:
                             if os.path.normcase(k) == norm_target:
                                 del anchors[k]
                         self._sentinel_verified_dir = None
-                        self._compact_wal_and_write_anchors_locked(
-                            state_dir=state_dir,
-                            anchors=anchors,
-                            anchor_key=anchor_key,
-                            anchors_path=anchors_path,
-                            sentinel_path=sentinel_path,
-                            sync=True,
-                            exclude_norm_path=norm_target,
-                            corrupt_wal_backup_stamp=stamp,
-                        )
+                        self._sentinel_reset_allowed = True
+                        try:
+                            self._compact_wal_and_write_anchors_locked(
+                                state_dir=state_dir,
+                                anchors=anchors,
+                                anchor_key=anchor_key,
+                                anchors_path=anchors_path,
+                                sentinel_path=sentinel_path,
+                                sync=True,
+                                exclude_norm_path=norm_target,
+                                corrupt_wal_backup_stamp=stamp,
+                            )
+                        finally:
+                            self._sentinel_reset_allowed = False
 
                 self._audit_degraded = False
                 self._last_audit_error = None

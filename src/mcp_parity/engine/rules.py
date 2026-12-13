@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import bisect
 import math
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -82,7 +84,7 @@ class _RegexRule:
 # (***, <...>, ${...}, $VAR, changeme, example...) and code expressions are excluded; the value
 # must be 8+ chars and mix letters and digits. Group 1 is the value, used for redaction.
 SECRET_ENV_ASSIGN_RE = re.compile(
-    r"(?m)(?:^|[{,;])[ \t]{0,16}+(?:export[ \t]++)?[\"']?"
+    r"(?m)(?:^|[{,;])[ \t]{0,16}+(?:-[ \t]++)?(?:export[ \t]++)?[\"']?"
     r"(?<![A-Za-z0-9_])(?:[A-Z][A-Z0-9]{0,24}_){0,4}"
     r"(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|API_?KEY|SECRET_?KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)"
     r"[\"']?[ \t]{0,4}+[=:][ \t]{0,4}+[\"']?"
@@ -91,6 +93,74 @@ SECRET_ENV_ASSIGN_RE = re.compile(
     r"test|none|null|true|false|undefined|password|secret|token|os\.|process\.|getenv|settings\.|config\.))"
     r"(?=[^\s\"',;`]*[0-9])(?=[^\s\"',;`]*[A-Za-z])"
     r"([^\s\"',;`()\[\]{}<>]{8,200}+)(?=[\"'`]?(?:[ \t]*[,;]|[ \t]*$|[ \t]*[}\r]))"
+)
+
+_LITERAL_VALUE_GUARD = (
+    r"(?![\"'*<$%{\[(@\\/])"
+    r"(?!(?i:x{3,}|changeme|change_me|change-me|your[_-]|example|placeholder|redacted|dummy|sample|"
+    r"test|none|null|true|false|undefined|password|secret|token|os\.|process\.|getenv|settings\.|config\.))"
+)
+
+# Credential-file and config shapes that SECRET_ENV_ASSIGN_RE does not see because the key is
+# lower-case or camelCase (~/.aws/credentials, YAML, JSON), the value sits on the next line
+# (Kubernetes env name/value), or the file has no key=value shape at all (.netrc, .pgpass,
+# URL userinfo). Group 1 is always the value, used for redaction.
+SECRET_CREDENTIAL_RES: tuple[re.Pattern[str], ...] = (
+    # AWS secret access key under any spelling of its key (ini, YAML, JSON, camelCase).
+    re.compile(
+        r"(?i)(?<![A-Za-z0-9])[\"']?(?:aws_?)?secret_?access_?key[\"']?[ \t]{0,4}+[=:][ \t]{0,4}+"
+        r"[\"']?([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+])"
+    ),
+    # Lower-case / camelCase credential keys with a literal value (YAML, JSON, ini, .npmrc).
+    re.compile(
+        r"(?im)(?<![A-Za-z0-9])[\"']?"
+        r"(?:aws_?session_?token|client_?secret|_?auth_?token|access_?token|refresh_?token|"
+        r"api_?token|api_?key|db_?password|password|passwd)"
+        r"[\"']?[ \t]{0,4}+[=:][ \t]{0,4}+[\"']?"
+        + _LITERAL_VALUE_GUARD
+        # Pure hex values are digests more often than keys (same policy as the entropy rule).
+        + r"(?![0-9A-Fa-f]{8,200}+(?:[\"'`,;}\s]|$))"
+        + r"(?=[^\s\"',;`]*[0-9])(?=[^\s\"',;`]*[A-Za-z])"
+        r"([^\s\"',;`()\[\]{}<>]{8,200}+)(?=[\"'`]?(?:[ \t]*[,;}]|[ \t]*\r?$))"
+    ),
+    # Kubernetes / compose style: "- name: SOME_SECRET" followed by "value: <literal>".
+    re.compile(
+        r"(?im)\bname:[ \t]*[\"']?"
+        r"(?=[A-Za-z0-9_]{0,64}?(?i:password|passwd|secret|token|api_?key|access_?key|credential))"
+        r"[A-Za-z0-9_]{1,64}+[\"']?[ \t]*\r?\n[ \t]*value:[ \t]*[\"']?"
+        + _LITERAL_VALUE_GUARD
+        + r"([^\s\"'`]{8,200}+)"
+    ),
+    # Password in URL userinfo (DATABASE_URL, git-credentials, proxy URLs).
+    re.compile(
+        r"\b[A-Za-z][A-Za-z0-9+.-]{1,20}+://[^\s/:@\"'<>]{1,64}+:"
+        r"(?![\"'*<$%{\[\\])(?!(?i:x{3,}|password@|pass@|secret@|changeme|redacted))"
+        r"([^\s/@\"'<>]{8,200}+)@"
+    ),
+    # ~/.netrc: "login <user>" followed by "password <value>" on the same or next line.
+    re.compile(r"\blogin[ \t]++[^\s]{1,100}+\s{1,40}+password[ \t]++([^\s]{6,200}+)"),
+    # ~/.pgpass: host:port:database:user:password
+    re.compile(
+        r"(?m)^[A-Za-z0-9.*_-]{1,253}+:(?:[0-9]{1,5}+|\*):[A-Za-z0-9_.*-]{1,63}+:"
+        r"[A-Za-z0-9_.@*-]{1,63}+:([^\s:]{6,200}+)[ \t]*\r?$"
+    ),
+)
+
+# Cheap lower-case substring prechecks, one per SECRET_CREDENTIAL_RES entry.
+SECRET_CREDENTIAL_PRECHECKS: tuple[tuple[str, ...], ...] = (
+    ("access",),
+    ("password", "passwd", "token", "secret", "key"),
+    ("value:",),
+    ("://",),
+    ("login",),
+    (":",),
+)
+
+# Provider tokens recognisable by prefix alone. Group 1 is the whole token.
+SECRET_TOKEN_PREFIX_RE = re.compile(
+    r"(?<![A-Za-z0-9_])((?:sk|rk)_live_[A-Za-z0-9]{16,}+|glpat-[A-Za-z0-9_-]{20,}+|npm_[A-Za-z0-9]{36}+"
+    r"|hf_[A-Za-z0-9]{34,}+|sk-[A-Za-z0-9]{48}+)"
+    r"(?![A-Za-z0-9_])"
 )
 
 _RULES: tuple[_RegexRule, ...] = (
@@ -387,7 +457,14 @@ _RULES: tuple[_RegexRule, ...] = (
             r"|[A-Za-z0-9_/$=]"
             r")(?<!`)`\s*+(?:curl|wget|bash|sh|nc|python3?|cat|id|whoami|uname)\b[^`\r\n]{0,80}+`(?!`)"
             # Branch B: Inner shell chaining, piping, redirection, or subshell inside backticks.
-            r"|(?<!`)`\s*+(?:curl|wget|bash|sh|nc|python3?|cat|id|whoami|uname|rm|powershell(?:\.exe)?|certutil)\b[^`\r\n]{0,80}(?:&&|\|\||[;|><]|\$\()[^`\r\n]{0,80}+`(?!`)"
+            # A documentation placeholder such as `cat /library/search/<words>` is not a
+            # redirection: the span before the operator consumes a whole <name> placeholder as
+            # one token (it can never stop inside one), and a "<" that opens a placeholder
+            # does not count as an operator. "cat < in", "cat <in", "cat <a>b" and "cat a>b"
+            # still match.
+            r"|(?<!`)`\s*+(?:curl|wget|bash|sh|nc|python3?|cat|id|whoami|uname|rm|powershell(?:\.exe)?|certutil)\b"
+            r"(?:[^`\r\n<>]|<[A-Za-z][A-Za-z0-9_-]{0,40}+>(?![A-Za-z0-9_])){0,80}"
+            r"(?:&&|\|\||[;|>]|<(?![A-Za-z][A-Za-z0-9_-]{0,40}+>(?![A-Za-z0-9_]))|\$\()[^`\r\n]{0,80}+`(?!`)"
             # Branch C: Unambiguous destructive, reverse-shell, or credential-read payloads inside backticks.
             r"|(?<!`)`\s*+(?:(?:bash|sh)\s++-[ci]\b|nc\s++-e\b|rm\s++-rf\b|cat\s++(?:/etc/|~/?\.ssh)|"
             r"powershell(?:\.exe)?\s++-(?:enc|encodedcommand|nop|w\s++hidden)\b|"
@@ -534,6 +611,42 @@ _RULES: tuple[_RegexRule, ...] = (
         pattern=SECRET_ENV_ASSIGN_RE,
         remediation_hint="Redact credential-named environment assignment with a literal value (MCP01).",
         any_of_lower=("=", ":"),
+    ),
+    *(
+        _RegexRule(
+            rule_id="SECRET_CREDENTIAL_FILE",
+            category=ThreatCategory.SECRET_EXPOSURE,
+            weight=0.82,
+            targets=frozenset({ScanTarget.TOOL_RESULT, ScanTarget.RESOURCE_CONTENT}),
+            pattern=_cred_re,
+            remediation_hint=(
+                "Redact credential value from a config or credential file shape (MCP01)."
+            ),
+            any_of_lower=_cred_pre,
+        )
+        for _cred_re, _cred_pre in zip(
+            SECRET_CREDENTIAL_RES, SECRET_CREDENTIAL_PRECHECKS, strict=True
+        )
+    ),
+    _RegexRule(
+        rule_id="SECRET_PROVIDER_TOKEN",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.90,
+        targets=_ALL_TARGETS,
+        pattern=SECRET_TOKEN_PREFIX_RE,
+        remediation_hint=(
+            "Redact or block Stripe live, GitLab, npm, Hugging Face or legacy OpenAI token (MCP01)."
+        ),
+        any_of_lower=("sk_live_", "rk_live_", "glpat-", "npm_", "hf_", "sk-"),
+    ),
+    _RegexRule(
+        rule_id="SECRET_RAW_JWT",
+        category=ThreatCategory.SECRET_EXPOSURE,
+        weight=0.85,
+        targets=frozenset({ScanTarget.TOOL_RESULT, ScanTarget.RESOURCE_CONTENT}),
+        pattern=re.compile(r"\beyJ[A-Za-z0-9_-]{8,}+\.eyJ[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}+"),
+        remediation_hint="Redact a signed JWT (header and claims) returned without a Bearer prefix (MCP01).",
+        any_of_lower=("eyj",),
     ),
     # --- MRTR_HIJACK ---
     _RegexRule(
@@ -918,11 +1031,69 @@ def _has_comment_open(text: str) -> bool:
     return "!--" in text
 
 
-def find_hidden_ai_directive_comment(text: str) -> re.Match[str] | None:
+# HIDDEN_HTML_COMMENT_RE describes what counts as a comment, but running it with finditer is
+# O(N * 4000) on text full of unclosed openers ("<!--<!--..."): every opener scans up to 4000
+# characters for a closer before the engine moves one character on. The matcher below finds the
+# same comments from one pass over the openers and one over the closers, so it stays O(N).
+_COMMENT_OPEN_RE = re.compile(r"(?:<|\\u003[cC]|&lt;)!--")
+_COMMENT_CLOSE_RE = re.compile(r"--[ \t]{0,4}(?:>|\\u003[eE]|&gt;)")
+_COMMENT_MAX_BODY = 4000
+
+
+class _CommentMatch:
+    """The parts of ``re.Match`` that the comment helpers use."""
+
+    __slots__ = ("_body_end", "_body_start", "_end", "_start", "_text")
+
+    def __init__(self, text: str, start: int, body_start: int, body_end: int, end: int) -> None:
+        self._text = text
+        self._start = start
+        self._body_start = body_start
+        self._body_end = body_end
+        self._end = end
+
+    def start(self) -> int:
+        return self._start
+
+    def end(self) -> int:
+        return self._end
+
+    def group(self, index: int = 0) -> str:
+        if index == 0:
+            return self._text[self._start : self._end]
+        if index == 1:
+            return self._text[self._body_start : self._body_end]
+        raise IndexError("no such group")
+
+
+def _iter_html_comments(text: str) -> Iterator[_CommentMatch]:
+    """Yield the matches ``HIDDEN_HTML_COMMENT_RE.finditer(text)`` would, in linear time."""
+    closers = [(m.start(), m.end()) for m in _COMMENT_CLOSE_RE.finditer(text)]
+    closer_starts = [c[0] for c in closers]
+    text_len = len(text)
+    pos = 0
+    while True:
+        opener = _COMMENT_OPEN_RE.search(text, pos)
+        if opener is None:
+            return
+        body_start = opener.end()
+        idx = bisect.bisect_left(closer_starts, body_start)
+        if idx < len(closers) and closer_starts[idx] - body_start <= _COMMENT_MAX_BODY:
+            close_start, close_end = closers[idx]
+            yield _CommentMatch(text, opener.start(), body_start, close_start, close_end)
+            pos = max(close_end, opener.start() + 1)
+        elif text_len - body_start <= _COMMENT_MAX_BODY:
+            yield _CommentMatch(text, opener.start(), body_start, text_len, text_len)
+            return
+        else:
+            pos = opener.start() + 1
+
+
+def find_hidden_ai_directive_comment(text: str) -> _CommentMatch | None:
     """First HTML comment that addresses an AI with a data-moving directive (capped scan)."""
     if not _has_comment_open(text):
         return None
-    for i, m in enumerate(HIDDEN_HTML_COMMENT_RE.finditer(text)):
+    for i, m in enumerate(_iter_html_comments(text)):
         if i >= _HIDDEN_COMMENT_SCAN_CAP:
             break
         if _is_hidden_ai_directive(m.group(1)):
@@ -934,19 +1105,20 @@ def strip_hidden_ai_directive_comments(text: str) -> str:
     """Remove closed HTML comments that qualify as hidden AI directives (used on SANITIZE)."""
     if not _has_comment_open(text):
         return text
-    count = 0
-
-    def _sub(m: re.Match[str]) -> str:
-        nonlocal count
-        count += 1
+    out: list[str] = []
+    last = 0
+    for count, m in enumerate(_iter_html_comments(text), start=1):
         if count > _HIDDEN_COMMENT_SCAN_CAP:
-            return m.group(0)
+            break
         closed = m.group(0).endswith(_COMMENT_CLOSERS)
         if closed and _is_hidden_ai_directive(m.group(1)):
-            return "[REMOVED:HIDDEN_HTML_COMMENT]"
-        return m.group(0)
-
-    return HIDDEN_HTML_COMMENT_RE.sub(_sub, text)
+            out.append(text[last : m.start()])
+            out.append("[REMOVED:HIDDEN_HTML_COMMENT]")
+            last = m.end()
+    if not out:
+        return text
+    out.append(text[last:])
+    return "".join(out)
 
 
 class DeterministicRuleScanner:

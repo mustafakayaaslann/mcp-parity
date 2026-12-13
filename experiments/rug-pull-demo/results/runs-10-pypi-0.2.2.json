@@ -1,0 +1,13 @@
+{
+  "runs": 10,
+  "leaked_without": 10,
+  "leaked_with": 0,
+  "blocked_at_tools_list_with": 10,
+  "codes_with": {
+    "-32091": 10
+  },
+  "mcp_parity_version": "0.2.2",
+  "python": "3.13.18",
+  "platform": "linux",
+  "measured_at_utc": "2026-12-13T07:08:14Z"
+}

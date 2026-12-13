@@ -10,7 +10,8 @@ exact version. It only parses argv; it never runs or contacts anything.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+import shlex
+from collections.abc import Callable, Sequence
 
 # npm: name, @scope/name, then "@" + exact semver (prerelease/build allowed).
 _NPM_NAME = r"(?:@[a-z0-9][\w.-]{0,213}/)?[a-z0-9][\w.-]{0,213}"
@@ -24,16 +25,24 @@ _PY_EXACT_RE = re.compile(rf"^{_PY_NAME}(?:===?|@)\s*v?\d+(?:\.\d+)*(?:[A-Za-z0-
 _PY_NAME_RE = re.compile(rf"^{_PY_NAME}(?:\s*(?:[<>=!~@].*))?$")
 _GIT_PINNED_RE = re.compile(r"#[0-9a-f]{40}$|@[0-9a-f]{40}$", re.IGNORECASE)
 
-_NPX_VALUE_OPTS = frozenset({"-p", "--package", "-c", "--call", "--cache", "--registry", "--userconfig"})
+_NPX_VALUE_OPTS = frozenset(
+    {"-p", "--package", "-c", "--call", "--cache", "--registry", "--userconfig", "--prefix", "-w", "--workspace"}
+)
 _UV_VALUE_OPTS = frozenset(
     {
         "--from", "--with", "--with-editable", "--with-requirements", "-p", "--python",
         "--index", "--index-url", "--default-index", "--extra-index-url", "-i", "-f",
         "--find-links", "--directory", "--project", "--config-file", "--cache-dir",
         "--python-preference", "--constraints", "-c", "--overrides", "--env-file",
+        "--package", "--extra", "--group", "--script",
     }
 )
 _PIPX_VALUE_OPTS = frozenset({"--spec", "--python", "--pip-args", "--index-url", "-i"})
+_DENO_VALUE_OPTS = frozenset({"--config", "-c", "--import-map", "--lock", "--cert", "--location", "--env-file"})
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# A wrapper inside a wrapper (cmd /c sh -c "...") is unwrapped this many times at most.
+_MAX_UNWRAP = 4
 
 
 def _base(cmd: str) -> str:
@@ -75,29 +84,85 @@ def _py_unpinned(spec: str) -> bool:
     return _PY_EXACT_RE.match(spec) is None
 
 
-def _first_positional(args: Sequence[str], value_opts: frozenset[str]) -> tuple[str | None, dict[str, str]]:
-    """First non-option token, plus the values of the options in value_opts."""
-    opts: dict[str, str] = {}
+def _scan_args(
+    args: Sequence[str], value_opts: frozenset[str]
+) -> tuple[str | None, list[str], dict[str, list[str]]]:
+    """First non-option token, the tokens after it, and every value of the options in value_opts."""
+    opts: dict[str, list[str]] = {}
     i = 0
     while i < len(args):
         tok = args[i]
         if tok == "--":
-            return (args[i + 1] if i + 1 < len(args) else None), opts
+            tail = list(args[i + 1 :])
+            return (tail[0] if tail else None), tail[1:], opts
         if tok.startswith("-") and len(tok) > 1:
             if "=" in tok and tok.startswith("--"):
                 key, val = tok.split("=", 1)
-                opts.setdefault(key, val)
+                opts.setdefault(key, []).append(val)
             elif tok in value_opts and i + 1 < len(args):
-                opts.setdefault(tok, args[i + 1])
+                opts.setdefault(tok, []).append(args[i + 1])
                 i += 1
             i += 1
             continue
-        return tok, opts
-    return None, opts
+        return tok, list(args[i + 1 :]), opts
+    return None, [], opts
+
+
+def _unwrap(argv: Sequence[str]) -> list[str]:
+    """Strip launch wrappers (cmd /c, sh -c, env, node npx-cli.js) down to the real command."""
+    cur = list(argv)
+    for _ in range(_MAX_UNWRAP):
+        if not cur:
+            return cur
+        exe = _base(cur[0])
+        rest = cur[1:]
+        if exe == "env":
+            while rest and (_ENV_ASSIGN_RE.match(rest[0]) or rest[0] in ("-i", "--ignore-environment")):
+                rest = rest[1:]
+            cur = rest
+            continue
+        if exe == "cmd":
+            idx = next((k for k, t in enumerate(rest) if t.lower() in ("/c", "/k")), None)
+            if idx is None:
+                return cur
+            tail = rest[idx + 1 :]
+            if len(tail) == 1:
+                # cmd /c "npx -y pkg": one string, split the way cmd hands it to the program.
+                tail = tail[0].strip().strip('"').split()
+            cur = tail
+            continue
+        if exe in _SHELLS:
+            idx = next((k for k, t in enumerate(rest) if t == "-c" or (t.startswith("-") and not t.startswith("--") and "c" in t[1:])), None)
+            if idx is None or idx + 1 >= len(rest):
+                return cur
+            try:
+                cur = shlex.split(rest[idx + 1])
+            except ValueError:
+                return cur
+            continue
+        if exe in ("node", "nodejs") and rest:
+            script = _base(rest[0])
+            if script in ("npx-cli.js", "npx-cli", "npx.js", "npx"):
+                cur = ["npx", *rest[1:]]
+                continue
+            if script in ("npm-cli.js", "npm-cli", "npm.js", "npm"):
+                cur = ["npm", *rest[1:]]
+                continue
+        return cur
+    return cur
+
+
+def _split_with(values: Sequence[str]) -> list[str]:
+    """uv --with takes a comma-separated list and may be repeated."""
+    out: list[str] = []
+    for val in values:
+        out.extend(part.strip() for part in val.split(",") if part.strip())
+    return out
 
 
 def unpinned_package_specs(argv: Sequence[str]) -> list[str]:
     """Package specs in a stdio launch command that a registry resolves without an exact version."""
+    argv = _unwrap(argv)
     if not argv:
         return []
     exe = _base(argv[0])
@@ -113,26 +178,43 @@ def unpinned_package_specs(argv: Sequence[str]) -> list[str]:
         kind = "uv"
     elif exe == "uv" and rest[:2] == ["tool", "run"]:
         kind, rest = "uv", rest[2:]
+    elif exe == "uv" and rest[:1] == ["run"]:
+        kind, rest = "uv-run", rest[1:]
     elif exe == "pipx" and rest[:1] == ["run"]:
         kind, rest = "pipx", rest[1:]
+    elif exe == "deno" and rest[:1] in (["run"], ["x"]):
+        kind, rest = "deno", rest[1:]
     if kind is None:
         return []
 
     found: list[str] = []
+
+    def _add(spec: str | None, check: Callable[[str], bool]) -> None:
+        if spec is not None and check(spec) and spec not in found:
+            found.append(spec)
+
     if kind == "npm":
-        pos, opts = _first_positional(rest, _NPX_VALUE_OPTS)
-        pkg = opts.get("--package") or opts.get("-p")
-        spec = pkg if pkg is not None else pos
-        if spec is not None and _npm_unpinned(spec):
-            found.append(spec)
-    elif kind == "uv":
-        pos, opts = _first_positional(rest, _UV_VALUE_OPTS)
-        spec = opts.get("--from") if opts.get("--from") is not None else pos
-        if spec is not None and _py_unpinned(spec):
-            found.append(spec)
+        pos, _tail, opts = _scan_args(rest, _NPX_VALUE_OPTS)
+        packages = [*opts.get("--package", []), *opts.get("-p", [])]
+        if packages:
+            # With --package, the positional is the binary to run from those packages.
+            for spec in packages:
+                _add(spec, _npm_unpinned)
+        else:
+            _add(pos, _npm_unpinned)
+    elif kind in ("uv", "uv-run"):
+        pos, _tail, opts = _scan_args(rest, _UV_VALUE_OPTS)
+        for spec in _split_with(opts.get("--with", [])):
+            _add(spec, _py_unpinned)
+        if kind == "uv":
+            spec = opts["--from"][0] if opts.get("--from") else pos
+            _add(spec, _py_unpinned)
+    elif kind == "deno":
+        pos, _tail, _opts = _scan_args(rest, _DENO_VALUE_OPTS)
+        if pos is not None and pos.lower().startswith(("npm:", "jsr:")):
+            _add(pos, lambda spec: _npm_unpinned(spec.split(":", 1)[1]))
     else:
-        pos, opts = _first_positional(rest, _PIPX_VALUE_OPTS)
-        spec = opts.get("--spec") if opts.get("--spec") is not None else pos
-        if spec is not None and _py_unpinned(spec):
-            found.append(spec)
+        pos, _tail, opts = _scan_args(rest, _PIPX_VALUE_OPTS)
+        spec = opts["--spec"][0] if opts.get("--spec") else pos
+        _add(spec, _py_unpinned)
     return found

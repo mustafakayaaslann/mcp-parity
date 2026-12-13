@@ -1,0 +1,2 @@
+mcp-parity==0.2.2
+pillow>=10

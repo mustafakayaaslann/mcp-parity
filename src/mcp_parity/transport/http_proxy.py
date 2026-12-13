@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import base64
 import collections
 import contextlib
@@ -68,6 +69,7 @@ from mcp_parity.transport.base import (
     _CURRENT_SCAN_CLIENT_KEY,
     STRICT_PIN_GATED_METHODS,
     TransportDirection,
+    bind_prompt_get_arguments,
     build_minimal_server_policy_error,
     build_verdict_shield_error,
     check_strict_server_pin_gate,
@@ -89,6 +91,7 @@ from mcp_parity.transport.base import (
     make_audit_degraded_error,
     reset_audit_protocol_version,
     safe_render_schema_drift_diff,
+    report_arg_network_hints,
     safe_render_verdict_alert,
     set_audit_protocol_version,
     shield_error_for_code,
@@ -130,6 +133,7 @@ _SAFE_STANDARD_CONTENT_TYPES = frozenset(
 _SAFE_STANDARD_CACHE_CONTROLS = frozenset({"no-cache", "no-store", "no-cache, no-store"})
 _STRICT_CHUNK_HEX_RE = re.compile(rb"\A[0-9a-fA-F]{1,16}\Z")
 _MAX_TRAILER_BYTES = 16_384
+_MAX_HTTP_CHUNKS = 65_536
 _MAX_INTERIM_1XX = 4
 _MAX_SESSION_VERSIONS = 4096
 _MAX_UPSTREAM_SESSION_ID_LEN = 128
@@ -151,6 +155,7 @@ class _ProxySessionRecord:
     origin_key: str | None
     closing: bool = False
     closed_event: asyncio.Event = field(default_factory=asyncio.Event)
+    last_seen: float = field(default_factory=time.monotonic)
     # One event per upstream GET (standalone SSE) request still waiting for its response headers.
     # POSTs for the session wait on these so the upstream sees the GET first (see
     # StreamableHttpProxy._wait_for_pending_get_streams).
@@ -1329,7 +1334,25 @@ class StreamableHttpProxy:
             details=details,
         )
 
+    def _expire_idle_sessions(self) -> int:
+        """Drop sessions idle past session_idle_timeout_seconds that hold no open stream."""
+        ttl = float(getattr(self.config, "session_idle_timeout_seconds", 0.0) or 0.0)
+        if ttl <= 0 or not self._session_versions:
+            return 0
+        cutoff = time.monotonic() - ttl
+        expired = [
+            rec
+            for rec in self._session_versions.values()
+            if rec.last_seen < cutoff and not self._session_streams.get(rec.proxy_sid)
+        ]
+        for rec in expired:
+            self._session_versions.pop(rec.proxy_sid, None)
+            rec.closing = True
+            rec.closed_event.set()
+        return len(expired)
+
     def _check_session_quota(self, principal_key: str | None) -> ShieldError | None:
+        self._expire_idle_sessions()
         max_per_principal = int(getattr(self.config, "max_sessions_per_principal", 32) or 32)
         max_total = int(getattr(self.config, "max_active_sessions", 512) or 512)
         per_principal_count = sum(
@@ -1382,6 +1405,7 @@ class StreamableHttpProxy:
         existing = self._session_versions.get(session_id)
         if existing is not None:
             existing.protocol_version = version
+            existing.last_seen = time.monotonic()
             self._session_versions.move_to_end(session_id)
             return
         if len(self._session_versions) >= int(getattr(self.config, "max_active_sessions", 512) or 512):
@@ -1397,8 +1421,10 @@ class StreamableHttpProxy:
     def _lookup_session_record(self, session_id: str | None) -> _ProxySessionRecord | None:
         if not session_id:
             return None
+        self._expire_idle_sessions()
         rec = self._session_versions.get(session_id)
         if rec is not None:
+            rec.last_seen = time.monotonic()
             self._session_versions.move_to_end(session_id)
         return rec
 
@@ -5298,6 +5324,7 @@ class StreamableHttpProxy:
             if req_method in {"tools/call", "prompts/get"}
             else (str(params.get("uri", "")) if req_method == "resources/read" else None)
         )
+        bind_prompt_get_arguments(params.get("arguments") if req_method == "prompts/get" else None)
 
         if isinstance(envelope, JsonRpcRequest) and req_method in STRICT_PIN_GATED_METHODS:
             gate_err = await check_strict_server_pin_gate(
@@ -5537,6 +5564,12 @@ class StreamableHttpProxy:
                     mutable_obj = envelope.model_dump(exclude_unset=True)
                 mutable_obj["params"]["arguments"] = sanitized_args
                 req_modified = True
+
+            await report_arg_network_hints(
+                self,
+                tool_name=tool_name,
+                arguments=sanitized_args if verdict.action == RiskAction.SANITIZE else arguments,
+            )
 
             if self.config.sanitizer.scan_extended_outbound:
                 if self.config.schema_lock.pin_mode == PinMode.AUDIT and tool_name:
@@ -6660,11 +6693,18 @@ class StreamableHttpProxy:
                 await writer.wait_closed()
 
     async def _read_chunked_body(
-        self, reader: asyncio.StreamReader, *, max_bytes: int | None = None
+        self,
+        reader: asyncio.StreamReader,
+        *,
+        max_bytes: int | None = None,
+        max_chunks: int | None = None,
     ) -> bytes:
         effective_max = max_bytes if max_bytes is not None else self.config.max_http_body_bytes
-        chunks: list[bytes] = []
+        # One growing buffer instead of a list of per-chunk bytes objects: a body of 2-byte chunks
+        # cost ~24x its size in heap (finding K, 0.2.3). Inbound bodies also cap the chunk count.
+        body = bytearray()
         total = 0
+        n_chunks = 0
         try:
             while True:
                 size_line = await reader.readuntil(b"\r\n")
@@ -6686,7 +6726,10 @@ class StreamableHttpProxy:
                 total += chunk_len
                 if total > effective_max:
                     raise OverflowError("Chunked body exceeds maximum size limit")
-                chunks.append(await reader.readexactly(chunk_len))
+                n_chunks += 1
+                if max_chunks is not None and n_chunks > max_chunks:
+                    raise HeaderMismatchError("Too many chunks in HTTP chunked body")
+                body += await reader.readexactly(chunk_len)
                 crlf = await reader.readexactly(2)
                 if crlf != b"\r\n":
                     raise HeaderMismatchError("Missing CRLF after HTTP chunk data")
@@ -6698,7 +6741,28 @@ class StreamableHttpProxy:
                     "reason": "http_chunked_framing_error",
                 },
             ) from exc
-        return b"".join(chunks)
+        return bytes(body)
+
+    def _pre_body_rejection_needed(self, raw_headers: list[tuple[str, str]]) -> bool:
+        """True when the request will be refused on headers alone, so its body need not be read.
+
+        Host/Origin, header syntax and a missing bearer token under require_inbound_auth are all
+        checked before the body in dispatch; doing it here keeps an unauthenticated peer from making
+        the proxy buffer a body first (finding K, 0.2.3). Token validation itself stays in dispatch.
+        """
+        try:
+            parsed = HeaderBodyValidator.parse_raw_headers(raw_headers)
+            HeaderBodyValidator.validate_host_and_origin(
+                parsed.host,
+                parsed.origin,
+                allowed_hosts=self.config.allowed_hosts,
+                allowed_origins=self.config.allowed_origins,
+                bound_port=(self._bound_port or None),
+                strict_loopback_origin_port=self.config.strict_same_port_loopback_origin,
+            )
+        except (HeaderMismatchError, PolicyViolationError):
+            return True
+        return bool(self.config.auth.require_inbound_auth and not parsed.authorization)
 
     async def _drain_and_send_tcp_error(
         self,
@@ -6812,6 +6876,29 @@ class StreamableHttpProxy:
                     )
                     break
 
+                # Only well-framed bodies take the early path, so framing errors keep their 400.
+                cl_head = content_lengths[0] if content_lengths else ""
+                body_follows = bool(te_values) or (
+                    cl_head.isascii() and cl_head.isdigit() and len(cl_head) <= 20 and int(cl_head) > 0
+                )
+                if body_follows and self._pre_body_rejection_needed(raw_headers):
+                    peer_early = writer.get_extra_info("peername")
+                    early = await self._dispatch_http(
+                        http_method,
+                        request_target,
+                        raw_headers,
+                        b"",
+                        client_ip=(
+                            str(peer_early[0])
+                            if isinstance(peer_early, (tuple, list)) and peer_early
+                            else None
+                        ),
+                    )
+                    response_started = True
+                    if isinstance(early, _BufferedHttpResponse):
+                        await self._drain_and_send_tcp_error(reader, writer, early)
+                    break
+
                 body_bytes = b""
                 if content_lengths:
                     cl_str = content_lengths[0]
@@ -6846,7 +6933,11 @@ class StreamableHttpProxy:
                 elif te_values:
                     try:
                         body_bytes = await asyncio.wait_for(
-                            self._read_chunked_body(reader, max_bytes=self.config.max_http_body_bytes),
+                            self._read_chunked_body(
+                                reader,
+                                max_bytes=self.config.max_http_body_bytes,
+                                max_chunks=_MAX_HTTP_CHUNKS,
+                            ),
                             timeout=read_timeout,
                         )
                     except TimeoutError:

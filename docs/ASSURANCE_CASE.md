@@ -84,4 +84,8 @@ Mapped to CWE entries that apply to this kind of software.
 - Property-based tests with Hypothesis and weekly coverage-guided fuzzing with Atheris ([`fuzz/`](../fuzz)).
 - Lint in CI with Ruff, including the flake8-bandit security rules (`S`) and flake8-bugbear (`B`); pytest fails on warnings; CodeQL code scanning; OpenSSF Scorecard workflow.
 - Reproducible release builds and signed release provenance (see [`SECURITY.md`](../SECURITY.md#5-verifying-a-release)).
-- Lab measurements against deliberately vulnerable MCP servers, published with their limits in the README and [`BENCHMARKS.md`](../BENCHMARKS.md).
+- Lab measurements against deliberately vulnerable MCP servers, published with their limits in [`LAB_RESULTS.md`](LAB_RESULTS.md) and [`BENCHMARKS.md`](../BENCHMARKS.md).
+
+### How this was built
+
+I designed and directed this project with AI coding agents (Gemini and Claude models) doing most of the code writing. Most of the work went into checking it: several rounds of independent security review where one model attacked code written by another, property-based fuzzing, a coverage-guided fuzzer, a Node.js MCP SDK client to look for parser differences, and mutation testing of the security-critical modules. The test suite has more than 1,200 tests. Every claim in the README should be backed by a test or a script in the repository. If one isn't, that is a bug, and I would like to hear about it.
