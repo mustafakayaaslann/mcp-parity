@@ -338,8 +338,9 @@ class TransportConfig(BaseModel):
     max_active_sessions: int = Field(default=512, ge=1)
     max_sessions_per_principal: int = Field(default=32, ge=1)
     # Drop a proxy session that has seen no request for this many seconds and has no open stream.
-    # 0 keeps sessions until DELETE or restart (the 0.2.2 behaviour). Finding D (0.2.3).
-    session_idle_timeout_seconds: float = Field(default=0.0, ge=0.0)
+    # 0 keeps sessions until DELETE or restart (the 0.2.2 behaviour). Finding D (0.2.3): default
+    # 30 minutes, so abandoned sessions stop counting against max_active_sessions.
+    session_idle_timeout_seconds: float = Field(default=1800.0, ge=0.0)
     # --- [H] bitiş ---
 
     @field_validator("allowed_hosts")
@@ -414,8 +415,9 @@ class ShieldConfig(BaseModel):
     max_active_sessions: int = Field(default=512, ge=1)
     max_sessions_per_principal: int = Field(default=32, ge=1)
     # Drop a proxy session that has seen no request for this many seconds and has no open stream.
-    # 0 keeps sessions until DELETE or restart (the 0.2.2 behaviour). Finding D (0.2.3).
-    session_idle_timeout_seconds: float = Field(default=0.0, ge=0.0)
+    # 0 keeps sessions until DELETE or restart (the 0.2.2 behaviour). Finding D (0.2.3): default
+    # 30 minutes, so abandoned sessions stop counting against max_active_sessions.
+    session_idle_timeout_seconds: float = Field(default=1800.0, ge=0.0)
     # --- [H] bitiş ---
 
     transport: TransportConfig | None = None

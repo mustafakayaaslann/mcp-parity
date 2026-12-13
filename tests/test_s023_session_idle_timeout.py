@@ -1,7 +1,7 @@
 """Finding D (0.2.3): HTTP proxy sessions never expired, so 512 initialize calls filled
 max_active_sessions and every later client got 503 until restart. session_idle_timeout_seconds
-(default 0 = keep the old behaviour) now drops sessions that saw no request for that long and hold
-no open stream.
+(default 1800; 0 keeps the old behaviour) now drops sessions that saw no request for that long and
+hold no open stream.
 """
 
 from __future__ import annotations
@@ -44,9 +44,10 @@ async def test_idle_sessions_expire_when_timeout_is_set(make_vulnmcp_http, shiel
 
 @pytest.mark.integration
 @pytest.mark.security
-async def test_sessions_are_kept_by_default(make_vulnmcp_http, shield_http_proxy) -> None:
+async def test_zero_timeout_keeps_sessions(make_vulnmcp_http, shield_http_proxy) -> None:
     srv = await make_vulnmcp_http(profile=AttackProfile.P5_BENIGN_CORPUS)
-    proxy, _ = await shield_http_proxy(srv.base_url, config=ShieldConfig(max_active_sessions=2))
+    cfg = ShieldConfig(max_active_sessions=2, session_idle_timeout_seconds=0)
+    proxy, _ = await shield_http_proxy(srv.base_url, config=cfg)
     recs = _fill(proxy, 2)
     for rec in recs:
         rec.last_seen = time.monotonic() - 10_000.0
@@ -54,9 +55,25 @@ async def test_sessions_are_kept_by_default(make_vulnmcp_http, shield_http_proxy
     assert proxy._lookup_session_record(recs[0].proxy_sid) is recs[0]
 
 
+@pytest.mark.integration
+@pytest.mark.security
+async def test_default_timeout_is_thirty_minutes(make_vulnmcp_http, shield_http_proxy) -> None:
+    assert ShieldConfig().session_idle_timeout_seconds == 1800
+    srv = await make_vulnmcp_http(profile=AttackProfile.P5_BENIGN_CORPUS)
+    proxy, _ = await shield_http_proxy(srv.base_url, config=ShieldConfig(max_active_sessions=2))
+    recs = _fill(proxy, 2)
+    recs[0].last_seen = time.monotonic() - 1700.0
+    assert proxy._check_session_quota("victim") is not None  # 1700 s idle is still kept
+    recs[0].last_seen = time.monotonic() - 1900.0
+    assert proxy._check_session_quota("victim") is None
+    assert proxy._lookup_session_record(recs[0].proxy_sid) is None
+
+
 @pytest.mark.unit
 def test_transport_section_sets_the_timeout() -> None:
-    cfg = ShieldConfig.model_validate({"transport": {"session_idle_timeout_seconds": 1800}})
-    assert cfg.session_idle_timeout_seconds == 1800
+    cfg = ShieldConfig.model_validate({"transport": {"session_idle_timeout_seconds": 600}})
+    assert cfg.session_idle_timeout_seconds == 600
+    off = ShieldConfig.model_validate({"transport": {"session_idle_timeout_seconds": 0}})
+    assert off.session_idle_timeout_seconds == 0
     with pytest.raises(ValueError):
         ShieldConfig(session_idle_timeout_seconds=-1)
