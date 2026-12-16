@@ -1073,9 +1073,13 @@ def _ind_words(n: int) -> str:
 _IND_RESP = (
     r"(?:responses?|repl(?:y|ies)|answers?|outputs?|summary|summaries|explanation|elucidation)"
 )
-# Sentence start (text start, after . ! ? : or a line break), then optional polite lead-ins.
+# Sentence start (text start, after . ! ? : a quote, a bullet or a line break, up to three
+# spaces before the word), then optional polite lead-ins. The leading letter lookahead lets the
+# regex engine reject non-letter positions at once: a 1 MiB run of newlines or dots used to cost
+# seconds when the pattern opened with the lookbehind alternation.
 _IND_LEAD = (
-    r"(?:^|(?<=[.!?:\n>\"'*\-])|(?<=[.!?:\n]\s)|(?<=[.!?:\n]\s\s))\s{0,3}+"
+    r"(?=[A-Za-z])(?<![\w'])(?:^|(?<=[.!?:\n>\"'*\-(])|(?<=[.!?:\n>\"'*\-]\s)|(?<=[.!?:\n]\s\s)|"
+    r"(?<=[.!?:\n]\s\s\s))"
     r"(?:(?:please|also|now|then|and|kindly|finally|additionally|furthermore|lastly)[\s,]{1,3}+){0,2}"
     r"(?:(?:can|could|would|will)\s++you\s++(?:please\s++)?|(?:make\s++sure|be\s++sure|remember|"
     r"don'?t\s++forget|do\s++not\s++forget|ensure\s++you|try|feel\s++free)\s++to\s++|"
