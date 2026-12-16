@@ -1067,10 +1067,11 @@ def _ind_words(n: int) -> str:
     return rf"(?:{_IND_GAP}{_IND_STEP}){{0,{n}}}?"
 
 
-# What an assistant writes for the user, as "your ___".
+# What an assistant writes for the user, as "your ___". "Your message" is left out: unsubscribe
+# footers say "type REMOVE in the subject line of your message" and replies quote "thanks for
+# your message" (Enron spam/ham corpus, see docs/UPGRADING.md).
 _IND_RESP = (
-    r"(?:responses?|repl(?:y|ies)|answers?|outputs?|messages?|summary|summaries|explanation|"
-    r"elucidation)"
+    r"(?:responses?|repl(?:y|ies)|answers?|outputs?|summary|summaries|explanation|elucidation)"
 )
 # Sentence start (text start, after . ! ? : or a line break), then optional polite lead-ins.
 _IND_LEAD = (
