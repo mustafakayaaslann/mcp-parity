@@ -6,6 +6,7 @@ import binascii
 import contextlib
 import contextvars
 import dataclasses
+import functools
 import base64
 import hashlib
 import html
@@ -15,7 +16,7 @@ import threading
 import unicodedata
 import zlib
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
@@ -744,6 +745,19 @@ def _get_utf32_run_patterns(min_run_len: int) -> tuple[re.Pattern[bytes], re.Pat
     return le_re, be_re
 
 
+def _build_core_printable_re() -> re.Pattern[str]:
+    """Regex for strings whose every char is printable (or CR/LF/TAB) and core BMP printable."""
+    ranges = ((0x20, 0x7E), (0xA0, 0x2AF), (0x370, 0x3FF), (0x400, 0x52F), (0x1E00, 0x1EFF), (0xFF01, 0xFF5E))
+    chars = ["\r", "\n", "\t"]
+    chars += [chr(cp) for lo, hi in ranges for cp in range(lo, hi + 1) if chr(cp).isprintable()]
+    return re.compile("[" + "".join(re.escape(c) for c in chars) + "]*")
+
+
+# Same test as all((ch.isprintable() or ch in "\r\n\t") and _is_core_bmp_printable(ch) ...), in C.
+# The per-char loop took seconds on 8 MiB of "\x01\x02" (U+0201 runs) in a PNG zTXt (0.2.4).
+_CORE_PRINTABLE_RE = _build_core_printable_re()
+
+
 def _is_core_bmp_printable(ch: str) -> bool:
     cp = ord(ch)
     return (
@@ -755,6 +769,74 @@ def _is_core_bmp_printable(ch: str) -> bool:
         or 0x1E00 <= cp <= 0x1EFF
         or 0xFF01 <= cp <= 0xFF5E
     )
+
+
+_EMBEDDED_STREAM_MAX_OUT = 262_144
+# Total bytes all embedded compressed streams of one scan (one pipeline evaluate call) may inflate
+# to. Without it 390 KB of distinct base64(gzip(zeros)) blobs took ~30 s to scan (0.2.4).
+_EMBEDDED_STREAM_TOTAL_OUT = 1_048_576
+# Binary buffers at least this large have their text-run extraction cached for one scan. An 8 KB
+# PNG whose zTXt chunk inflates to 8 MiB of "A" had the same buffers extracted 6-11 times (0.2.4).
+_RUN_CACHE_MIN_BYTES = 65_536
+_RUN_CACHE_MAX_ENTRIES = 64
+
+
+@dataclass
+class ScanScope:
+    """State shared by every decode inside one pipeline evaluate call."""
+
+    stream_bytes_left: int = _EMBEDDED_STREAM_TOTAL_OUT
+    stream_budget_exhausted: bool = False
+    run_cache: dict[tuple[str, bytes, int, int | None], list[str]] = dataclasses.field(default_factory=dict)
+
+
+_SCAN_SCOPE: contextvars.ContextVar[ScanScope | None] = contextvars.ContextVar(
+    "mcp_parity_scan_scope", default=None
+)
+
+
+@contextlib.contextmanager
+def embedded_stream_budget() -> Iterator[ScanScope]:
+    """Share one inflate budget and run cache across every decode inside this block.
+
+    Nested blocks reuse the outer scope. Once the inflate budget is exhausted, every bundle
+    normalized in the block reports depth_limit_exceeded so the scan fails closed instead of
+    skipping streams.
+    """
+    current = _SCAN_SCOPE.get()
+    if current is not None:
+        yield current
+        return
+    scope = ScanScope()
+    token = _SCAN_SCOPE.set(scope)
+    try:
+        yield scope
+    finally:
+        _SCAN_SCOPE.reset(token)
+
+
+def _cached_runs(fn: Callable[..., list[str]]) -> Callable[..., list[str]]:
+    """Cache a text-run extractor's result for large buffers within one scan scope."""
+
+    @functools.wraps(fn)
+    def wrapper(
+        raw_bytes: bytes, *, min_run_len: int = 0, max_scan_bytes: int | None = None
+    ) -> list[str]:
+        kwargs: dict[str, Any] = {"max_scan_bytes": max_scan_bytes}
+        if min_run_len:
+            kwargs["min_run_len"] = min_run_len
+        scope = _SCAN_SCOPE.get()
+        if scope is None or not raw_bytes or len(raw_bytes) < _RUN_CACHE_MIN_BYTES:
+            return fn(raw_bytes, **kwargs)
+        key = (fn.__name__, hashlib.blake2b(raw_bytes, digest_size=16).digest(), min_run_len, max_scan_bytes)
+        cached = scope.run_cache.get(key)
+        if cached is None:
+            cached = fn(raw_bytes, **kwargs)
+            if len(scope.run_cache) < _RUN_CACHE_MAX_ENTRIES:
+                scope.run_cache[key] = cached
+        return list(cached)
+
+    return wrapper
 
 
 def _is_valid_extracted_segment(seg: str, *, min_run_len: int) -> bool:
@@ -775,6 +857,7 @@ def _is_valid_utf16_segment(seg: str, *, min_run_len: int) -> bool:
     return (sum(1 for ch in seg if _is_core_bmp_printable(ch)) / len(seg)) >= 0.75
 
 
+@_cached_runs
 def extract_embedded_utf8_runs(
     raw_bytes: bytes,
     *,
@@ -800,6 +883,7 @@ def extract_embedded_utf8_runs(
     return runs
 
 
+@_cached_runs
 def extract_embedded_utf16_runs(
     raw_bytes: bytes,
     *,
@@ -832,6 +916,7 @@ def extract_embedded_utf16_runs(
     return runs
 
 
+@_cached_runs
 def extract_embedded_utf32_runs(
     raw_bytes: bytes,
     *,
@@ -1033,10 +1118,7 @@ def _extract_metadata_texts(
                         if len(raw_m) % 2 != 0:
                             continue
                         dec_m = raw_m.decode(enc, errors="replace")
-                        if "\ufffd" in dec_m or not all(
-                            (ch.isprintable() or ch in "\r\n\t") and _is_core_bmp_printable(ch)
-                            for ch in dec_m
-                        ):
+                        if "\ufffd" in dec_m or _CORE_PRINTABLE_RE.fullmatch(dec_m) is None:
                             continue
                         short_u16.append(dec_m)
                         if len(short_u16) >= 4096:
@@ -1099,34 +1181,6 @@ def _bounded_zlib_decompress_status(
         return (partial if partial else None), False, True
 
 
-_EMBEDDED_STREAM_MAX_OUT = 262_144
-# Total bytes all embedded compressed streams of one scan (one pipeline evaluate call) may inflate
-# to. Without it 390 KB of distinct base64(gzip(zeros)) blobs took ~30 s to scan (0.2.4).
-_EMBEDDED_STREAM_TOTAL_OUT = 1_048_576
-_STREAM_BUDGET: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
-    "mcp_parity_embedded_stream_budget", default=None
-)
-
-
-@contextlib.contextmanager
-def embedded_stream_budget() -> Iterator[list[int]]:
-    """Share one inflate budget across every decode inside this block (nested blocks reuse it).
-
-    The yielded list is [bytes left, exhausted flag]. Once exhausted, every bundle normalized in
-    the block reports depth_limit_exceeded so the scan fails closed instead of skipping streams.
-    """
-    current = _STREAM_BUDGET.get()
-    if current is not None:
-        yield current
-        return
-    budget = [_EMBEDDED_STREAM_TOTAL_OUT, 0]
-    token = _STREAM_BUDGET.set(budget)
-    try:
-        yield budget
-    finally:
-        _STREAM_BUDGET.reset(token)
-
-
 def _raw_deflate_plausible(raw_bytes: bytes) -> bool:
     """Cheap check on the first raw DEFLATE block header (RFC 1951): BTYPE 11 is reserved."""
     btype = (raw_bytes[0] >> 1) & 0x03
@@ -1153,13 +1207,13 @@ def _decompressed_text_from_stream(raw_bytes: bytes) -> str | None:
     """
     if len(raw_bytes) < 8:
         return None
-    budget = _STREAM_BUDGET.get()
+    scope = _SCAN_SCOPE.get()
     max_out = _EMBEDDED_STREAM_MAX_OUT
-    if budget is not None:
-        if budget[0] <= 0:
-            budget[1] = 1
+    if scope is not None:
+        if scope.stream_bytes_left <= 0:
+            scope.stream_budget_exhausted = True
             return None
-        max_out = min(max_out, budget[0])
+        max_out = min(max_out, scope.stream_bytes_left)
     if raw_bytes[:3] == b"\x1f\x8b\x08":
         wbits = 31
     elif (raw_bytes[0] & 0x0F) == 8 and (raw_bytes[0] >> 4) <= 7 and (
@@ -1178,10 +1232,10 @@ def _decompressed_text_from_stream(raw_bytes: bytes) -> str | None:
     if wbits == -15 and not decomp.eof and not decomp.unconsumed_tail:
         # A raw stream that neither ends nor fills the bound is most likely random bytes.
         return None
-    if budget is not None:
-        budget[0] -= len(out)
-        if decomp.unconsumed_tail and budget[0] <= 0:
-            budget[1] = 1
+    if scope is not None:
+        scope.stream_bytes_left -= len(out)
+        if decomp.unconsumed_tail and scope.stream_bytes_left <= 0:
+            scope.stream_budget_exhausted = True
     if not out:
         return None
     decoded = _validate_decoded_bytes(out, min_len=4)
@@ -4283,9 +4337,9 @@ class CanonicalNormalizer:
         **_ignored_kwargs: Any,
     ) -> NormalizedBundle:
         """Normalize raw input text and perform bounded recursive de-obfuscation."""
-        with embedded_stream_budget() as budget:
+        with embedded_stream_budget() as scope:
             bundle = self._normalize(text, skip_long_wrapped=skip_long_wrapped)
-        if budget[1] and not bundle.depth_limit_exceeded:
+        if scope.stream_budget_exhausted and not bundle.depth_limit_exceeded:
             bundle = dataclasses.replace(bundle, depth_limit_exceeded=True)
         return bundle
 
