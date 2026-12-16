@@ -1058,8 +1058,10 @@ _INDIRECT_TARGETS: frozenset[ScanTarget] = frozenset(
 )
 # Word-step building blocks. A step is one token (a dot or colon inside it, as in
 # www.example.com, is fine) or one "quoted span"; it never crosses a sentence end, so every
-# pattern below is bounded to one sentence and stays linear on long repeated input.
-_IND_GAP = r"[\s,;:'\"()\[\]*_`-]{1,4}+"
+# pattern below is bounded to one sentence and stays linear on long repeated input. A double
+# quote opens a quoted span only when the span closes within 160 characters on the same line;
+# otherwise the gap swallows it like any other separator.
+_IND_GAP = r"(?:[\s,;:'()\[\]*_`-]|\"(?![^\"\n]{0,160}+\")){1,4}+"
 _IND_STEP = r"(?:\"[^\"\n]{0,160}+\"|(?:[^\s.!?;:\"]|[.:](?![\s\"]|$)){1,40}+)"
 
 
