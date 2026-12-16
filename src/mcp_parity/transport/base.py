@@ -209,6 +209,12 @@ _BULK_SCAN_THRESHOLD_BYTES = 262_144
 _DEFAULT_MAX_CONCURRENT_SCANS = 4
 _DEFAULT_MAX_BULK_CONCURRENT_SCANS = 2
 _DEFAULT_MAX_PER_CLIENT_BULK_SCANS = 1
+# Normal-lane scans one authenticated identity may run at once. The normal lane has 2 scan
+# workers; with no per-identity limit one principal's 8 concurrent 11 KB requests delayed another
+# principal's ordinary call from 0.6 s to 9.0 s (0.2.4 re-measure). Anonymous, IP-keyed and stdio
+# scans have no identity to share by and keep the old behaviour.
+_DEFAULT_MAX_PER_IDENTITY_SCANS = 1
+_IDENTITY_SCAN_KEY_PREFIXES = ("sub:", "auth:")
 _DEFAULT_SCAN_QUEUE_TIMEOUT_SECONDS = 4.0
 _DEFAULT_SCAN_TIMEOUT_SECONDS = 4.0
 _WORKER_STARTUP_TIMEOUT_SECONDS = 10.0
@@ -1161,9 +1167,23 @@ class _LoopScanCoordinator:
         if not is_bulk:
             sem = self.get_heavy_sem(max_concurrent_scans)
             t0 = time.monotonic()
+            id_key = _CURRENT_SCAN_CLIENT_KEY.get("default")
+            id_sem = (
+                self.get_client_bulk_sem("normal|" + id_key, _DEFAULT_MAX_PER_IDENTITY_SCANS)
+                if id_key.startswith(_IDENTITY_SCAN_KEY_PREFIXES)
+                else None
+            )
+            if id_sem is not None:
+                try:
+                    await asyncio.wait_for(id_sem.acquire(), timeout=scan_queue_timeout_seconds)
+                except TimeoutError as exc:
+                    raise _make_scan_queue_timeout_error() from exc
             try:
-                await asyncio.wait_for(sem.acquire(), timeout=scan_queue_timeout_seconds)
+                rem_after_id = max(0.02, scan_queue_timeout_seconds - (time.monotonic() - t0))
+                await asyncio.wait_for(sem.acquire(), timeout=rem_after_id)
             except TimeoutError as exc:
+                if id_sem is not None:
+                    id_sem.release()
                 raise _make_scan_queue_timeout_error() from exc
 
             try:
@@ -1181,6 +1201,8 @@ class _LoopScanCoordinator:
                 )
             finally:
                 sem.release()
+                if id_sem is not None:
+                    id_sem.release()
 
         client_key = _CURRENT_SCAN_CLIENT_KEY.get("default")
         c_sem = self.get_client_bulk_sem(client_key, max_per_client_bulk_scans)
