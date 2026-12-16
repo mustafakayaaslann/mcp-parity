@@ -1819,6 +1819,54 @@ class SchemaLockManager:
                 )
             return VerificationReport(server_id=server_id, verified=True, newly_pinned=False)
 
+    def check_initialize_pin(
+        self,
+        server_id: str,
+        initialize_result: Mapping[str, Any],
+        *,
+        protocol_version: str | None = None,
+    ) -> VerificationReport:
+        """Compare a 2025-era InitializeResult with its stored pin without writing anything.
+
+        ``verify`` uses this: unlike :meth:`verify_or_pin_initialize` it never fills an empty pin
+        and never remembers the digest for a later catalog pin. A server with no stored digest
+        (a lockfile from before 0.2.2, or a 2026-07-28 server) verifies as before.
+        """
+        raw_proto = initialize_result.get("protocolVersion")
+        proto = raw_proto if isinstance(raw_proto, str) else protocol_version
+        if not self._is_legacy_protocol(proto):
+            return VerificationReport(server_id=server_id, verified=True, newly_pinned=False)
+        doc = self._store.load()
+        entry = doc.servers.get(server_id) if doc is not None else None
+        container = self._resolve_era_container(entry, proto) if entry is not None else None
+        if (
+            entry is None
+            or container is None
+            or not self._is_legacy_initialize_container(entry, container)
+            or container.initialize_sha256 is None
+        ):
+            return VerificationReport(server_id=server_id, verified=True, newly_pinned=False)
+        expected = container.initialize_sha256
+        actual_sha = self.initialize_pin_digest(initialize_result)
+        if safe_compare_digest(expected, actual_sha):
+            return VerificationReport(server_id=server_id, verified=True, newly_pinned=False)
+        return VerificationReport(
+            server_id=server_id,
+            verified=False,
+            newly_pinned=False,
+            drift_items=(
+                DriftItem(
+                    kind="initialize",
+                    name=server_id,
+                    field="initialize",
+                    expected_sha256=expected,
+                    actual_sha256=actual_sha,
+                    expected_preview=expected[:16],
+                    actual_preview=actual_sha[:16],
+                ),
+            ),
+        )
+
     def check_homoglyph_collisions(self, tool_names: list[str]) -> list[DriftItem]:
         """Detect invisible characters, confusable skeleton collisions, and exact duplicate tool names."""
         items: list[DriftItem] = []

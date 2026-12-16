@@ -4648,17 +4648,23 @@ def cmd_verify(
         )
         raise typer.Exit(code=1)
 
-    (discover_res, tools_res, resources_res, prompts_res), fetched_variants, fetched_opt_tools = (
-        _fetch_schemas_with_variants_or_exit(
-            target,
-            stdio=stdio,
-            cfg=cfg,
-            telemetry=telemetry,
-            # --- [E] başlangıç ---
-            cmd_argv=cmd_argv,
-            # --- [E] bitiş ---
+    legacy_init_holder: dict[str, dict[str, Any]] = {}
+    tok_init = _LAST_FETCHED_LEGACY_INITIALIZE.set(legacy_init_holder)
+    try:
+        (discover_res, tools_res, resources_res, prompts_res), fetched_variants, fetched_opt_tools = (
+            _fetch_schemas_with_variants_or_exit(
+                target,
+                stdio=stdio,
+                cfg=cfg,
+                telemetry=telemetry,
+                # --- [E] başlangıç ---
+                cmd_argv=cmd_argv,
+                # --- [E] bitiş ---
+            )
         )
-    )
+    finally:
+        _LAST_FETCHED_LEGACY_INITIALIZE.reset(tok_init)
+    legacy_init_res = legacy_init_holder.get(LEGACY_PROTOCOL_VERSION)
 
     strict_cfg = cfg.schema_lock.model_copy(update={"pin_mode": PinMode.STRICT})
     manager = SchemaLockManager(strict_cfg, store)
@@ -4771,6 +4777,25 @@ def cmd_verify(
             ),
             telemetry=telemetry,
         )
+
+    if legacy_init_res is not None:
+        # 0.2.4: `wrap` and `proxy` have enforced the initialize pin since 0.2.2; verify now does too.
+        try:
+            init_rep = manager.check_initialize_pin(
+                server_id, legacy_init_res, protocol_version=LEGACY_PROTOCOL_VERSION
+            )
+        except (ValueError, TypeError) as exc:
+            telemetry.console.print(
+                f"[red]Schema canonicalization error: {escape_rich_markup(_redact_url_for_display(str(exc)))}[/red]"
+            )
+            raise typer.Exit(code=2) from exc
+        if not init_rep.verified:
+            telemetry.render_schema_drift_diff(server_id, list(init_rep.drift_items))
+            telemetry.console.print(
+                "[red]Server instructions/capabilities changed since the pin; "
+                "review them and re-pin with `mcp-parity pin --force` to accept.[/red]"
+            )
+            raise typer.Exit(code=2)
 
     target_note = "" if stdio else f" ({_redact_url_for_display(target)})"
     telemetry.console.print(
