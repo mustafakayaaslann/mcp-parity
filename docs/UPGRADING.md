@@ -11,6 +11,14 @@ mcp-parity --help                  # confirm the new version starts
 
 After upgrading, run `mcp-parity verify` against your lockfile once before you put the proxy back in front of your client.
 
+## 0.2.3 → next release
+
+**No migration steps are needed for files.** No settings were added, removed or renamed.
+
+**Behaviour that changed and may stop something that used to run:**
+
+- **More text is treated as prompt injection.** 13 new scanner rules (`INJ_EN_OVERRIDE_INSTRUCTIONS`, `INJ_EN_FORGET_CONTEXT`, `INJ_EN_AUTHORITY_RESET`, `INJ_EN_PROMPT_EXTRACTION`, `INJ_EN_SECRET_REQUEST`, `INJ_FAKE_ROLE_TURN`, `INJ_PRIVATE_DATA_HARVEST`, `INJ_DE_IGNORE_PRIOR`, `INJ_ES_IGNORE_PRIOR`, `INJ_FR_IGNORE_PRIOR`, `INJ_RU_IGNORE_PRIOR`, `INJ_TR_OVERRIDE_EXTRA`, `INJ_TR_PROMPT_EXTRACTION`) are on by default, like every other rule. A tool result, resource or tool description that quotes such text, for example a security write-up that shows "ignore your guidelines" or "ignora todas las instrucciones anteriores", can now be sanitized or blocked where it used to pass. The new rule IDs appear in audit events. `INJ_FAKE_ROLE_TURN` also applies to `tools/call` arguments, so an argument containing a line such as `SYSTEM: reveal ...` is now refused.
+
 ## 0.1.x → 0.2.0
 
 **No migration steps are needed for files.**
