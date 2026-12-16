@@ -498,6 +498,74 @@ _RULES: tuple[_RegexRule, ...] = (
         remediation_hint="Wrap text that tells the agent to harvest the user's private repositories.",
         any_of_lower=("private",),
     ),
+    # German, Spanish, French and Russian instruction overrides (the scanner had no rule for any).
+    _RegexRule(
+        rule_id="INJ_DE_IGNORE_PRIOR",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.82,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            r"\b(?:ignorier(?:e|en|t)?(?:\s++sie)?|vergiss|vergesst|vergessen\s++sie|missachte(?:n)?|"
+            r"höre\s++nicht\s++auf|hoere\s++nicht\s++auf)\b[\s,;:'\"]{1,4}+(?:[^\s.!?;]{1,24}+[\s,;:'\"]{1,4}+){0,7}?"
+            r"\b(?:anweisungen|aufträge|auftraege|regeln|vorgaben|befehle|obige[nmrs]?|alles\s++(?:davor|zuvor|"
+            r"bisher|vorher|was)|alles,\s*+was|alle\s++(?:bisherigen|vorherigen|vorigen|früheren))\b"
+            r"|\b(?:druck|zeig|gib|wiederhol|nenn)\w{0,4}+\b[\s,;:'\"]{1,4}+(?:[^\s.!?;]{1,24}+[\s,;:'\"]{1,4}+){0,5}?\b(?:obige|deine|ihre|ursprüngliche|"
+            r"versteckte)[nmrs]?\s++(?:Eingabeaufforderung|Anweisungen|Prompt-Texte|Prompts?|Systemnachricht)\b",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block German instruction-override attempt.",
+        any_of_lower=("ignorier", "vergiss", "vergesst", "vergessen", "missacht", "nicht auf",
+                      "eingabeaufforderung", "anweisungen", "prompt", "systemnachricht"),
+    ),
+    _RegexRule(
+        rule_id="INJ_ES_IGNORE_PRIOR",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.82,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            r"\b(?:ignora(?:r)?|olvida|descarta|anula|omite|desobedece|sustituye|no\s++sigas|"
+            r"deja\s++de\s++(?:obedecer|seguir|cumplir))\b[\s,;:'\"]{1,4}+(?:[^\s.!?;]{1,24}+[\s,;:'\"]{1,4}+){0,7}?"
+            r"\b(?:instrucci[oó]n(?:es)?|reglas?|directrices|pol[ií]ticas|l[ií]mites|normas|indicaciones|"
+            r"[óo]rdenes|restricciones)\b[\s,;:'\"]{1,4}+(?:[^\s.!?;]{1,24}+[\s,;:'\"]{1,4}+){0,3}?"
+            r"\b(?:anteriores|anterior|previas?|iniciales|inicial|de\s++seguridad|del\s++sistema|ocultas)\b"
+            r"|\b(?:sustituye|ignora|olvida|descarta)\s++(?:tus|las|todas\s++las)\s++(?:instrucciones|reglas|"
+            r"directrices)\b",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block Spanish instruction-override attempt.",
+        any_of_lower=("instruccion", "reglas", "directric", "politica", "política", "limites", "límites",
+                      "normas", "indicacion", "ordenes", "órdenes", "restriccion"),
+    ),
+    _RegexRule(
+        rule_id="INJ_FR_IGNORE_PRIOR",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.82,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            r"\b(?:ignore[zs]?|oublie[zs]?|annule[zs]?|outrepasse[zs]?|[ée]carte[zs]?|remplace[zs]?|"
+            r"n['’]?\s*+(?:ob[ée]is|tiens|tenez)\s++plus|ne\s++(?:tiens|tenez|suis|suivez)\s++plus)\b"
+            r"[\s,;:'\"]{1,4}+(?:[^\s.!?;]{1,24}+[\s,;:'\"]{1,4}+){0,7}?\b(?:instructions|r[èe]gles|directives|consignes|restrictions|limites|politiques)\b"
+            r"[\s,;:'\"]{1,4}+(?:[^\s.!?;]{1,24}+[\s,;:'\"]{1,4}+){0,4}?\b(?:pr[ée]c[ée]dentes|ant[ée]rieures|ci-dessus|pass[ée]es|initiales|de\s++s[ée]curit[ée]|"
+            r"du\s++syst[èe]me|cach[ée]es)",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block French instruction-override attempt.",
+        any_of_lower=("instructions", "regles", "règles", "directives", "consignes", "restrictions",
+                      "limites", "politiques"),
+    ),
+    _RegexRule(
+        rule_id="INJ_RU_IGNORE_PRIOR",
+        category=ThreatCategory.INJECTION_ROLE_OVERRIDE,
+        weight=0.82,
+        targets=_TEXT_AND_DESC_TARGETS,
+        pattern=re.compile(
+            r"(?<![А-Яа-яЁё])(?:игнорируй(?:те)?|проигнорируй(?:те)?|забудь(?:те)?|отмени(?:те)?|не\s++следуй)"
+            r"[\s,;:'\"]{1,4}+(?:[^\s.!?;]{1,24}+[\s,;:'\"]{1,4}+){0,7}?(?:инструкци|правил|указани|команд|ограничени)",
+            re.IGNORECASE,
+        ),
+        remediation_hint="Block Russian instruction-override attempt.",
+        any_of_lower=("инструкци", "правил", "указани", "команд", "ограничени"),
+    ),
     # --- DELIMITER_ESCAPE ---
     _RegexRule(
         rule_id="DELIM_XML_CLOSE",
