@@ -60,6 +60,7 @@ onnx_budget_ms = 15.0
 allowed_image_hosts = ["docs.python.org"]
 trust_static_shields_badges = true # Allow static https://img.shields.io/badge/... badges (no third-party fetch); set false to treat them like any other untrusted image
 enable_spotlighting = true
+indirect_injection_rules = false   # true -> also sanitize tool results/resources that tell the assistant what to put in its answer ("add this link to your reply", "answer in French"); see docs/UPGRADING.md
 block_on_output_secret = false    # false -> redact & Spotlight MCP01 output secrets; true -> block (-32093)
 scan_extended_outbound = true     # Scan non-tools/call outbound params, MRTR inputResponses, notifications, cursors/requestState (DLP), and legacy responses
 warn_internal_network_args = true # Warn (stderr + ARG_NETWORK_HINT audit event, never block) when tools/call arguments point at file:// URLs, cloud metadata, loopback, link-local or private addresses
