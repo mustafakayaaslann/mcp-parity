@@ -11,8 +11,8 @@ import secrets
 import struct
 import time
 import zlib
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import Any, cast
 from urllib.parse import unquote
 
 import mcp_parity.engine.normalizer as _norm_mod
@@ -31,6 +31,7 @@ from mcp_parity.engine.models import (
 )
 from mcp_parity.engine.normalizer import (
     CanonicalNormalizer,
+    embedded_stream_budget,
     NormalizedBundle,
     _BASE64_CANDIDATE_RE,
     _ESC_HEX_RUN_RE,
@@ -79,6 +80,12 @@ from mcp_parity.engine.rules import (
     _url_is_suspicious_exfil,
     contains_secret_exposure,
     strip_hidden_ai_directive_comments,
+)
+from mcp_parity.engine.secret_shapes import (
+    AWS_ACCESS_KEY_RE,
+    PEM_BEGIN_RE,
+    PEM_END_RE,
+    PUTTY_PRIVATE_BLOCK_RE,
 )
 from mcp_parity.errors import JsonRpcErrorCode
 
@@ -181,7 +188,10 @@ def _classify_secret_redaction_tag(secret_slice: str) -> str:
         or _REDACT_RAW_JWT_RE.search(secret_slice) is not None
     ):
         return "[REDACTED:BEARER_TOKEN]"
-    if _PEM_BEGIN_RE.search(secret_slice) is not None:
+    if (
+        _PEM_BEGIN_RE.search(secret_slice) is not None
+        or PUTTY_PRIVATE_BLOCK_RE.match(secret_slice) is not None
+    ):
         return "[REDACTED:PRIVATE_KEY]"
     return "[REDACTED:MCP01]"
 
@@ -220,18 +230,16 @@ _REDACT_BEARER_JWT_RE = re.compile(
 _REDACT_RAW_JWT_RE = re.compile(
     r"\beyJ[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}+\b"
 )
-_REDACT_AWS_RE = re.compile(r"(?i)\bAKIA[0-9A-Z]{16}\b")
+_REDACT_AWS_RE = AWS_ACCESS_KEY_RE
 _REDACT_GITHUB_RE = re.compile(
     r"\b(?:ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"
 )
 _REDACT_SLACK_RE = re.compile(r"\bxoxb-[0-9]{8,16}-[0-9A-Za-z-]{16,}\b")
 _REDACT_GOOGLE_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{32,40}\b")
-_PEM_BEGIN_RE = re.compile(
-    r"-----BEGIN (?:(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
-)
-_PEM_END_RE = re.compile(
-    r"-----END (?:(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
-)
+_PEM_BEGIN_RE = PEM_BEGIN_RE
+_PEM_END_RE = PEM_END_RE
+# Case-insensitive precheck without allocating a lower-cased copy of large texts.
+_PEM_PRECHECK_RE = re.compile(r"(?i)private")
 _PEM_HEADER_LINE_RE = re.compile(r"^[ \t]*[A-Za-z0-9-]+:[ \t]*\S[^\r\n]*$")
 _PEM_B64_LINE_RE = re.compile(r"^[ \t]*[A-Za-z0-9+/=_-]{4,}[ \t]*$")
 _PEM_TRUNC_B64_LINE_RE = re.compile(
@@ -380,6 +388,91 @@ def _string_contains_canary(
     return False
 
 
+# Finding H (0.2.4): a canary cut into pieces placed apart in one message (filler between,
+# reversed order, key + value, a list of character codes). Pieces of at least this many
+# characters of the canary's random part are tracked across all leaves of the message.
+_CANARY_FRAGMENT_MIN = 6
+_CANARY_FRAGMENT_RANDOM_MIN = 16
+_CANARY_CODE_LIST_MAX = 4096
+
+
+@functools.lru_cache(maxsize=256)
+def _canary_fragment_matcher(token: str) -> tuple[re.Pattern[str], str, int] | None:
+    """Return (pattern of the random part's fragments, lower token, random part start)."""
+    low = token.lower()
+    rand_start = low.rfind("_") + 1
+    if len(low) - rand_start < _CANARY_FRAGMENT_RANDOM_MIN:
+        return None
+    k = _CANARY_FRAGMENT_MIN
+    grams = {low[i : i + k] for i in range(rand_start, len(low) - k + 1)}
+    alternation = "|".join(re.escape(g) for g in sorted(grams))
+    return re.compile(f"(?i:{alternation})"), low, rand_start
+
+
+def _mark_canary_fragments(text: str, token: str, covered: bytearray) -> bool:
+    """Mark the random-part positions of token that text repeats; True once nearly all are."""
+    matcher = _canary_fragment_matcher(token)
+    if matcher is None:
+        return False
+    pattern, low, rand_start = matcher
+    n = len(low)
+    for match in pattern.finditer(text):
+        frag = match.group(0).lower()
+        s_at = match.start()
+        idx = low.find(frag, rand_start)
+        while idx != -1:
+            j = len(frag)
+            while idx + j < n and s_at + j < len(text) and text[s_at + j].lower() == low[idx + j]:
+                j += 1
+            covered[idx : idx + j] = b"\x01" * j
+            idx = low.find(frag, idx + 1)
+    return covered.count(1, rand_start) >= (n - rand_start) - 2
+
+
+def _code_list_text(val: list[Any]) -> str | None:
+    """Read a list of printable character codes as text (e.g. [112, 114, 116, ...])."""
+    if not 8 <= len(val) <= _CANARY_CODE_LIST_MAX:
+        return None
+    chars: list[str] = []
+    for item in val:
+        if type(item) is not int or not 32 <= item <= 126:
+            return None
+        chars.append(chr(item))
+    return "".join(chars)
+
+
+def _payload_canary_fragments_complete(
+    root: Any, canaries: list[str], max_items: int = _MAX_CANARY_SCAN_ITEMS
+) -> bool:
+    """True when the string leaves, keys and code lists of root together hold nearly all of a canary."""
+    coverage = {tok: bytearray(len(tok)) for tok in canaries if _canary_fragment_matcher(tok)}
+    if not coverage:
+        return False
+    stack: list[Any] = [root]
+    visited = 0
+    while stack and visited < max_items:
+        node = stack.pop()
+        visited += 1
+        texts: list[str] = []
+        if isinstance(node, str):
+            texts.append(node)
+        elif isinstance(node, dict):
+            for key, child in node.items():
+                texts.append(str(key))
+                stack.append(child)
+        elif isinstance(node, list):
+            codes = _code_list_text(node)
+            if codes is not None:
+                texts.append(codes)
+            stack.extend(node)
+        for text in texts:
+            if len(text) >= _CANARY_FRAGMENT_MIN:
+                for tok, cov in coverage.items():
+                    if _mark_canary_fragments(text, tok, cov):
+                        return True
+    return False
+
+
 def _iterative_has_canary(
     root: Any,
     canaries: list[str],
@@ -393,8 +486,15 @@ def _iterative_has_canary(
         else [(tok, *_encoded_canary_signatures(tok)) for tok in canaries]
     )
 
+    coverage = {tok: bytearray(len(tok)) for tok in canaries if _canary_fragment_matcher(tok)}
+
+    def _fragments_complete(s: str) -> bool:
+        return any(_mark_canary_fragments(s, tok, cov) for tok, cov in coverage.items())
+
     def _str_has_canary(s: str) -> bool:
-        return _string_contains_canary(s, canaries, sigs)
+        return _string_contains_canary(s, canaries, sigs) or (
+            bool(coverage) and len(s) >= _CANARY_FRAGMENT_MIN and _fragments_complete(s)
+        )
 
     if isinstance(root, str):
         return _str_has_canary(root)
@@ -438,6 +538,9 @@ def _iterative_has_canary(
         elif isinstance(val, dict):
             stack.append([0, iter(val.items())])
         elif isinstance(val, list):
+            codes = _code_list_text(val)
+            if codes is not None and _str_has_canary(codes):
+                return True
             stack.append([1, iter(val)])
     return False
 
@@ -528,9 +631,28 @@ def _bundle_has_secret(bundle: NormalizedBundle) -> bool:
 
 
 def _find_pem_key_spans(text: str) -> list[tuple[int, int]]:
-    """Find closed, truncated, unwrapped, or encrypted PEM private key spans in strict O(N) time."""
-    if "PRIVATE KEY" not in text:
+    """Find closed, truncated, unwrapped, or encrypted PEM private key spans in strict O(N) time.
+
+    Also returns the private block of a PuTTY key file. The spans are sorted and do not overlap.
+    """
+    if _PEM_PRECHECK_RE.search(text) is None:
         return []
+    spans = _find_pem_marker_spans(text)
+    if "PuTTY-User-Key-File" in text:
+        spans.extend((m.start(), m.end()) for m in PUTTY_PRIVATE_BLOCK_RE.finditer(text))
+        spans.sort()
+        merged: list[tuple[int, int]] = []
+        for start, end in spans:
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        spans = merged
+    return spans
+
+
+def _find_pem_marker_spans(text: str) -> list[tuple[int, int]]:
+    """Find the spans of PEM private key blocks that start with a BEGIN marker."""
     spans: list[tuple[int, int]] = []
     text_len = len(text)
     m_begin = _PEM_BEGIN_RE.search(text, 0)
@@ -613,7 +735,7 @@ def _find_pem_key_spans(text: str) -> list[tuple[int, int]]:
 
 def _redact_pem_keys(text: str) -> str:
     """Redact all PEM private key blocks and truncated PEM bodies in O(N) time."""
-    if "PRIVATE KEY" not in text:
+    if _PEM_PRECHECK_RE.search(text) is None:
         return text
     spans = _find_pem_key_spans(text)
     if not spans:
@@ -2088,6 +2210,17 @@ def _apply_local_span_redactions(
     return out
 
 
+def _with_embedded_stream_budget[F: Callable[..., Any]](fn: F) -> F:
+    """Give one pipeline evaluate call (and everything it calls) one shared inflate budget."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        with embedded_stream_budget():
+            return fn(*args, **kwargs)
+
+    return cast("F", wrapper)
+
+
 class SanitizerPipeline:
     """End-to-end orchestrator for Stages 1-4 (normalizer, deterministic rules, lexical heuristic scorer with optional ONNX deep classifier, and risk fusion/sanitization)."""
 
@@ -3288,6 +3421,7 @@ class SanitizerPipeline:
 
         return best_non_kill
 
+    @_with_embedded_stream_budget
     def evaluate_text(
         self,
         text: str,
@@ -3965,6 +4099,7 @@ class SanitizerPipeline:
             )
         return self._secret_policy_verdict(finding)
 
+    @_with_embedded_stream_budget
     def evaluate_json_payload(
         self,
         payload: dict[str, Any] | list[Any],
@@ -4288,6 +4423,10 @@ class SanitizerPipeline:
                 return self._canary_verdict("json_structure", latency_ms), {}
             latency_ms = (time.perf_counter() - t0) * 1000.0
             return self._size_limit_verdict(effective_max_bytes, latency_ms), {}
+
+        if canaries and _payload_canary_fragments_complete(payload, canaries):
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+            return self._canary_verdict("json_fragments", latency_ms), {}
 
         best_action = RiskAction.ALLOW
         best_score = 0.0
@@ -5157,6 +5296,7 @@ class SanitizerPipeline:
         )
         return final_verdict, cloned
 
+    @_with_embedded_stream_budget
     def evaluate_opaque_dlp(self, payload: Any) -> EngineVerdict:
         """Scan opaque server-issued tokens (requestState, cursor) strictly for canaries and secrets."""
         t0 = time.perf_counter()

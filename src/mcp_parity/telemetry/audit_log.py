@@ -35,6 +35,13 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from mcp_parity.engine.secret_shapes import (
+    AWS_ACCESS_KEY_RE,
+    PEM_BEGIN_RE,
+    PEM_BEGIN_SOURCE,
+    PEM_END_SOURCE,
+    PUTTY_PRIVATE_BLOCK_RE,
+)
 from mcp_parity.errors import SchemaDriftError
 from mcp_parity.schema_lock._filelock import (
     _get_path_rlock,
@@ -92,30 +99,27 @@ _BACKGROUND_FLUSH_INTERVAL_SEC = 0.05
 _MAX_ASYNC_BATCH_SIZE = 256
 
 _SECRET_PREFILTER = re.compile(
-    r"-----BEGIN |Bearer\s|eyJ|[Aa][Kk][Ii][Aa]|gh[pousr]_|github_pat_|xox[baprs]-|AIza|sk-"
+    r"(?i:-{3,8}+[ \t]{0,4}+begin[ \t])|Private-Lines:|Bearer\s|eyJ|[Aa][Kk][Ii][Aa]|gh[pousr]_|github_pat_|xox[baprs]-|AIza|sk-"
     r"|(?i:p[-_. \t]{0,3}+r[-_. \t]{0,3}+t[-_. \t]{0,3}+y[-_. \t]{0,4}+c[-_. \t]{0,3}+a[-_. \t]{0,3}+n)"
 )
 
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
-        re.compile(
-            r"-----BEGIN (?:(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]{0,4096}?-----END (?:(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
-        ),
+        re.compile(rf"{PEM_BEGIN_SOURCE}[\s\S]{{0,4096}}?{PEM_END_SOURCE}"),
         "[REDACTED:PRIVATE_KEY]",
     ),
     (
-        re.compile(
-            r"-----BEGIN (?:(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
-        ),
+        PEM_BEGIN_RE,
         "[REDACTED:PRIVATE_KEY]",
     ),
+    (PUTTY_PRIVATE_BLOCK_RE, "[REDACTED:PRIVATE_KEY]\n"),
     (
         re.compile(r"\bBearer\s+eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9._-]+(?:\.[A-Za-z0-9_-]*)?"),
         "Bearer [REDACTED:BEARER_TOKEN]",
     ),
     (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}"), "Bearer [REDACTED:BEARER_TOKEN]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9._-]{8,}\.[A-Za-z0-9_-]{8,}"), "[REDACTED:JWT]"),
-    (re.compile(r"(?i)\bAKIA[0-9A-Z]{16}\b"), "[REDACTED:AWS_ACCESS_KEY]"),
+    (AWS_ACCESS_KEY_RE, "[REDACTED:AWS_ACCESS_KEY]"),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[REDACTED:GITHUB_PAT]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED:GITHUB_PAT]"),
     (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), "[REDACTED:SLACK_TOKEN]"),

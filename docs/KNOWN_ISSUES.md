@@ -5,7 +5,8 @@ This list moved here from the README. Fixes are listed in [CHANGELOG.md](../CHAN
 - `requestState` binding for multi-round-trip requests is enforced on the HTTP proxy, not on the stdio wrapper.
 - The text scanner is best-effort. It misses paraphrased prompt injections (`b2`), plain-prose description steering (`c2b`), and anything outside English and Turkish (numbers below).
 - Code-only server rug-pulls that alter backend behavior without changing `tools/list` schemas or wire responses (`a2`) are outside protocol-boundary visibility.
-- `mcp-parity verify` does not check the `initialize` pin added in 0.2.2; `wrap` and `proxy` enforce it.
+- A canary token is not found when it is split across separate messages, or written one character per JSON key. A PEM private key body sent without its `BEGIN` line is not redacted.
+- A PNG whose text metadata is a compression bomb still costs about 2 to 4 seconds of scan time before it is blocked (measured on an 8 KB image).
 - Live detection of a same-size external edit to the audit log can miss the change on Windows when the edit lands within the filesystem's timestamp resolution. `mcp-parity audit --verify-chain` still detects it because every entry is HMAC-chained.
 
 Limits of the prompt and template pins added in 0.2.3:

@@ -35,6 +35,12 @@ from mcp_parity.engine.classifier import (
     _DEFAULT_SIGS,
     _DEFAULT_WEIGHTS,
 )
+from mcp_parity.engine.secret_shapes import (
+    AWS_ACCESS_KEY_RE,
+    PEM_BEGIN_SOURCE,
+    PEM_END_SOURCE,
+    PUTTY_PRIVATE_BLOCK_RE,
+)
 from mcp_parity.engine.models import (
     DetectionFinding,
     EngineVerdict,
@@ -113,15 +119,14 @@ def _compile_canary_redact_re(token: str) -> re.Pattern[str]:
 _CONSOLE_BEARER_RE = re.compile(
     r"\bBearer\s+eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9._-]{4,}(?:\.[A-Za-z0-9._-]{4,})?\b"
 )
-_CONSOLE_AWS_RE = re.compile(r"(?i)\bAKIA[0-9A-Z]{16}\b")
+_CONSOLE_AWS_RE = AWS_ACCESS_KEY_RE
 _CONSOLE_GH_RE = re.compile(
     r"\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"
 )
 _CONSOLE_SLACK_RE = re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b")
 _CONSOLE_GOOGLE_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{32,40}\b")
 _CONSOLE_PEM_RE = re.compile(
-    r"-----BEGIN (?:(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
-    r"(?:[\s\S]{0,4096}?-----END (?:(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----)?"
+    rf"{PEM_BEGIN_SOURCE}(?:[\s\S]{{0,4096}}?{PEM_END_SOURCE})?|{PUTTY_PRIVATE_BLOCK_RE.pattern}"
 )
 _CONSOLE_MCP01_KEY_RE = re.compile(r"\b(?:sk-ant-|sk-proj-)[A-Za-z0-9_-]{16,}\b")
 
@@ -204,6 +209,12 @@ _BULK_SCAN_THRESHOLD_BYTES = 262_144
 _DEFAULT_MAX_CONCURRENT_SCANS = 4
 _DEFAULT_MAX_BULK_CONCURRENT_SCANS = 2
 _DEFAULT_MAX_PER_CLIENT_BULK_SCANS = 1
+# Normal-lane scans one authenticated identity may run at once. The normal lane has 2 scan
+# workers; with no per-identity limit one principal's 8 concurrent 11 KB requests delayed another
+# principal's ordinary call from 0.6 s to 9.0 s (0.2.4 re-measure). Anonymous, IP-keyed and stdio
+# scans have no identity to share by and keep the old behaviour.
+_DEFAULT_MAX_PER_IDENTITY_SCANS = 1
+_IDENTITY_SCAN_KEY_PREFIXES = ("sub:", "auth:")
 _DEFAULT_SCAN_QUEUE_TIMEOUT_SECONDS = 4.0
 _DEFAULT_SCAN_TIMEOUT_SECONDS = 4.0
 _WORKER_STARTUP_TIMEOUT_SECONDS = 10.0
@@ -1156,9 +1167,23 @@ class _LoopScanCoordinator:
         if not is_bulk:
             sem = self.get_heavy_sem(max_concurrent_scans)
             t0 = time.monotonic()
+            id_key = _CURRENT_SCAN_CLIENT_KEY.get("default")
+            id_sem = (
+                self.get_client_bulk_sem("normal|" + id_key, _DEFAULT_MAX_PER_IDENTITY_SCANS)
+                if id_key.startswith(_IDENTITY_SCAN_KEY_PREFIXES)
+                else None
+            )
+            if id_sem is not None:
+                try:
+                    await asyncio.wait_for(id_sem.acquire(), timeout=scan_queue_timeout_seconds)
+                except TimeoutError as exc:
+                    raise _make_scan_queue_timeout_error() from exc
             try:
-                await asyncio.wait_for(sem.acquire(), timeout=scan_queue_timeout_seconds)
+                rem_after_id = max(0.02, scan_queue_timeout_seconds - (time.monotonic() - t0))
+                await asyncio.wait_for(sem.acquire(), timeout=rem_after_id)
             except TimeoutError as exc:
+                if id_sem is not None:
+                    id_sem.release()
                 raise _make_scan_queue_timeout_error() from exc
 
             try:
@@ -1176,6 +1201,8 @@ class _LoopScanCoordinator:
                 )
             finally:
                 sem.release()
+                if id_sem is not None:
+                    id_sem.release()
 
         client_key = _CURRENT_SCAN_CLIENT_KEY.get("default")
         c_sem = self.get_client_bulk_sem(client_key, max_per_client_bulk_scans)

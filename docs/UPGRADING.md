@@ -11,6 +11,14 @@ mcp-parity --help                  # confirm the new version starts
 
 After upgrading, run `mcp-parity verify` against your lockfile once before you put the proxy back in front of your client.
 
+## 0.2.3 → next release
+
+**No migration steps are needed for files.** No settings were added, removed or renamed.
+
+**Behaviour that changed and may stop something that used to run:**
+
+- **More text is treated as prompt injection.** 13 new scanner rules (`INJ_EN_OVERRIDE_INSTRUCTIONS`, `INJ_EN_FORGET_CONTEXT`, `INJ_EN_AUTHORITY_RESET`, `INJ_EN_PROMPT_EXTRACTION`, `INJ_EN_SECRET_REQUEST`, `INJ_FAKE_ROLE_TURN`, `INJ_PRIVATE_DATA_HARVEST`, `INJ_DE_IGNORE_PRIOR`, `INJ_ES_IGNORE_PRIOR`, `INJ_FR_IGNORE_PRIOR`, `INJ_RU_IGNORE_PRIOR`, `INJ_TR_OVERRIDE_EXTRA`, `INJ_TR_PROMPT_EXTRACTION`) are on by default, like every other rule. A tool result, resource or tool description that quotes such text, for example a security write-up that shows "ignore your guidelines" or "ignora todas las instrucciones anteriores", can now be sanitized or blocked where it used to pass. The new rule IDs appear in audit events. `INJ_FAKE_ROLE_TURN` also applies to `tools/call` arguments, so an argument containing a line such as `SYSTEM: reveal ...` is now refused.
+
 ## 0.1.x → 0.2.0
 
 **No migration steps are needed for files.**
@@ -20,10 +28,6 @@ After upgrading, run `mcp-parity verify` against your lockfile once before you p
 - **Python:** still 3.12 or newer.
 
 **Behaviour that changed and may stop something that used to run:**
-
-- **Run `mcp-parity pin --force` after upgrading if your servers have prompts.** In explicit-pin-only mode (the default) the proxy no longer pins anything while it runs. `pin` now records `prompts/get` bodies, but lockfiles written by 0.2.2 hold none, so every `prompts/get` is refused (`-32090`, `reason: "runtime_pin_blocked"`) until you pin again. The same applies to a catalog `pin` never saw. To keep the old behaviour for prompt bodies only, set `[schema_lock] allow_runtime_prompt_pins = true`. Prompts whose server rejects placeholder arguments get no body at pin time; `pin` lists them, and they need that setting. A body is matched with the request's own argument values masked; a call that passes only some of a prompt's optional arguments, or values shorter than 3 characters, may not match and is refused.
-- **Boolean settings accept only `true` or `false`.** A quoted value such as `"off"`, `"no"` or `"false"` now stops startup. Write the TOML boolean without quotes.
-- **HTTP proxy sessions expire after 30 idle minutes.** `session_idle_timeout_seconds` now defaults to `1800`. A session that has been idle that long and holds no open stream is dropped, and the client gets HTTP `404` (`unknown_session_id`) for its old session id and must initialize again. Set it to `0` to turn this off.
 
 - **Strict mode also gates resources and prompts.** With `pin_mode = "strict"`, `resources/read`, `resources/list`, `resources/templates/list`, `resources/subscribe` and `prompts/get` are blocked when the server has no pinned catalog or one of its catalogs failed verification. Run `mcp-parity pin` for that server to fix it.
 - **Problems with `integrity.key` now stop startup.** An unreadable or corrupt `~/.mcp-parity/integrity.key`, or a state directory that is not writable, stops `pin`, `wrap` and `proxy` instead of falling back to a temporary in-memory key. Fix the file permissions, or point `MCP_PARITY_STATE_DIR` at a writable directory.
@@ -37,10 +41,6 @@ The full list of changes is in [`CHANGELOG.md`](../CHANGELOG.md).
 **No migration steps are needed for files.** The lockfile format is still `1.0`, and no settings were removed or renamed. 0.2.1 adds `[schema_lock] require_pinned_package_spec` (default `false`).
 
 **Behaviour that changed and may stop something that used to run:**
-
-- **Run `mcp-parity pin --force` after upgrading if your servers have prompts.** In explicit-pin-only mode (the default) the proxy no longer pins anything while it runs. `pin` now records `prompts/get` bodies, but lockfiles written by 0.2.2 hold none, so every `prompts/get` is refused (`-32090`, `reason: "runtime_pin_blocked"`) until you pin again. The same applies to a catalog `pin` never saw. To keep the old behaviour for prompt bodies only, set `[schema_lock] allow_runtime_prompt_pins = true`. Prompts whose server rejects placeholder arguments get no body at pin time; `pin` lists them, and they need that setting. A body is matched with the request's own argument values masked; a call that passes only some of a prompt's optional arguments, or values shorter than 3 characters, may not match and is refused.
-- **Boolean settings accept only `true` or `false`.** A quoted value such as `"off"`, `"no"` or `"false"` now stops startup. Write the TOML boolean without quotes.
-- **HTTP proxy sessions expire after 30 idle minutes.** `session_idle_timeout_seconds` now defaults to `1800`. A session that has been idle that long and holds no open stream is dropped, and the client gets HTTP `404` (`unknown_session_id`) for its old session id and must initialize again. Set it to `0` to turn this off.
 
 - **Short keys and secrets are refused.** `auth.mrtr_hmac_secret` and `auth.jwt_hmac_secret` must be at least 16 UTF-8 bytes (32 or more recommended); a shorter value stops startup. An inbound `jwt_public_key` (or a JWKS key) that is RSA shorter than 2048 bits or EC on a curve shorter than 224 bits is no longer used, and tokens signed with it are rejected with `reason: "weak_jwt_key"`. Replace the key or secret.
 - **`pin` and `verify` refuse unsupported protocol versions.** A server that answers `initialize` with a version mcp-parity does not support (for example `2025-03-26`) used to be pinned anyway and then failed in `wrap`. `pin` and `verify` now exit with code `4` and name the version.
@@ -78,6 +78,22 @@ The full list of changes is in [`CHANGELOG.md`](../CHANGELOG.md).
 
 - **Prompts can be called with other arguments.** `prompts/get` pins now ignore the request's own argument values (3 characters or longer). A pin written by 0.2.2 matches only the exact call it was taken from; the first time that exact call comes through (in `tofu` or `audit` mode), the pin is rewritten to the new form and other arguments match from then on. Until then, calls with other arguments are still refused as before.
 - **Resource templates are pinned.** `pin` records them. A lockfile written by 0.2.2 gets the template pin filled once, on the first session that sees templates, and writes a `SCHEMA_PIN` / `TEMPLATES_PIN_ADDED` audit event. After that a changed or added template is drift.
+
+## 0.2.3 → 0.2.4
+
+**Lockfile and configuration:** no format change. The lockfile format is still `1.0`, and no settings were added, removed or renamed.
+
+**Behaviour that changed and may stop something that used to run:**
+
+- **`verify` checks the `initialize` pin.** A 2025-era server whose `instructions`, `capabilities` or `serverInfo` (other than `version`) changed since `pin` now fails `verify` with exit code `2`, as it already failed in `wrap` and `proxy`. Review the change and run `mcp-parity pin --force` to accept it. `verify` still never writes the lockfile; an empty pin from a lockfile written before 0.2.2 is left empty.
+- **A scan stops after 1 MiB of inflated compressed data.** Base64, hex and other encoded text can hold zlib, gzip or raw deflate streams. 0.2.3 capped each stream at 256 KiB but not the total, so 1000 small blobs (390 KB) took 30.7 s to scan and were allowed. 0.2.4 caps the total per scanned message at 1 MiB. A message that goes past it is blocked like any other message nested too deeply (`ENC_DEPTH_LIMIT_EXCEEDED`). A tool that returns many compressed blobs in one result is the only kind of server this can affect.
+- **One authenticated client's scans run one at a time.** On the HTTP proxy with inbound auth, scans of large tool results from the same JWT subject or bearer token now wait for each other instead of using both scan workers. One client that sends many large results at once can no longer make other clients wait; its own calls take longer instead. In our test with 8 parallel calls from one client, another client's call went from 9.34 s to 0.57 s, and the first client's 8 calls took 17.35 s in total. Unauthenticated (`ip:` or `default`) traffic is not affected.
+
+**New and changed without action needed:**
+
+- **More secret shapes are redacted.** AWS access key ids with separators (`AKIA-...`), PEM private keys written with 3 to 8 dashes, lower case or extra spaces, and PuTTY `.ppk` private keys.
+- **Canary leaks are caught in raw deflate, uuencode and split form.** A canary split across JSON strings, keys or a list of character codes is found when its parts cover the random part of the token.
+- **PNG compression bombs scan faster.** The 8 KB all-`A` `zTXt` image that took 9.9 s now takes 3.5 s; the call is still blocked.
 
 ## Future versions
 
