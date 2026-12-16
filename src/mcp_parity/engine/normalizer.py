@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import binascii
+import contextlib
+import contextvars
+import dataclasses
 import base64
 import hashlib
 import html
@@ -12,7 +15,7 @@ import threading
 import unicodedata
 import zlib
 from collections import OrderedDict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
@@ -450,6 +453,9 @@ _DATA_IMAGE_URI_RE = re.compile(
     re.IGNORECASE,
 )
 _UNPADDED_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_-]{16,}+")
+# One uuencoded line carrying 6-45 bytes: a length char, then only characters 0x20-0x60.
+_UU_LINE_RE = re.compile(r"(?m)^[&-M][\x20-\x60]{8,60}+\r?$")
+_UU_MAX_LINES = 2048
 _BASE64_CANDIDATE_RE = re.compile(
     r"(?<![A-Za-z0-9+/_-])"
     r"(?:"
@@ -1094,29 +1100,88 @@ def _bounded_zlib_decompress_status(
 
 
 _EMBEDDED_STREAM_MAX_OUT = 262_144
+# Total bytes all embedded compressed streams of one scan (one pipeline evaluate call) may inflate
+# to. Without it 390 KB of distinct base64(gzip(zeros)) blobs took ~30 s to scan (0.2.4).
+_EMBEDDED_STREAM_TOTAL_OUT = 1_048_576
+_STREAM_BUDGET: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
+    "mcp_parity_embedded_stream_budget", default=None
+)
+
+
+@contextlib.contextmanager
+def embedded_stream_budget() -> Iterator[list[int]]:
+    """Share one inflate budget across every decode inside this block (nested blocks reuse it).
+
+    The yielded list is [bytes left, exhausted flag]. Once exhausted, every bundle normalized in
+    the block reports depth_limit_exceeded so the scan fails closed instead of skipping streams.
+    """
+    current = _STREAM_BUDGET.get()
+    if current is not None:
+        yield current
+        return
+    budget = [_EMBEDDED_STREAM_TOTAL_OUT, 0]
+    token = _STREAM_BUDGET.set(budget)
+    try:
+        yield budget
+    finally:
+        _STREAM_BUDGET.reset(token)
+
+
+def _raw_deflate_plausible(raw_bytes: bytes) -> bool:
+    """Cheap check on the first raw DEFLATE block header (RFC 1951): BTYPE 11 is reserved."""
+    btype = (raw_bytes[0] >> 1) & 0x03
+    if btype == 3:
+        return False
+    if btype == 0:
+        # Stored block: LEN and NLEN (bytes 1-4 after the 3 header bits) must be complements.
+        if len(raw_bytes) < 5:
+            return False
+        length = raw_bytes[1] | (raw_bytes[2] << 8)
+        nlength = raw_bytes[3] | (raw_bytes[4] << 8)
+        return length == (~nlength & 0xFFFF)
+    return True
 
 
 def _decompressed_text_from_stream(raw_bytes: bytes) -> str | None:
     """Return text from a zlib or gzip stream decoded out of base64/hex, bounded to 256 KiB.
 
-    Finding H (0.2.3): base64(zlib(canary)) and base64(gzip(...)) relayed unscanned. Only
-    streams with a valid zlib (RFC 1950) or gzip (RFC 1952) header are tried; headerless raw
-    deflate stays out of scope. Output past the bound is dropped, not scanned further.
+    Finding H (0.2.3): base64(zlib(canary)) and base64(gzip(...)) relayed unscanned. Streams
+    with a valid zlib (RFC 1950) or gzip (RFC 1952) header are tried first, then headerless raw
+    deflate (RFC 1951, 0.2.4) when the first block header is plausible. Output past the bound is
+    dropped, not scanned further. Inside normalize() all streams share one total budget; when it
+    runs out the scan is marked as having hit its decode limit.
     """
     if len(raw_bytes) < 8:
         return None
+    budget = _STREAM_BUDGET.get()
+    max_out = _EMBEDDED_STREAM_MAX_OUT
+    if budget is not None:
+        if budget[0] <= 0:
+            budget[1] = 1
+            return None
+        max_out = min(max_out, budget[0])
     if raw_bytes[:3] == b"\x1f\x8b\x08":
         wbits = 31
     elif (raw_bytes[0] & 0x0F) == 8 and (raw_bytes[0] >> 4) <= 7 and (
         (raw_bytes[0] << 8) | raw_bytes[1]
     ) % 31 == 0:
         wbits = 15
+    elif _raw_deflate_plausible(raw_bytes):
+        wbits = -15
     else:
         return None
     try:
-        out = zlib.decompressobj(wbits).decompress(raw_bytes, _EMBEDDED_STREAM_MAX_OUT)
+        decomp = zlib.decompressobj(wbits)
+        out = decomp.decompress(raw_bytes, max_out)
     except zlib.error:
         return None
+    if wbits == -15 and not decomp.eof and not decomp.unconsumed_tail:
+        # A raw stream that neither ends nor fills the bound is most likely random bytes.
+        return None
+    if budget is not None:
+        budget[0] -= len(out)
+        if decomp.unconsumed_tail and budget[0] <= 0:
+            budget[1] = 1
     if not out:
         return None
     decoded = _validate_decoded_bytes(out, min_len=4)
@@ -3704,6 +3769,48 @@ def _unquote_with_fallback(seg: str) -> tuple[str | None, bool]:
     return None, False
 
 
+def _iter_uu_runs(text: str) -> Iterator[tuple[int, int, bytes]]:
+    """Yield (start, end, bytes) for each run of consecutive, well-formed uuencoded lines.
+
+    A line counts only when its length char matches its length (4 chars per 3 bytes), so prose
+    in capitals does not pass. A run ends at any other line; the "begin"/"end" lines are skipped.
+    """
+    run_start = -1
+    run_end = -1
+    chunks: list[bytes] = []
+    lines_seen = 0
+    for match in _UU_LINE_RE.finditer(text):
+        lines_seen += 1
+        if lines_seen > _UU_MAX_LINES:
+            break
+        line = match.group(0).rstrip("\r")
+        nbytes = ord(line[0]) - 32
+        need = (nbytes + 2) // 3 * 4
+        # Trailing pad chars may be trimmed (need - 3) or a checksum char added (need + 1).
+        if not need - 3 <= len(line) - 1 <= need + 1:
+            decoded = None
+        else:
+            try:
+                decoded = binascii.a2b_uu(line + "\n")
+            except binascii.Error:
+                decoded = None
+        if decoded is None:
+            if chunks:
+                yield run_start, run_end, b"".join(chunks)
+            chunks = []
+            continue
+        gap = text[run_end : match.start()] if chunks else ""
+        if chunks and gap.strip() not in ("", "`"):
+            yield run_start, run_end, b"".join(chunks)
+            chunks = []
+        if not chunks:
+            run_start = match.start()
+        chunks.append(decoded)
+        run_end = match.end()
+    if chunks:
+        yield run_start, run_end, b"".join(chunks)
+
+
 def _extract_candidates(
     text: str,
     max_candidates: int,
@@ -3727,6 +3834,7 @@ def _extract_candidates(
         not has_indicator
         and _UNPADDED_TOKEN_RE.search(text) is None
         and (len(text) < 20 or _WRAPPED_B64_CANDIDATE_RE.search(text) is None)
+        and _UU_LINE_RE.search(text) is None
     ):
         return [], False
 
@@ -4041,6 +4149,16 @@ def _extract_candidates(
                 if len(b64_cands) > max_candidates:
                     break
 
+    # 5. uuencode (0.2.4): runs of consecutive uu lines, with or without a "begin" header.
+    if len(b64_cands) <= max_candidates and _UU_LINE_RE.search(masked) is not None:
+        for run_start, run_end, uu_bytes in _iter_uu_runs(masked):
+            uu_text = _validate_decoded_bytes(uu_bytes, min_len=4)
+            if uu_text is None:
+                runs = extract_embedded_utf8_runs(uu_bytes, min_run_len=8)
+                uu_text = "\n".join(runs) if runs else None
+            if _add(b64_cands, uu_text, (run_start, run_end)):
+                break
+
     families = [f for f in (html_cands, url_cands, hex_cands, b64_cands) if f]
     total_unique = sum(len(f) for f in families)
     truncated = (
@@ -4165,6 +4283,14 @@ class CanonicalNormalizer:
         **_ignored_kwargs: Any,
     ) -> NormalizedBundle:
         """Normalize raw input text and perform bounded recursive de-obfuscation."""
+        with embedded_stream_budget() as budget:
+            bundle = self._normalize(text, skip_long_wrapped=skip_long_wrapped)
+        if budget[1] and not bundle.depth_limit_exceeded:
+            bundle = dataclasses.replace(bundle, depth_limit_exceeded=True)
+        return bundle
+
+    def _normalize(self, text: str, *, skip_long_wrapped: bool = False) -> NormalizedBundle:
+        """Body of normalize(); runs with the embedded stream budget already set."""
         if not text:
             return NormalizedBundle(
                 original="",
@@ -4203,6 +4329,7 @@ class CanonicalNormalizer:
                 or _WRAPPED_B64_FAST_HINT_RE.search(text) is None
                 or _WRAPPED_B64_CANDIDATE_RE.search(text) is None
             )
+            and _UU_LINE_RE.search(text) is None
         ):
             return NormalizedBundle(
                 original=text,
