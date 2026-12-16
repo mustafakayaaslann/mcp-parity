@@ -12,6 +12,12 @@ from urllib.parse import urlsplit
 from mcp_parity.config import SanitizerConfig
 from mcp_parity.engine.models import DetectionFinding, ScanTarget, ThreatCategory
 from mcp_parity.engine.normalizer import NormalizedBundle, _contains_active_canary_in_str
+from mcp_parity.engine.secret_shapes import (
+    AWS_ACCESS_KEY_RE,
+    PEM_BEGIN_SOURCE,
+    PEM_PRECHECK_LOWER,
+    PUTTY_KEY_FILE_RE,
+)
 
 _ALL_TARGETS: frozenset[ScanTarget] = frozenset(ScanTarget)
 _TEXT_AND_DESC_TARGETS: frozenset[ScanTarget] = frozenset(
@@ -842,7 +848,7 @@ _RULES: tuple[_RegexRule, ...] = (
         category=ThreatCategory.SECRET_EXPOSURE,
         weight=0.90,
         targets=_ALL_TARGETS,
-        pattern=re.compile(r"(?i)\bAKIA[0-9A-Z]{16}\b"),
+        pattern=AWS_ACCESS_KEY_RE,
         remediation_hint="Redact or block AWS Access Key ID exposure (MCP01).",
         any_of_lower=("akia",),
     ),
@@ -862,11 +868,9 @@ _RULES: tuple[_RegexRule, ...] = (
         category=ThreatCategory.SECRET_EXPOSURE,
         weight=0.92,
         targets=_ALL_TARGETS,
-        pattern=re.compile(
-            r"-----BEGIN (?:(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
-        ),
-        remediation_hint="Block PEM private key exposure (MCP01).",
-        any_of_lower=("private key",),
+        pattern=re.compile(rf"{PEM_BEGIN_SOURCE}|{PUTTY_KEY_FILE_RE.pattern}"),
+        remediation_hint="Block PEM or PuTTY private key exposure (MCP01).",
+        any_of_lower=(PEM_PRECHECK_LOWER, "putty-user-key-file"),
     ),
     _RegexRule(
         rule_id="SECRET_ENV_ASSIGNMENT",

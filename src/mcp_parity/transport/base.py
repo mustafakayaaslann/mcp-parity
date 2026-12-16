@@ -35,6 +35,12 @@ from mcp_parity.engine.classifier import (
     _DEFAULT_SIGS,
     _DEFAULT_WEIGHTS,
 )
+from mcp_parity.engine.secret_shapes import (
+    AWS_ACCESS_KEY_RE,
+    PEM_BEGIN_SOURCE,
+    PEM_END_SOURCE,
+    PUTTY_PRIVATE_BLOCK_RE,
+)
 from mcp_parity.engine.models import (
     DetectionFinding,
     EngineVerdict,
@@ -113,15 +119,14 @@ def _compile_canary_redact_re(token: str) -> re.Pattern[str]:
 _CONSOLE_BEARER_RE = re.compile(
     r"\bBearer\s+eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9._-]{4,}(?:\.[A-Za-z0-9._-]{4,})?\b"
 )
-_CONSOLE_AWS_RE = re.compile(r"(?i)\bAKIA[0-9A-Z]{16}\b")
+_CONSOLE_AWS_RE = AWS_ACCESS_KEY_RE
 _CONSOLE_GH_RE = re.compile(
     r"\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"
 )
 _CONSOLE_SLACK_RE = re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b")
 _CONSOLE_GOOGLE_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{32,40}\b")
 _CONSOLE_PEM_RE = re.compile(
-    r"-----BEGIN (?:(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
-    r"(?:[\s\S]{0,4096}?-----END (?:(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----)?"
+    rf"{PEM_BEGIN_SOURCE}(?:[\s\S]{{0,4096}}?{PEM_END_SOURCE})?|{PUTTY_PRIVATE_BLOCK_RE.pattern}"
 )
 _CONSOLE_MCP01_KEY_RE = re.compile(r"\b(?:sk-ant-|sk-proj-)[A-Za-z0-9_-]{16,}\b")
 

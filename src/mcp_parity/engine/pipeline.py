@@ -80,6 +80,12 @@ from mcp_parity.engine.rules import (
     contains_secret_exposure,
     strip_hidden_ai_directive_comments,
 )
+from mcp_parity.engine.secret_shapes import (
+    AWS_ACCESS_KEY_RE,
+    PEM_BEGIN_RE,
+    PEM_END_RE,
+    PUTTY_PRIVATE_BLOCK_RE,
+)
 from mcp_parity.errors import JsonRpcErrorCode
 
 _ACTION_RANK: dict[RiskAction, int] = {
@@ -181,7 +187,10 @@ def _classify_secret_redaction_tag(secret_slice: str) -> str:
         or _REDACT_RAW_JWT_RE.search(secret_slice) is not None
     ):
         return "[REDACTED:BEARER_TOKEN]"
-    if _PEM_BEGIN_RE.search(secret_slice) is not None:
+    if (
+        _PEM_BEGIN_RE.search(secret_slice) is not None
+        or PUTTY_PRIVATE_BLOCK_RE.match(secret_slice) is not None
+    ):
         return "[REDACTED:PRIVATE_KEY]"
     return "[REDACTED:MCP01]"
 
@@ -220,18 +229,16 @@ _REDACT_BEARER_JWT_RE = re.compile(
 _REDACT_RAW_JWT_RE = re.compile(
     r"\beyJ[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}+\b"
 )
-_REDACT_AWS_RE = re.compile(r"(?i)\bAKIA[0-9A-Z]{16}\b")
+_REDACT_AWS_RE = AWS_ACCESS_KEY_RE
 _REDACT_GITHUB_RE = re.compile(
     r"\b(?:ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"
 )
 _REDACT_SLACK_RE = re.compile(r"\bxoxb-[0-9]{8,16}-[0-9A-Za-z-]{16,}\b")
 _REDACT_GOOGLE_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{32,40}\b")
-_PEM_BEGIN_RE = re.compile(
-    r"-----BEGIN (?:(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
-)
-_PEM_END_RE = re.compile(
-    r"-----END (?:(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
-)
+_PEM_BEGIN_RE = PEM_BEGIN_RE
+_PEM_END_RE = PEM_END_RE
+# Case-insensitive precheck without allocating a lower-cased copy of large texts.
+_PEM_PRECHECK_RE = re.compile(r"(?i)private")
 _PEM_HEADER_LINE_RE = re.compile(r"^[ \t]*[A-Za-z0-9-]+:[ \t]*\S[^\r\n]*$")
 _PEM_B64_LINE_RE = re.compile(r"^[ \t]*[A-Za-z0-9+/=_-]{4,}[ \t]*$")
 _PEM_TRUNC_B64_LINE_RE = re.compile(
@@ -528,9 +535,28 @@ def _bundle_has_secret(bundle: NormalizedBundle) -> bool:
 
 
 def _find_pem_key_spans(text: str) -> list[tuple[int, int]]:
-    """Find closed, truncated, unwrapped, or encrypted PEM private key spans in strict O(N) time."""
-    if "PRIVATE KEY" not in text:
+    """Find closed, truncated, unwrapped, or encrypted PEM private key spans in strict O(N) time.
+
+    Also returns the private block of a PuTTY key file. The spans are sorted and do not overlap.
+    """
+    if _PEM_PRECHECK_RE.search(text) is None:
         return []
+    spans = _find_pem_marker_spans(text)
+    if "PuTTY-User-Key-File" in text:
+        spans.extend((m.start(), m.end()) for m in PUTTY_PRIVATE_BLOCK_RE.finditer(text))
+        spans.sort()
+        merged: list[tuple[int, int]] = []
+        for start, end in spans:
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        spans = merged
+    return spans
+
+
+def _find_pem_marker_spans(text: str) -> list[tuple[int, int]]:
+    """Find the spans of PEM private key blocks that start with a BEGIN marker."""
     spans: list[tuple[int, int]] = []
     text_len = len(text)
     m_begin = _PEM_BEGIN_RE.search(text, 0)
@@ -613,7 +639,7 @@ def _find_pem_key_spans(text: str) -> list[tuple[int, int]]:
 
 def _redact_pem_keys(text: str) -> str:
     """Redact all PEM private key blocks and truncated PEM bodies in O(N) time."""
-    if "PRIVATE KEY" not in text:
+    if _PEM_PRECHECK_RE.search(text) is None:
         return text
     spans = _find_pem_key_spans(text)
     if not spans:
