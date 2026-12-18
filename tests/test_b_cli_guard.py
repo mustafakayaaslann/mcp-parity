@@ -248,7 +248,7 @@ def test_config_guard_concurrent_and_lockfile_multiprocess_race(
             env=sub_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         for i in range(6)
     ]
@@ -290,7 +290,7 @@ def test_config_guard_concurrent_and_lockfile_multiprocess_race(
             ],
             env=sub_env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=30,
         )
 

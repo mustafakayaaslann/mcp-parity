@@ -87,7 +87,7 @@ def _make_dir_non_writable(target_dir: Path) -> Any:
             ["icacls", str(target_dir), "/deny", "*S-1-1-0:(WD,AD)"],
             check=True,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         try:
             yield
@@ -96,7 +96,7 @@ def _make_dir_non_writable(target_dir: Path) -> Any:
                 ["icacls", str(target_dir), "/remove:d", "*S-1-1-0"],
                 check=False,
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
             )
     else:
         orig_mode = target_dir.stat().st_mode
@@ -191,7 +191,7 @@ def _run_cli_pin_wrap_proxy_expect_failure(
         cwd=str(tmp_path),
         env=_clean_sub_env(state_dir),
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
         timeout=10,
     )
     assert proc_http.returncode != 0, f"proxy HTTP unexpectedly succeeded: {proc_http.stdout}\n{proc_http.stderr}"
@@ -384,7 +384,7 @@ async def test_issue1_happy_path_unchanged(
         cwd=str(tmp_path),
         env=env,
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
         timeout=30,
     )
     assert p_pin.returncode == 0, p_pin.stdout + p_pin.stderr
@@ -422,7 +422,7 @@ async def test_issue1_happy_path_unchanged(
         env=env,
         input="".join(json.dumps(m) + "\n" for m in msgs),
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
         timeout=30,
     )
     assert p_wrap.returncode == 0, p_wrap.stdout + p_wrap.stderr
@@ -560,7 +560,7 @@ def test_issue2_onnx_missing_onnxruntime_fails_startup(
         env=_clean_sub_env(tmp_path / "state_onnx_sub"),
         input="",
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
         timeout=15,
     )
     assert proc_wrap.returncode != 0

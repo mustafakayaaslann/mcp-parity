@@ -80,7 +80,7 @@ def test_verify_cli_catches_instructions_rug_pull(tmp_path: Path) -> None:
         return subprocess.run(
             [sys.executable, "-m", "mcp_parity", cmd, "--stdio", "--server-id", "srv",
              "--lockfile", str(lock), "--", *srv_cmd],
-            cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60, check=False,
+            cwd=str(tmp_path), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
         )
 
     pin = _run("pin")

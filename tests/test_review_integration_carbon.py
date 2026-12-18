@@ -1026,7 +1026,7 @@ def test_carbon_02_cli_proxy_wrap_fail_closed_and_rotate_recovery(
     try:
         r_px = subprocess.run(
             [exe, "proxy", "--upstream", "http://127.0.0.1:9/mcp", "--server-id", "cli-c02", "--lockfile", str(lock_p), "--audit-log", str(log_p), "--listen", "127.0.0.1:0"],
-            cwd=str(tmp_path), env=sub_env, capture_output=True, text=True, timeout=5,
+            cwd=str(tmp_path), env=sub_env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
     except subprocess.TimeoutExpired as exc:
         pytest.fail(f"CLI proxy started instead of refusing degraded audit log at startup: {exc}")
@@ -1064,7 +1064,7 @@ def test_carbon_02_cli_proxy_wrap_fail_closed_and_rotate_recovery(
             "PYTHONPATH",
             " ".join(f'"{x}"' for x in cli_srv),
         ],
-        cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=30,
+        cwd=str(tmp_path), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
     )
     assert p_pin.returncode == 0, p_pin.stderr
     ac = AuditLogger(sub_log)
@@ -1079,7 +1079,7 @@ def test_carbon_02_cli_proxy_wrap_fail_closed_and_rotate_recovery(
     ]
     p_wrap_bad = subprocess.run(
         [exe, "wrap", "--server-id", "cli-s", "--lockfile", str(sub_lock), "--audit-log", str(sub_log), "--allow-dangerous-env", "--pass-env", "PYTHONPATH", "--", *cli_srv],
-        cwd=str(tmp_path), env=env, input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True, text=True, timeout=30,
+        cwd=str(tmp_path), env=env, input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
     )
     assert p_wrap_bad.returncode == 2
     assert '"result"' not in p_wrap_bad.stdout
@@ -1087,13 +1087,13 @@ def test_carbon_02_cli_proxy_wrap_fail_closed_and_rotate_recovery(
 
     p_rot = subprocess.run(
         [exe, "audit", "--rotate", "--yes", "--log-path", str(sub_log)],
-        cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=30,
+        cwd=str(tmp_path), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
     )
     assert p_rot.returncode == 0, p_rot.stderr + p_rot.stdout
 
     p_wrap_ok = subprocess.run(
         [exe, "wrap", "--server-id", "cli-s", "--lockfile", str(sub_lock), "--audit-log", str(sub_log), "--allow-dangerous-env", "--pass-env", "PYTHONPATH", "--", *cli_srv],
-        cwd=str(tmp_path), env=env, input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True, text=True, timeout=30,
+        cwd=str(tmp_path), env=env, input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
     )
     assert p_wrap_ok.returncode == 0, p_wrap_ok.stderr
     resps_ok = [json.loads(ln) for ln in p_wrap_ok.stdout.splitlines() if ln.strip()]
