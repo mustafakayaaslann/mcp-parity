@@ -2,7 +2,7 @@
 
 This roadmap describes what the project intends to do and not do over the next year. Dates are targets, not promises, and items can move between releases.
 
-Last updated: 2026-12-13 (current release: 0.2.3).
+Last updated: 2026-12-18 (current release: 0.2.4).
 
 ## Direction
 
