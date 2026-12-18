@@ -21,7 +21,7 @@ from mcp_parity.errors import (
     UpstreamTimeoutError,
 )
 
-__version__ = "0.2.3"
+__version__ = "0.2.4"
 
 __all__ = [
     "__version__",
