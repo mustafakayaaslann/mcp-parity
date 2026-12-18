@@ -1052,7 +1052,7 @@ def test_r3_y1_security_event_survives_kill_without_close_and_wal_compaction(
         env=env,
         cwd=str(tmp_path),
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
         timeout=30,
     )
     assert proc.returncode == 0, proc.stderr

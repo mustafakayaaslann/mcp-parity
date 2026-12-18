@@ -253,7 +253,7 @@ def test_pin_then_wrap_blocks_instructions_rug_pull(tmp_path: Path) -> None:
     pin = subprocess.run(
         [sys.executable, "-m", "mcp_parity", "pin", "--stdio", "--server-id", "srv",
          "--lockfile", str(lock), "--", *srv_cmd],
-        cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60, check=False,
+        cwd=str(tmp_path), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
     )
     assert pin.returncode == 0, pin.stdout + pin.stderr
     assert '"initialize_sha256"' in lock.read_text(encoding="utf-8")
@@ -270,7 +270,7 @@ def test_pin_then_wrap_blocks_instructions_rug_pull(tmp_path: Path) -> None:
             [sys.executable, "-m", "mcp_parity", "wrap", "--server-id", "srv", "--lockfile", str(lock),
              "--audit-log", str(audit), "--", *srv_cmd],
             cwd=str(tmp_path), env=env, input="".join(json.dumps(m) + "\n" for m in msgs),
-            capture_output=True, text=True, timeout=60, check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
         )
         return [json.loads(ln) for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
 

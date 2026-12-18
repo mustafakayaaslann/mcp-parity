@@ -307,7 +307,7 @@ logger.log_event_sync(
         [sys.executable, "-c", child_script],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
         env=_subprocess_env(state_dir),
     )
     _wait_for_marker_and_kill(proc, "AT_BURST_CRASH_POINT")
@@ -410,7 +410,7 @@ logger.rotate(reason="test_mid_rotate_crash")
         [sys.executable, "-c", child_script],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
         env=_subprocess_env(state_dir),
     )
     _wait_for_marker_and_kill(proc, "AT_ROTATE_CRASH_POINT")

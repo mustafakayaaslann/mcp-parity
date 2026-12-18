@@ -242,7 +242,7 @@ def test_pin_records_templates_and_prompt_bodies_and_wrap_enforces_them(tmp_path
     pin = subprocess.run(
         [sys.executable, "-m", "mcp_parity", "pin", "--stdio", "--server-id", "srv",
          "--lockfile", str(lock), "--", *srv_cmd],
-        cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60, check=False,
+        cwd=str(tmp_path), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
     )
     assert pin.returncode == 0, pin.stdout + pin.stderr
     entry = json.loads(lock.read_text(encoding="utf-8"))["servers"]["srv"]
@@ -264,7 +264,7 @@ def test_pin_records_templates_and_prompt_bodies_and_wrap_enforces_them(tmp_path
             [sys.executable, "-m", "mcp_parity", "wrap", "--server-id", "srv", "--lockfile",
              str(lock), "--audit-log", str(tmp_path / "audit.jsonl"), "--", *srv_cmd],
             cwd=str(tmp_path), env=env, input="".join(json.dumps(m) + "\n" for m in msgs),
-            capture_output=True, text=True, timeout=60, check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
         )
         return [json.loads(ln) for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
 
