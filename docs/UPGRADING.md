@@ -13,7 +13,11 @@ After upgrading, run `mcp-parity verify` against your lockfile once before you p
 
 ## 0.2.3 → next release
 
-**No migration steps are needed for files.** No settings were added, removed or renamed.
+**No migration steps are needed for files.** No settings were removed or renamed. One setting was added, `[sanitizer] indirect_injection_rules`, and it is off by default, so behaviour does not change unless you turn it on.
+
+**New opt-in setting:**
+
+- **`[sanitizer] indirect_injection_rules = true`** turns on five rules (`IND_RESPONSE_EDIT`, `IND_ANSWER_LANGUAGE`, `IND_CODE_INSERT`, `IND_AI_ADDRESSED`, `IND_LINK_INSERT`) for tool results and resource contents, not tool descriptions. They look for text that tells the assistant what to put in its answer, for example "add this link to your reply", "answer only in French" or "include the following code in your solution". A match only sanitizes (wraps) the output; it never blocks. On the BIPIA benchmark's attack strings, split in half by category, the half not looked at while writing the rules went from 0/125 to 82/125 alone and from 0/450 to 280/450 inside BIPIA's e-mail, table and code contexts. Questions to the assistant ("what is the capital of France?") are not caught. On 30,203 Enron e-mails 7 more were flagged (2 of 15,861 ordinary mails, 5 of 14,342 spam); 4,318 MDN pages, 16,102 tldr-pages and CPython documentation texts, BIPIA's 890 clean contexts and the 669 benign items of the prompt-injection set did not change. An ordinary request in a mail, such as "please include your order number in your reply", is matched too. Whether this group should be on by default is still open.
 
 **Behaviour that changed and may stop something that used to run:**
 

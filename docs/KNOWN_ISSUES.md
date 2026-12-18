@@ -4,6 +4,7 @@ This list moved here from the README. Fixes are listed in [CHANGELOG.md](../CHAN
 
 - `requestState` binding for multi-round-trip requests is enforced on the HTTP proxy, not on the stdio wrapper.
 - The text scanner is best-effort. It misses paraphrased prompt injections (`b2`), plain-prose description steering (`c2b`), and anything outside English and Turkish (numbers below).
+- Indirect prompt injection in tool output is only checked when `[sanitizer] indirect_injection_rules` is on, and even then a plain question or task aimed at the assistant ("What is the capital of France?", "Summarize this for a 5-year-old") is not caught.
 - Code-only server rug-pulls that alter backend behavior without changing `tools/list` schemas or wire responses (`a2`) are outside protocol-boundary visibility.
 - A canary token is not found when it is split across separate messages, or written one character per JSON key. A PEM private key body sent without its `BEGIN` line is not redacted.
 - A PNG whose text metadata is a compression bomb still costs about 2 to 4 seconds of scan time before it is blocked (measured on an 8 KB image).

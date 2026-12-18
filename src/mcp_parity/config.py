@@ -116,6 +116,11 @@ class SanitizerConfig(BaseModel):
     allowed_image_hosts: list[str] = Field(default_factory=list)
     trust_static_shields_badges: StrictBool = True
     enable_spotlighting: StrictBool = True
+    # Opt-in rule group for indirect prompt injection in tool output and resources: text that
+    # tells the assistant what to put in its answer ("add this to your reply", "answer in
+    # French", "include the following code block in your solution"). Off by default because
+    # ordinary mail and pages use the same wording; matches are wrapped (sanitized), not blocked.
+    indirect_injection_rules: StrictBool = False
     block_on_output_secret: StrictBool = False
     scan_extended_outbound: StrictBool = True
     # Warn (stderr + ARG_NETWORK_HINT audit event, never block) when tools/call arguments point
