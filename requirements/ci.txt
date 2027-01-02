@@ -693,9 +693,9 @@ trove-classifiers==2026.9.21.13 \
     --hash=sha256:0a9ebc8d4e2f3e8a22848c5258033035bec17a3012ac3fea16dbaa764489eb71 \
     --hash=sha256:8b1ff4f9c191b1040b71c37f1e445ab99732911e3cd91de52838453a854d7a17
     # via hatchling
-typer==0.29.3 \
-    --hash=sha256:1fd37275046faecc86caa2e0e313978c10db71533fc0fe1a48f4e03a60efc23c \
-    --hash=sha256:8189a53bb9684dc551e0b61e71904b323214884f2eb14bfe71aa859ae980d10a
+typer==0.33.0 \
+    --hash=sha256:d4c1e13f5b76f7f97fd678f7da7fcefa7ec7c30a11e81715b33fbed97491e691 \
+    --hash=sha256:efef0de082a72f37737f68075b41218c9445c7271b79be0f177a7195e7ffc37b
     # via -r requirements/ci.in
 typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
@@ -706,6 +706,7 @@ typing-extensions==4.16.0 \
     #   pydantic-core
     #   pytest-asyncio
     #   starlette
+    #   typer
     #   typing-inspection
 typing-inspection==0.4.5 \
     --hash=sha256:7f16c411e7930dc79596d42ab44672a3fe5f60eb34b781a1647e7872363120c7 \
